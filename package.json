@@ -25,7 +25,7 @@
     "discord.js": "14.27.0"
   },
   "devDependencies": {
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.4",
     "oxlint": "^1.89.0",
     "oxlint-tsgolint": "^7.0.2005",
     "prettier": "^3.9.10",
