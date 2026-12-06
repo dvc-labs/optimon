@@ -22,13 +22,13 @@
     "backup": "node dist/backup-cli.js"
   },
   "dependencies": {
-    "discord.js": "14.27.0"
+    "discord.js": "14.28.1"
   },
   "devDependencies": {
-    "@types/node": "^24.19.2",
-    "oxlint": "^1.89.0",
-    "oxlint-tsgolint": "^7.0.2005",
-    "prettier": "^3.9.10",
+    "@types/node": "^24.19.4",
+    "oxlint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "prettier": "^3.10.1",
     "typescript": "^7.0.2"
   }
 }
