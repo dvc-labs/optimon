@@ -25,6 +25,19 @@ test('every action is GitHub-owned and pinned to a full commit SHA', () => {
   for (const [, ref] of uses) assert.match(ref, /^(actions|github)\/[\w.-]+@[0-9a-f]{40}$/);
 });
 
+test('CI runs for pull requests, main, a weekly schedule and on demand', () => {
+  assert.deepEqual(Object.keys(workflow.on).sort(), [
+    'pull_request',
+    'push',
+    'schedule',
+    'workflow_dispatch',
+  ]);
+  assert.deepEqual(workflow.on.push, { branches: ['main'] });
+  assert.equal(workflow.on.schedule.length, 1);
+  // Minute, hour, any day of the month, any month, one fixed weekday.
+  assert.match(workflow.on.schedule[0].cron, /^\d{1,2} \d{1,2} \* \* [0-6]$/);
+});
+
 test('only pull request runs cancel a superseded run', () => {
   assert.equal(
     workflow.concurrency['cancel-in-progress'],
@@ -32,4 +45,13 @@ test('only pull request runs cancel a superseded run', () => {
   );
   // A scheduled or manual run on main must not replace a queued push run, which would skip its deploy.
   assert.equal(workflow.concurrency.group, 'ci-${{ github.event_name }}-${{ github.ref }}');
+});
+
+test('runtime advisories block CI, development advisories only warn', () => {
+  const steps = verify.steps.filter((step) => /\bnpm audit\b/.test(step.run ?? ''));
+  assert.equal(steps.length, 2);
+  const [blocking, full] = steps;
+  assert.equal(blocking.run.trim(), 'npm audit --omit=dev --audit-level=high');
+  assert.equal(blocking['continue-on-error'], undefined);
+  assert.match(full.run, /^if ! npm audit; then\n\s*echo "::warning /m);
 });

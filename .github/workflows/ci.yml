@@ -4,6 +4,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Weekly, so main stays audited while nothing merges; manually, to re-check on demand.
+  schedule:
+    - cron: '27 5 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -33,7 +37,14 @@ jobs:
       - run: npm run lint
       - run: npm run format:check
       - run: npm test
-      - run: npm audit --audit-level=high
+      # Runtime advisories block; development tools only warn, so a dev-only advisory without a
+      # fix yet cannot hold up every pull request.
+      - run: npm audit --omit=dev --audit-level=high
+      - name: Report advisories in development dependencies without blocking
+        run: |
+          if ! npm audit; then
+            echo "::warning title=npm audit::npm audit reports advisories (or could not run); see this step's log."
+          fi
       - name: Bundle the Worker without deploying or using credentials
         run: npx --yes wrangler@4.177.0 deploy --dry-run --config deploy/wrangler.jsonc --outdir /tmp/optimon-worker
         env:
