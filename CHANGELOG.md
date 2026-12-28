@@ -36,6 +36,11 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   oxlint-tsgolint, Prettier and actions/setup-node ([#24], [#26], [#34], [#35], [#36],
   [#37], [#38], [#39], [#41], [#42]).
 
+### Removed
+
+- Two unused preview images from `.github/`. Nothing referenced them, and the
+  dashboard preview showed v0.3.0.
+
 ### Security
 
 - ws 8.23.1 fixes GHSA-37g9-w4hg-h9qr, a denial-of-service issue in the WebSocket
