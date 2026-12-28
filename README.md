@@ -78,8 +78,9 @@ deploy it once a push to `main` has passed every check: the `Deploy to productio
    Coolify deploys the head of `main`, not a given commit, so only the run for the
    newest commit asks for a deploy. `main` can still move after this check; see
    [Which commit is deployed](#which-commit-is-deployed);
-2. calls the Coolify deploy webhook over HTTPS with a bearer token, with timeouts and
-   at most two retries. It never prints the URL, the token or the response;
+2. sends a POST request to the Coolify deploy webhook over HTTPS with a bearer token,
+   with timeouts and at most two retries (Coolify 4.7 and later answer a GET there with
+   HTTP 405). It never prints the URL, the token or the response;
 3. polls the public `/api/live` every 15 seconds until it reports a live state and
    the `package.json` version from a bot process that started after the request
    (`capturedAt` minus `botUptime`). That proves a new bot even when a dependency
