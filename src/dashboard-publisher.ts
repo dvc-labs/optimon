@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import {
   PUBLIC_HISTORY_MS,
   PUBLIC_SCHEMA,
+  TEMPERATURE_LABEL,
   parsePublicData,
   parsePublicHistory,
   type PublicData,
@@ -83,7 +84,7 @@ export class DashboardPublisher implements SnapshotPublisher {
           memoryBreakdown: snapshot.memoryBreakdown,
           disk: snapshot.disk,
           temperatures: snapshot.temperatures
-            .filter((t) => /^(Package id \d+|Core \d+|temp\d+)$/.test(t.label))
+            .filter((t) => TEMPERATURE_LABEL.test(t.label))
             .map((t) => ({ label: t.label, celsius: t.celsius })),
         },
         history: null,

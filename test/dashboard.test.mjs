@@ -15,6 +15,7 @@ import {
   PUBLIC_BUCKETS,
   PUBLIC_FILE_LIMIT,
   PUBLIC_HISTORY_MS,
+  TEMPERATURE_LABEL,
 } from '../dist/dashboard-data.js';
 import { createDashboard } from '../dist/dashboard-server.js';
 import { loadDashboardConfig } from '../dist/dashboard-config.js';
@@ -189,6 +190,23 @@ test('public archive keeps bounded chart points, missing buckets and all-time da
   assert.ok(hour.points.some((p) => p.cpu === 10));
   assert.equal(result.firstAt, f.now() - 800 * 86400_000);
 });
+test('the export keeps exactly the CPU sensor labels the public validator accepts', async (t) => {
+  const f = await fixture(t);
+  const labels = ['Package id 0', 'Core 3', 'temp1', 'Composite', 'Core 0 extra', 'nvme temp1'];
+  await f.publisher.publish({
+    ...f.sample(),
+    temperatures: labels.map((label, index) => ({ label, celsius: 30 + index })),
+  });
+  const raw = JSON.parse(await readFile(join(f.dataPath, 'metrics.json'), 'utf8'));
+  const kept = raw.live.temperatures.map((t) => t.label);
+  assert.deepEqual(kept, ['Package id 0', 'Core 3', 'temp1']);
+  for (const label of labels) assert.equal(TEMPERATURE_LABEL.test(label), kept.includes(label));
+  assert.deepEqual(
+    parsePublicData(raw).live.temperatures.map((t) => t.label),
+    kept,
+  );
+});
+
 test('public history runs in the query worker and coalesces with a fixed cache entry', async (t) => {
   const f = await fixture(t);
   const reader = new ArchiveReader(f.database, f.now);
