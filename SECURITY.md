@@ -73,7 +73,7 @@ Public command responses also expose aggregate metrics in the channel where they
 are invoked, and the bot's activity exposes a CPU/RAM/temperature summary. Restrict
 command and channel access in Discord if those readings should be private.
 The writable local volume at `/app/data` retains all timestamped CPU/RAM/temperature
-samples indefinitely. Recognized guild slash-command metadata has a default
+and memory stall samples indefinitely. Recognized guild slash-command metadata has a default
 90-day live retention window, configurable with `AUDIT_RETENTION_DAYS` (`0` keeps all).
 Audit records
 include interaction, user, guild and channel IDs, command name, start/completion

@@ -7,7 +7,13 @@ import {
 } from './dashboard-data.js';
 import { roundMetric } from './history.js';
 import { queryAvailability } from './availability.js';
-import { bucketMean, rangeStats, type MetricColumn, type RangeAggregate } from './range-query.js';
+import {
+  bucketMean,
+  hasColumn,
+  rangeStats,
+  type MetricColumn,
+  type RangeAggregate,
+} from './range-query.js';
 
 function publicAggregate(value: RangeAggregate | null): PublicAggregate | null {
   return (
@@ -27,11 +33,21 @@ export function queryDashboard(db: DatabaseSync, now = Date.now()): PublicHistor
     return { key, minutes, from, stats: rangeStats(db, from, to, PUBLIC_BUCKETS) };
   });
   const all = windows.find((window) => window.minutes === 0)!.stats;
+  // When memory stall readings began: earlier time is "not recorded yet", not a gap. The scan in
+  // timestamp order stops at the first reading, so it passes only the rows from before.
+  const stall = hasColumn(db, 'metrics', 'memoryStall')
+    ? db
+        .prepare(
+          'SELECT at FROM metrics WHERE memoryStall IS NOT NULL AND at<=? ORDER BY at LIMIT 1',
+        )
+        .get(now)
+    : undefined;
   return {
     generatedAt: now,
     firstAt,
     lastAt: all.lastAt,
     totalSamples: all.count,
+    memoryStallFirstAt: stall ? Number(stall.at) : null,
     availability: queryAvailability(db, now),
     windows: windows.map(({ key, from, stats }) => ({
       key,
@@ -41,6 +57,7 @@ export function queryDashboard(db: DatabaseSync, now = Date.now()): PublicHistor
       cpu: publicAggregate(stats.cpu),
       memory: publicAggregate(stats.memory),
       temperature: publicAggregate(stats.temperature),
+      memoryStall: publicAggregate(stats.memoryStall),
       points: stats.buckets.map((bucket) => {
         const value = (c: MetricColumn) => roundMetric(bucketMean(bucket[c]));
         return {
@@ -48,6 +65,7 @@ export function queryDashboard(db: DatabaseSync, now = Date.now()): PublicHistor
           cpu: value('cpu'),
           memory: value('memory'),
           temperature: value('temperature'),
+          memoryStall: value('memoryStall'),
         };
       }),
     })),

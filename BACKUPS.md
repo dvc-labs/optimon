@@ -15,7 +15,9 @@ npm run backup -- --verify /app/data/optiplex.backup.sqlite
 ```
 
 Each run uses SQLite's online backup API, checks the temporary copy with
-`PRAGMA quick_check`, validates its schema/readings and fsyncs it. Only then does
+`PRAGMA quick_check`, validates its schema/readings and fsyncs it. Memory stall readings
+are range-checked when the copy has that column; a backup from before it was added has
+none and still verifies, so an older generation stays restorable. Only then does
 it retain the verified current copy as `optiplex.backup.previous.sqlite` and
 publish the new `optiplex.backup.sqlite`. A corrupt snapshot cannot replace either
 good generation. A damaged current copy is never rotated over the previous one.

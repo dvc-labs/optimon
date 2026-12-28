@@ -13,11 +13,11 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 
 - One contextual startup embed, then host snapshots every **60 minutes**.
 - Live CPU (including per-core, I/O wait and steal), RAM breakdown, **swap**, uptime, load, Intel CPU temperatures and CPU, memory and I/O **pressure stall**.
-- **All CPU/RAM/temperature sample history retained on disk**, comparisons, Discord latency checks and a playful server mood.
+- **All CPU/RAM/temperature and memory stall sample history retained on disk**, comparisons, Discord latency checks and a playful server mood.
 - A live Discord activity showing temperature, CPU and RAM use.
 - Sustained temperature and memory warnings, with recovery notices, in the reporting channel. Memory warnings also catch work stalled on memory.
 - Optional owner controls with private replies. All embeds share the release footer.
-- Responsive dashboard with live readings, last-hour CPU/RAM/temperature sparklines, 1h–365d/all-time charts and social previews.
+- Responsive dashboard with live readings, last-hour CPU/RAM/temperature/memory stall sparklines, 1h–365d/all-time charts and social previews.
 - The public container reads only a metrics export, with no Discord secrets or private database.
 - Optional same-address VPS fallback when the home server is off; see [deployment steps](FALLBACK.md).
 - Seven/thirty-day monitoring coverage and derived gaps, with sampling independent of Discord connectivity.
@@ -35,7 +35,7 @@ public reply is removed and the reason is sent privately.
 | `/stats` | Live CPU, memory, swap, load, temperatures, pressure stall, disk and per-CPU detail. |
 | `/uptime` | Host and monitor uptimes, boot time and 7/30-day monitoring coverage. |
 | `/outages days:7` | Recent monitoring gaps, with 7/30-day coverage. Choose 7 or 30 days. |
-| `/history window:1 hour` | CPU, memory and temperature trends over a chosen window. Choices: 1, 6 or 24 hours, or 7, 30 or 365 days. |
+| `/history window:1 hour` | CPU, memory, temperature and memory stall trends over a chosen window. Choices: 1, 6 or 24 hours, or 7, 30 or 365 days. |
 | `/compare window:24 hours` | Compare a window with the window just before it. Same choices as `/history`. |
 | `/ping` | Discord gateway and API latency. |
 | `/vibe` | A playful take on the current readings. |
@@ -145,7 +145,9 @@ passes, this job deploys the reverted tree like any other change. If production
 cannot wait for CI, deploy an earlier commit by hand in Coolify, then merge the revert
 as well: the next deploy installs the head of `main` again. An older image refuses to
 open an archive with a newer SQLite schema version (`user_version`), so a rollback
-across a schema change also needs the matching backup ([BACKUPS.md](BACKUPS.md)).
+across a schema change also needs the matching backup ([BACKUPS.md](BACKUPS.md)). The
+memory stall column was added without a new version: an older image opens, reads and
+writes the archive as before, and the readings it writes have no memory stall.
 
 ### Which commit is deployed
 
@@ -259,8 +261,8 @@ I/O wait, steal, runnable tasks (threads), boot time and memory counters. Load p
 CPU is derived from the load and CPU readings. Per-core export is bounded at
 128 rows. A decreasing/invalid I/O wait counter becomes unavailable, not zero.
 Memory categories overlap and must not be added as independent slices. These
-details are live-only; the durable archive keeps CPU busy, memory percentage and
-hottest CPU temperature.
+details are live-only; the durable archive keeps CPU busy, memory percentage,
+hottest CPU temperature and memory stall.
 
 ### Pressure stall
 
@@ -280,6 +282,19 @@ with `psi=0`, has no `/proc/pressure`. The Compose files bind these paths with
 `create_host_path: false`, so a deployment on such a kernel fails instead of reading an
 empty placeholder. Outside Compose, missing files are reported as unavailable, never as
 zero.
+
+The archive keeps one pressure figure per reading, **memory stall**: memory "some" over 10
+seconds, the share of time at least one task waited for memory. "Some" rather than "all",
+because "all" is part of "some" and stays at zero until the machine thrashes, so its
+history would be a flat line; "some" rises first, as soon as reclaim or swap delays any
+task, and that trend is what says whether more RAM would help. The 10-second average
+rather than a longer one, because the other archived figures are point readings too (CPU
+busy over one second, memory and temperature at that moment); averaged over a chart slice
+or a `/history` bucket, the per-minute readings estimate the share of time just as CPU
+busy does. Readings from before it was archived have none, and the charts show that as
+"not recorded yet", not as a gap or a zero. `/history` and `/compare` show it, with a
+0–10% graph; the dashboard has a Memory stall row with the last hour, a chart metric and
+a table column.
 
 Memory "all" over one minute also drives the memory alert: three readings in a row at
 **5%** or above warn, even when memory use is below 90%, and recovery needs it at **1%**
@@ -358,7 +373,12 @@ is refused.
 
 ## Persistent history
 
-The **local Docker volume** `history-data` stores `/app/data/optiplex.sqlite`.
+The **local Docker volume** `history-data` stores `/app/data/optiplex.sqlite`. The archive
+keeps CPU busy, memory in use, the hottest CPU temperature and memory stall for every
+sample. Memory stall is an added column that may be empty: the bot adds it on start,
+inside the same transaction as the rest of the schema, and the schema version
+(`user_version`) stays 1, so a rollback to an older image keeps the archive usable.
+Backups made before the column existed still verify and restore.
 SQLite WAL mode, full synchronous commits and a **250 ms busy timeout** support
 concurrent readers without rewriting the whole archive every minute. Do not put
 this database on NFS, SMB or another network filesystem. Run one bot instance per volume.

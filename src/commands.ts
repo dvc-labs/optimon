@@ -43,7 +43,7 @@ const PUBLIC_COMMANDS = [
   ['stats', 'Live CPU, memory, swap, load, temperatures, pressure stall, disk and per-CPU detail.'],
   ['uptime', 'Host and monitor uptimes, boot time and 7/30-day monitoring coverage.'],
   ['outages', 'Recent monitoring gaps, with 7/30-day coverage.'],
-  ['history', 'CPU, memory and temperature trends over a chosen window.'],
+  ['history', 'CPU, memory, temperature and memory stall trends over a chosen window.'],
   ['compare', 'Compare a window with the window just before it.'],
   ['ping', 'Discord gateway and API latency.'],
   ['vibe', 'A playful take on the current readings.'],

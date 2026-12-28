@@ -3,7 +3,12 @@ import type { Config } from './config.js';
 import type { Pressure, PressureAverages, Snapshot, Temperature } from './metrics.js';
 import type { ReportStatus } from './controls.js';
 import { POST_KINDS } from './controls.js';
-import { QUERY_CACHE_MS, type HistorySummary, type MetricSummary } from './history.js';
+import {
+  MEMORY_STALL_GRAPH_MAX,
+  QUERY_CACHE_MS,
+  type HistorySummary,
+  type MetricSummary,
+} from './history.js';
 import type { TelemetryStatus } from './telemetry.js';
 import type { CommandAudit } from './telemetry.js';
 import type { HistoryComparison } from './history-query.js';
@@ -419,7 +424,7 @@ export function helpEmbed(config: Config): EmbedBuilder {
       {
         name: 'History',
         value: [
-          '`/history` — CPU, memory and temperature trends over 1 hour to 365 days.',
+          '`/history` — CPU, memory, temperature and memory stall trends over 1 hour to 365 days.',
           '`/compare` — one window against the window just before it.',
           '`/outages` — recent monitoring gaps and 7/30-day coverage.',
         ].join('\n'),
@@ -550,20 +555,32 @@ export function historyEmbed(history: HistorySummary): EmbedBuilder {
   embed.setDescription(
     `${plural(history.count, READING)} in this window.\n` +
       '24 equal time buckets, oldest → newest; `·` means no reading. ' +
-      `Graph scale: 0–100% or 0–100${NBSP}°C (higher temperatures saturate the graph).`,
+      `Graph scale: 0–100% or 0–100${NBSP}°C, and 0–${MEMORY_STALL_GRAPH_MAX}% for memory stall; higher values saturate the graph.`,
   );
-  function field(name: string, summary: MetricSummary | null, format: (v: number) => string) {
+  function field(
+    name: string,
+    summary: MetricSummary | null,
+    format: (v: number) => string,
+    empty: string = STATES.notReported,
+  ) {
     embed.addFields({
       name,
       value: summary
         ? `\`${summary.graph}\`\nMin **${format(summary.min)}** · average **${format(summary.mean)}** · peak **${format(summary.max)}**\n` +
           plural(summary.count, READING)
-        : STATES.notReported,
+        : empty,
     });
   }
   field(LABELS.cpu, history.cpu, formatPercent);
   field(LABELS.memory, history.memory, formatPercent);
   field(LABELS.hottest, history.temperature, formatTemperature);
+  // Readings from before memory stall was archived have none: "not recorded", never zero.
+  field(
+    `${LABELS.memoryStall} · some task waiting`,
+    history.memoryStall ?? null,
+    formatPercent,
+    'No memory stall readings in this window. Readings from before it was archived have none.',
+  );
   if (history.firstAt !== null && history.lastAt !== null)
     embed.addFields({
       name: 'First and last reading',
@@ -767,6 +784,7 @@ export function comparisonEmbed(comparison: HistoryComparison): EmbedBuilder {
     [LABELS.cpu, 'cpu', formatPercent, `${NBSP}percentage points`],
     [LABELS.memory, 'memory', formatPercent, `${NBSP}percentage points`],
     [LABELS.hottest, 'temperature', formatTemperature, `${NBSP}°C`],
+    [LABELS.memoryStall, 'memoryStall', formatPercent, `${NBSP}percentage points`],
   ] as const) {
     const a = current[key];
     const b = previous[key];

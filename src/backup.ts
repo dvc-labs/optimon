@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { basename, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { backup, DatabaseSync } from 'node:sqlite';
+import { hasColumn } from './range-query.js';
 
 /** A known existing artifact blocks safe promotion; report its basename and a recovery action. */
 export class BackupBlockedError extends Error {
@@ -58,8 +59,14 @@ export function verifyBackup(path: string): void {
       throw namedError('CorruptBackupDatabase');
     if (db.prepare('PRAGMA user_version').get()?.user_version !== 1)
       throw namedError('UnsupportedBackupSchema');
+    // Backups an older image made have no memory stall column; they must still verify, or an
+    // offline restore of that generation would be refused.
+    let stall = false;
     try {
-      db.prepare('SELECT at,cpu,memory,temperature FROM metrics LIMIT 0').all();
+      stall = hasColumn(db, 'metrics', 'memoryStall');
+      db.prepare(
+        `SELECT at,cpu,memory,temperature${stall ? ',memoryStall' : ''} FROM metrics LIMIT 0`,
+      ).all();
       db.prepare('SELECT id,actorId,startedAt,outcome FROM commands LIMIT 0').all();
       db.prepare('SELECT key,value FROM metadata LIMIT 0').all();
     } catch {
@@ -72,7 +79,7 @@ export function verifyBackup(path: string): void {
         .prepare(
           `SELECT 1 FROM metrics WHERE at NOT BETWEEN 0 AND 8640000000000000
       OR cpu NOT BETWEEN 0 AND 100 OR memory NOT BETWEEN 0 AND 100
-      OR temperature NOT BETWEEN -30 AND 150 LIMIT 1`,
+      OR temperature NOT BETWEEN -30 AND 150${stall ? ' OR memoryStall NOT BETWEEN 0 AND 100' : ''} LIMIT 1`,
         )
         .get()
     )

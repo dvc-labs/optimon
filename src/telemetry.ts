@@ -12,6 +12,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { HISTORY_LIMIT, isHistoryPoint, roundMetric, type HistoryPoint } from './history.js';
 import { readLegacyHistory } from './legacy-history.js';
+import { hasColumn } from './range-query.js';
 
 export type CommandOutcome = 'ok' | 'denied' | 'cooldown' | 'failed' | 'interrupted';
 export interface CommandAudit {
@@ -95,9 +96,10 @@ export class TelemetryStore {
         throw namedError('UnsupportedTelemetrySchema');
       }
       this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;
-        PRAGMA cache_size=-4096; PRAGMA wal_autocheckpoint=256; PRAGMA journal_size_limit=1048576;
-        BEGIN IMMEDIATE;
-        CREATE TABLE IF NOT EXISTS metrics (
+        PRAGMA cache_size=-4096; PRAGMA wal_autocheckpoint=256; PRAGMA journal_size_limit=1048576;`);
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.exec(`CREATE TABLE IF NOT EXISTS metrics (
           at INTEGER PRIMARY KEY CHECK(at >= 0 AND at <= 8640000000000000),
           cpu REAL CHECK(cpu BETWEEN 0 AND 100), memory REAL CHECK(memory BETWEEN 0 AND 100),
           temperature REAL CHECK(temperature BETWEEN -30 AND 150)
@@ -108,8 +110,19 @@ export class TelemetryStore {
           finishedAt INTEGER, outcome TEXT NOT NULL, durationMs INTEGER
         ) STRICT;
         CREATE INDEX IF NOT EXISTS commands_time ON commands(startedAt DESC);
-        CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
-        PRAGMA user_version=1; COMMIT;`);
+        CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;`);
+        // Memory stall came later, as an added nullable column rather than a new user_version:
+        // an older image still opens, reads and writes this database (its inserts leave the column
+        // NULL), so a rollback keeps working. Existing rows stay NULL; they were never measured.
+        if (!hasColumn(this.db, 'metrics', 'memoryStall'))
+          this.db.exec(
+            'ALTER TABLE metrics ADD COLUMN memoryStall REAL CHECK(memoryStall BETWEEN 0 AND 100)',
+          );
+        this.db.exec('PRAGMA user_version=1; COMMIT');
+      } catch (error) {
+        if (this.db.isTransaction) this.db.exec('ROLLBACK');
+        throw error;
+      }
       this.db.prepare("UPDATE commands SET outcome='interrupted' WHERE outcome='started'").run();
       this.metricCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM metrics').get()?.n);
       this.commandCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM commands').get()?.n);
@@ -225,6 +238,7 @@ export class TelemetryStore {
         cpu: roundMetric(point.cpu),
         memory: roundMetric(point.memory),
         temperature: roundMetric(point.temperature),
+        memoryStall: roundMetric(point.memoryStall ?? null),
       });
       if (this.pending.size >= HISTORY_LIMIT) this.flush();
     }
@@ -237,11 +251,13 @@ export class TelemetryStore {
     let inserted = 0;
     try {
       const insert = this.db.prepare(
-        'INSERT OR IGNORE INTO metrics(at,cpu,memory,temperature) VALUES(?,?,?,?)',
+        'INSERT OR IGNORE INTO metrics(at,cpu,memory,temperature,memoryStall) VALUES(?,?,?,?,?)',
       );
       this.transaction(() => {
         for (const p of this.pending.values())
-          inserted += Number(insert.run(p.at, p.cpu, p.memory, p.temperature).changes);
+          inserted += Number(
+            insert.run(p.at, p.cpu, p.memory, p.temperature, p.memoryStall ?? null).changes,
+          );
         this.db
           .prepare(
             "INSERT INTO metadata(key,value) VALUES('last_saved_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",

@@ -52,13 +52,20 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   binds of `/proc/pressure/cpu`, `/proc/pressure/memory` and `/proc/pressure/io` supply
   it, in `compose.yaml` and `compose.disk.yaml` alike; a host without these files now
   fails the deployment instead of starting without them. `/stats` shows the one-minute
-  averages, `/diagnostics` all three, and the dashboard a table under "More host detail".
+  averages, `/diagnostics` all three, and the dashboard a table under "More host detail",
+  which on wide screens shows its three tables side by side.
   The public export gains these averages, not the totals since boot, and never the
   meaningless system-wide CPU "all" figure.
 - Memory alerts also warn when every running task waited for memory 5% or more of the
   last minute, three readings in a row, even below 90% in use; recovery then also needs
   that stall at 1% or below. The dashboard says "Memory is stalling work." from the same
   5%.
+- Memory stall history: every reading archives memory "some" over 10 seconds, the share
+  of time at least one task waited for memory. `/history` and `/compare` show it, and
+  the dashboard has a Memory stall row with the last hour, a Memory stall chart metric
+  (`#7d/memoryStall`) and a table column. The public history export gains this series
+  and the time of its first reading. Readings from before it was archived have none, and
+  charts show that time as not recorded yet, not as a gap or a zero.
 
 ### Changed
 
@@ -97,6 +104,11 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   contrast, and arrow keys in the chart say when a step jumps over a gap.
 - The memory line of `/vibe` starts at the 90% of the memory alert instead of 85%.
 - The `/stats` picker description and `/help` mention pressure stall.
+- The archive gains a `memoryStall` column that may be empty. The bot adds it on start in
+  the same transaction as the rest of the schema; `user_version` stays 1, so an older
+  image still opens, reads and writes the archive after a rollback. Backup verification
+  range-checks the column when it exists and still accepts backups without it. The
+  `/history` picker description and `/help` mention memory stall.
 - The temperature bar on the dashboard spans 0–100 °C instead of ending at the warning
   level, and a small orange mark shows the warning level on it. The bar is labelled with
   its range and gives the temperature as its value text instead of a share of the

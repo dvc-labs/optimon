@@ -236,6 +236,7 @@ test('every embed stays within Discord limits in its largest form', () => {
     cpu: { ...metric },
     memory: { ...metric },
     temperature: { ...metric },
+    memoryStall: { ...metric, max: 100 },
   });
   const entries = Array.from({ length: 20 }, (_, index) => ({
     command: 'diagnostics',
@@ -845,7 +846,22 @@ test('history uses readings, counts with separators and an honest empty state', 
   const result = historyEmbed(one).toJSON();
   assert.equal(result.title, 'History · last hour');
   assert.match(result.description, /^1 reading in this window\./);
-  assert.match(result.description, /Graph scale: 0–100% or 0–100\u00a0°C \(/);
+  assert.match(
+    result.description,
+    /Graph scale: 0–100% or 0–100\u00a0°C, and 0–10% for memory stall; higher values saturate the graph\.$/,
+  );
+  assert.match(
+    field(result, 'Memory stall · some task waiting'),
+    /^`▁+`\nMin \*\*5\.0%\*\* · average \*\*5\.0%\*\* · peak \*\*5\.0%\*\*\n1 reading$/,
+  );
+  // Readings from before memory stall was archived have none: that is said, never shown as 0.
+  assert.equal(
+    field(
+      historyEmbed(historySummary({ memoryStall: null })).toJSON(),
+      'Memory stall · some task waiting',
+    ),
+    'No memory stall readings in this window. Readings from before it was archived have none.',
+  );
   assert.match(
     field(result, 'CPU'),
     /Min \*\*5\.0%\*\* · average \*\*5\.0%\*\* · peak \*\*5\.0%\*\*\n1 reading$/,
@@ -905,6 +921,18 @@ test('comparisons use days for long windows, explicit signs and a real minus', (
   }).toJSON();
   assert.equal(field(none, 'Previous window'), 'No readings in this window');
   assert.match(field(none, 'CPU'), /Both windows need readings/);
+  current.memoryStall = { ...previous.memoryStall, mean: 0.25 };
+  assert.equal(
+    plain(field(comparisonEmbed({ current, previous }).toJSON(), 'Memory stall')),
+    '5.0% → 0.3% · Δ \u22124.8 percentage points',
+  );
+  assert.match(
+    field(
+      comparisonEmbed({ current, previous: { ...previous, memoryStall: null } }).toJSON(),
+      'Memory stall',
+    ),
+    /Both windows need readings/,
+  );
 });
 
 test('about and help follow the configuration: host name, cadence, pause end and owner block', () => {

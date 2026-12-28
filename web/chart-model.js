@@ -79,6 +79,7 @@ export const METRIC_SPECS = {
   cpu: { name: 'CPU', format: formatPercent, tick: (v) => `${v}%` },
   memory: { name: 'Memory', format: formatPercent, tick: (v) => `${v}%` },
   temperature: { name: 'Temperature', format: formatTemperature, tick: (v) => `${v}${NBSP}°C` },
+  memoryStall: { name: 'Memory stall', format: formatPercent, tick: (v) => `${v}%` },
 };
 
 export const WINDOWS = [
@@ -108,7 +109,17 @@ export function defaultWindow(keys) {
   return [...keys].reverse().find((key) => key !== 'all') ?? 'all';
 }
 
-export const METRIC_KEYS = ['cpu', 'memory', 'temperature'];
+export const METRIC_KEYS = ['cpu', 'memory', 'temperature', 'memoryStall'];
+
+/**
+ * Where a metric's series begins. Earlier time is "not recorded yet", never a gap: the archive
+ * before its first reading, and for memory stall, which was archived later, everything before its
+ * first reading. With no memory stall reading at all, nothing in any window is missing.
+ */
+export function seriesStart(history, metric) {
+  if (metric !== 'memoryStall') return history?.firstAt ?? null;
+  return history?.memoryStallFirstAt ?? Number.POSITIVE_INFINITY;
+}
 
 /**
  * The chosen period and metric live in the URL fragment ("#7d/temperature"), so a link can be
@@ -151,9 +162,9 @@ export function niceTicks(min, max, count = 4) {
 const PERCENT = { min: 0, max: 100, ticks: [0, 25, 50, 75, 100] };
 
 /**
- * CPU and memory start at zero but only run as high as the data needs (an idle server would
- * otherwise be a flat line at the bottom of a 0-100 chart). Temperature follows its own range
- * and includes the warning threshold once readings get anywhere near it.
+ * CPU, memory and memory stall start at zero but only run as high as the data needs (an idle
+ * server would otherwise be a flat line at the bottom of a 0-100 chart). Temperature follows its
+ * own range and includes the warning threshold once readings get anywhere near it.
  */
 export function valueScale(metric, values, warnC = null) {
   const finite = values.filter((v) => Number.isFinite(v));
@@ -165,7 +176,7 @@ export function valueScale(metric, values, warnC = null) {
     const bottom = Math.floor(low - 2);
     return niceTicks(bottom, Math.max(Math.ceil(top + 2), bottom + 10));
   }
-  const scale = niceTicks(0, Math.max(high * 1.15, metric === 'cpu' ? 10 : 20));
+  const scale = niceTicks(0, Math.max(high * 1.15, metric === 'memory' ? 20 : 10));
   return scale.max > 100 ? PERCENT : scale;
 }
 
@@ -263,6 +274,18 @@ export function runsAndGaps(points, key, from, to) {
   return { runs, gaps };
 }
 
+/**
+ * The gaps to draw. Time before a series began (`earliest`: the archive's first reading, or memory
+ * stall's) is not missing, so a gap starts no earlier; what is left must still be a gap by the
+ * rule above, or a series that began mid-slice would show a sliver of hatching.
+ */
+export function visibleGaps(gaps, earliest, from, to, count) {
+  const limit = gapLimit(from, to, count);
+  return gaps
+    .map((gap) => ({ from: Math.max(gap.from, earliest ?? gap.from), to: gap.to }))
+    .filter((gap) => gap.to - gap.from > limit);
+}
+
 /** The drawn gaps a keyboard step from one reading to another jumps over, as one total span. */
 export function gapBetween(gaps, fromAt, toAt) {
   const low = Math.min(fromAt, toAt);
@@ -357,10 +380,11 @@ export function sparkline(window, metric, warnC = null, firstAt = null) {
     dots: runs
       .filter((run) => run.length === 1)
       .map(([p]) => ({ x: tenth(x(p.at)), y: tenth(y(p.value)) })),
-    gaps: gaps
-      .map((gap) => ({ from: Math.max(gap.from, earliest), to: gap.to }))
-      .filter((gap) => gap.to - gap.from > GAP_MS)
-      .map((gap) => ({ ...gap, x0: tenth(x(gap.from)), x1: tenth(x(gap.to)) })),
+    gaps: visibleGaps(gaps, earliest, window.from, window.to, window.points.length).map((gap) => ({
+      ...gap,
+      x0: tenth(x(gap.from)),
+      x1: tenth(x(gap.to)),
+    })),
   };
 }
 
@@ -456,6 +480,8 @@ export function summarySentence(metric, windowKey, aggregate, format) {
   const [mean, peak, floor] = [aggregate.mean, aggregate.max, aggregate.min].map(format);
   if (metric === 'temperature')
     return `${lead}, the CPU ran at ${mean} on average, peaked at ${peak} and never cooled below ${floor}.`;
+  if (metric === 'memoryStall')
+    return `${lead}, at least one task waited for memory ${mean} of the time on average, and ${peak} at the most.`;
   const name = metric === 'cpu' ? 'CPU use' : 'memory use';
   return `${lead}, ${name} averaged ${mean}, peaked at ${peak} and never went below ${floor}.`;
 }

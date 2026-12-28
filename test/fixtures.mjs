@@ -82,6 +82,7 @@ export function historySummary(overrides = {}) {
     cpu: { ...metric },
     memory: { ...metric },
     temperature: { ...metric },
+    memoryStall: { ...metric },
     ...overrides,
   };
 }

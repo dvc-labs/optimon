@@ -519,12 +519,14 @@ h3 {
     padding: 0 0.875rem;
   }
 }
-/* Up to seven periods share a narrow column evenly instead of running past it. */
+/* Up to seven periods share a narrow column evenly instead of running past it. The four metrics
+   take the full width too; a two-word name may wrap inside its button. */
 @media (max-width: 479px) {
   .controls {
     width: 100%;
   }
-  #windows {
+  #windows,
+  #metrics {
     display: flex;
     flex: 1 1 100%;
   }
@@ -532,6 +534,12 @@ h3 {
     flex: 1 1 0;
     min-width: 0;
     padding-inline: 0.25rem;
+  }
+  /* No narrower than their longest word, so "Temperature" is never cut off. */
+  #metrics button {
+    flex: 1 1 auto;
+    padding-inline: 0.25rem;
+    line-height: 1.15;
   }
 }
 
@@ -668,6 +676,20 @@ summary {
   max-height: 18rem;
   margin-top: 0.75rem;
   overflow: auto;
+} /* Five chart columns and the four pressure columns fit a 320 px screen: closer cells, slightly
+   smaller figures, and long headings that may break ("Memory stall" between its words,
+   "Temperature" at its soft hyphen). */
+@media (max-width: 479px) {
+  .table-scroll table,
+  table.pressure {
+    font-size: 0.875rem;
+  }
+  :is(.table-scroll, .pressure) :is(th, td) {
+    padding-right: 0.5rem;
+  }
+  :is(.table-scroll, .pressure) :is(th, td):last-child {
+    padding-right: 0;
+  }
 }
 table {
   width: 100%;
@@ -835,6 +857,13 @@ dialog::backdrop {
 }
 .host-details .lower {
   margin-block: 1.5rem 0;
+}
+/* Wide screens: CPU, memory and pressure stall detail side by side, like the sections below. */
+@media (min-width: 80rem) {
+  .host-details .lower {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 3rem;
+  }
 }
 .availability-grid {
   display: grid;
