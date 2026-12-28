@@ -26,6 +26,9 @@ deploy
 *.pfx
 test
 docs
+CLAUDE.md
+.claude
+.mcp.json
 
 *.sqlite
 *.sqlite-wal
