@@ -225,7 +225,7 @@ The Worker is plain JavaScript with no npm dependencies or runtime secrets. It
 needs a **Route**, not a Worker Custom Domain: a Route keeps the existing tunnel
 CNAME as the home origin. All URLs below are public configuration values.
 
-From a local checkout on a Mac/PC with Node.js 24, authenticate to the Cloudflare
+From a local checkout on a Mac/PC with Node.js 26, authenticate to the Cloudflare
 account that owns the zone and deploy the supplied configuration:
 
 ```bash

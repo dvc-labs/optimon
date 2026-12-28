@@ -3,7 +3,7 @@
 [![CI](https://github.com/dvc-labs/optimon/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dvc-labs/optimon/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/github/package-json/v/dvc-labs/optimon)](package.json)
 [![License: MIT](https://img.shields.io/github/license/dvc-labs/optimon)](LICENSE)
-[![Node.js 24.x](https://img.shields.io/badge/node.js-24.x-339933?logo=nodedotjs&logoColor=white)](package.json)
+[![Node.js 26.x](https://img.shields.io/badge/node.js-26.x-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![discord.js](https://img.shields.io/github/package-json/dependency-version/dvc-labs/optimon/discord.js?logo=discord&logoColor=white)](https://discord.js.org)
 [![TypeScript](https://img.shields.io/github/package-json/dependency-version/dvc-labs/optimon/dev/typescript?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 
@@ -208,10 +208,11 @@ the external heartbeat remains the combined bot/Discord check described above.
 
 ## Development
 
-The runtime remains on Node 24. The [official Node.js schedule](https://github.com/nodejs/Release/blob/main/schedule.json)
-lists its Maintenance LTS start as 20 October 2026 and support end as 30 April 2028;
-Node 26's Active LTS transition is scheduled for 28 October 2026. A runtime-major
-upgrade is separate from this release.
+The runtime is Node 26 LTS ("Lithium"). The [official Node.js schedule](https://github.com/nodejs/Release/blob/main/schedule.json)
+lists its Active LTS start as 28 October 2026, Maintenance LTS start as 20 October 2027
+and support end as 30 April 2029; Node 24 entered Maintenance LTS on 20 October 2026.
+The images use Debian 13 (trixie), whose [LTS window](https://wiki.debian.org/LTS) runs
+to 30 June 2030; Debian 12 (bookworm) LTS ends on 30 June 2028, before Node 26 does.
 
 Local starts need readable host metric paths: set `HOST_PROC_PATH=/proc` and
 `TEMP_SENSOR_PATH=/sys/devices/platform/coretemp.0/hwmon` on a Linux host. In Docker,
@@ -223,7 +224,7 @@ Local storage defaults to `./data/optiplex.sqlite`; override with an absolute
 `DATABASE_FILE`. `HISTORY_FILE` is only the legacy migration source. Compose fixes
 both paths on `/app/data`. Data is excluded from Git and the Docker build context.
 Run `npm ci --ignore-scripts --engine-strict`, `npm run check`, `npm run lint`,
-`npm run format:check` and `npm test` on Node 24.22.1 or newer within the 24.x major.
+`npm run format:check` and `npm test` on Node 26.15.0 or newer within the 26.x major.
 
 ---
 

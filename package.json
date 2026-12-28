@@ -6,7 +6,7 @@
   "description": "A Discord monitor and public metrics dashboard for the optiplex home lab.",
   "type": "module",
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": ">=26.15.0 <27"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -25,7 +25,7 @@
     "discord.js": "14.28.1"
   },
   "devDependencies": {
-    "@types/node": "^24.19.5",
+    "@types/node": "^26.6.12",
     "oxlint": "^1.98.0",
     "oxlint-tsgolint": "^7.1.2000",
     "prettier": "^3.10.3",

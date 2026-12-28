@@ -2,7 +2,7 @@
 
 Keep changes small and explain the resulting behaviour in a pull request.
 
-1. Use Node.js 24.x (24.22.1 or newer) and run `npm ci --ignore-scripts --engine-strict`.
+1. Use Node.js 26.x (26.15.0 or newer) and run `npm ci --ignore-scripts --engine-strict`.
 2. Copy `.env.example` to `.env` only if testing with your own Discord application.
    Never reuse production credentials in CI or commit secrets.
 3. Run `npm test`, `npm run check`, `npm run lint` and `npm run format:check`.
