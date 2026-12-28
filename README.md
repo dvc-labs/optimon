@@ -17,7 +17,7 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 - A live Discord activity showing temperature, CPU and RAM use.
 - Sustained-temperature warnings and recovery notices in the reporting channel.
 - Optional owner controls with private replies. All embeds share the release footer.
-- Responsive dashboard with live readings, 1h–365d/all-time charts and social previews.
+- Responsive dashboard with live readings, last-hour CPU/RAM/temperature sparklines, 1h–365d/all-time charts and social previews.
 - The public container reads only a metrics export, with no Discord secrets or private database.
 - Optional same-address VPS fallback when the home server is off; see [deployment steps](FALLBACK.md).
 - Seven/thirty-day monitoring coverage and derived gaps, with sampling independent of Discord connectivity.

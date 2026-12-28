@@ -9,6 +9,9 @@ const {
   HOUR,
   MINUTE,
   GAP_MS,
+  METRIC_SPECS,
+  SPARK_HEIGHT,
+  SPARK_WIDTH,
   availableWindows,
   coverageSentence,
   sampleCountSentence,
@@ -31,6 +34,11 @@ const {
   plural,
   readingStates,
   runsAndGaps,
+  sparkCaption,
+  sparkLabel,
+  sparkPeriod,
+  sparkWindow,
+  sparkline,
   statusChip,
   summarySentence,
   timeTicks,
@@ -38,6 +46,7 @@ const {
   viewStateHash,
 } = await import('../web/chart-model.js');
 const NBSP = '\u00a0';
+const WJ = '\u2060';
 
 /** What queryDashboard produces: 96 slice averages that are null where a slice holds no sample. */
 function slices(from, to, present = () => true) {
@@ -182,6 +191,161 @@ test('real outages become gaps, with leading and trailing missing time reported 
       gaps: [{ from, to }],
     },
   );
+});
+
+/** One exported window: 96 slices over `minutes`, with an aggregate per metric. */
+function exportedWindow(key, to, minutes, present = () => true, value = (i) => 2 + (i % 5)) {
+  const from = to - minutes * MINUTE;
+  const points = slices(from, to, present).map((p, i) => ({
+    at: p.at,
+    cpu: p.cpu === null ? null : value(i),
+    memory: p.cpu === null ? null : 12,
+    temperature: p.cpu === null ? null : 30 + value(i),
+  }));
+  const aggregate = (metric) => {
+    const values = points.map((p) => p[metric]).filter((v) => v !== null);
+    if (!values.length) return null;
+    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+    return { count: values.length, min: Math.min(...values), mean, max: Math.max(...values) };
+  };
+  return {
+    key,
+    from,
+    to,
+    count: points.length,
+    cpu: aggregate('cpu'),
+    memory: aggregate('memory'),
+    temperature: aggregate('temperature'),
+    points,
+  };
+}
+
+test('the sparklines show the last hour, or all of an archive younger than that', () => {
+  const to = Date.UTC(2026, 9, 24, 20, 43, 30);
+  const week = {
+    firstAt: to - 8 * DAY,
+    lastAt: to,
+    windows: [exportedWindow('1h', to, 60), exportedWindow('all', to, 8 * 1440)],
+  };
+  assert.equal(sparkWindow(week).key, '1h');
+  const young = { firstAt: to - 40 * MINUTE, lastAt: to, windows: week.windows };
+  assert.equal(sparkWindow(young).key, 'all');
+  assert.equal(sparkWindow(null), null);
+  const clock = (at) =>
+    new Date(at).toLocaleTimeString('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'UTC',
+    });
+  assert.deepEqual(sparkPeriod(week.windows[0], clock), {
+    shown: '19:43–20:43',
+    spoken: 'last hour to 20:43',
+  });
+  assert.equal(
+    sparkPeriod({ ...week.windows[1], from: to - 40 * MINUTE }, clock).spoken,
+    'since 20:03',
+  );
+  assert.deepEqual(sparkPeriod(null, clock), { shown: null, spoken: null });
+});
+
+test('a sparkline breaks at gaps instead of bridging them, and dots a lone reading', () => {
+  const to = Date.UTC(2026, 9, 24, 20, 43, 30);
+  // Readings stop for slices 20-31, and slice 62 stands alone between two empty stretches.
+  const present = (i) => !(i >= 20 && i <= 31) && !(i >= 50 && i <= 61) && !(i >= 63 && i <= 74);
+  const window = exportedWindow('1h', to, 60, (i) => present(i) || i === 62);
+  window.points[62] = { ...window.points[62], cpu: 4, memory: 12, temperature: 34 };
+  const model = sparkline(window, 'cpu', 80, to - 8 * DAY);
+  assert.equal(model.empty, false);
+  assert.deepEqual(model.scale.ticks, [0, 5, 10]);
+  assert.equal(model.lines.length, 3);
+  assert.equal(model.dots.length, 1);
+  assert.equal(model.gaps.length, 3);
+  const xs = (d) => [...d.matchAll(/[ML]([\d.]+),/g)].map(([, x]) => Number(x));
+  for (const gap of model.gaps) {
+    assert.ok(gap.x1 > gap.x0);
+    for (const line of model.lines)
+      assert.ok(
+        xs(line).every((x) => x <= gap.x0 || x >= gap.x1),
+        'no line point falls inside a gap',
+      );
+  }
+  assert.ok(model.dots[0].x > model.gaps[1].x0 && model.dots[0].x < model.gaps[2].x1);
+  // Every mark stays inside the box the page stretches.
+  for (const line of model.lines)
+    for (const [, x, y] of line.matchAll(/[ML]([\d.]+),([\d.]+)/g)) {
+      assert.ok(Number(x) >= 0 && Number(x) <= SPARK_WIDTH);
+      assert.ok(Number(y) >= 0 && Number(y) <= SPARK_HEIGHT);
+    }
+  // Each run's fill is the same line closed down to the bottom of the scale.
+  assert.equal(model.areas.length, model.lines.length);
+  model.areas.forEach((area, i) => {
+    assert.ok(area.startsWith(model.lines[i]));
+    assert.match(area.slice(model.lines[i].length), /^L[\d.]+,37L[\d.]+,37Z$/);
+  });
+  assert.equal(model.baseline, SPARK_HEIGHT - 3);
+  assert.equal(model.warn, null, 'only temperature has a warning line');
+});
+
+test('time before the archive began is not a sparkline gap', () => {
+  const to = Date.UTC(2026, 9, 24, 20, 43, 30);
+  // An archive that began 20 minutes into the hour: the first third of the slices is empty.
+  const window = exportedWindow('1h', to, 60, (i) => i >= 32);
+  const firstAt = window.points[32].at - 20_000;
+  assert.equal(sparkline(window, 'cpu', 80, firstAt).gaps.length, 0);
+  assert.equal(sparkline(window, 'cpu', 80).gaps.length, 1, 'without firstAt it would be a gap');
+});
+
+test('the temperature sparkline draws the warning level once its scale stretches to it', () => {
+  const to = Date.UTC(2026, 9, 24, 20, 43, 30);
+  const calm = sparkline(exportedWindow('1h', to, 60), 'temperature', 80);
+  assert.equal(calm.warn, null);
+  assert.equal(calm.warnY, null);
+  const warm = exportedWindow(
+    '1h',
+    to,
+    60,
+    () => true,
+    (i) => 36 + (i % 5),
+  );
+  const model = sparkline(warm, 'temperature', 80);
+  assert.equal(model.warn, 80);
+  assert.ok(model.warnY > 0 && model.warnY < model.baseline);
+  assert.ok(model.scale.max >= 80);
+  assert.match(
+    sparkCaption('temperature', model, '19:43–20:43'),
+    /^19:43–\u206020:43 · peak\s70\.0\s°C · scale\s\d+\s°C–\u2060\d+\s°C · dashed\sline:\s80\.0\s°C\swarning$/,
+  );
+  assert.equal(
+    sparkLabel('temperature', model, 'last hour to 20:43'),
+    `Temperature, last hour to 20:43: average ${METRIC_SPECS.temperature.format(warm.temperature.mean)}, peak 70.0${NBSP}°C. Warning level 80.0${NBSP}°C.`,
+  );
+});
+
+test('sparkline words: period, peak and scale shown; average, peak and gaps spoken', () => {
+  const to = Date.UTC(2026, 9, 24, 20, 43, 30);
+  const window = exportedWindow('1h', to, 60, (i) => i < 20 || i > 31);
+  const model = sparkline(window, 'cpu', 80, to - DAY);
+  const caption = sparkCaption('cpu', model, '19:43–20:43');
+  // No-break spaces and a word joiner after each dash: lines break only between the parts.
+  assert.equal(caption, `19:43–${WJ}20:43 · peak${NBSP}6.0% · scale${NBSP}0%–${WJ}10%`);
+  assert.equal(
+    sparkLabel('cpu', model, 'last hour to 20:43'),
+    `CPU, last hour to 20:43: average ${formatPercent(window.cpu.mean)}, peak 6.0%. 1 gap without readings.`,
+  );
+  const none = sparkline({ ...window, memory: null }, 'memory', 80);
+  assert.equal(none.empty, true);
+  assert.deepEqual(
+    [none.lines, none.areas, none.dots, none.gaps, none.warnY],
+    [[], [], [], [], null],
+  );
+  assert.equal(sparkCaption('memory', none, '19:43–20:43'), `19:43–${WJ}20:43 · no${NBSP}readings`);
+  assert.equal(
+    sparkLabel('memory', none, 'last hour to 20:43'),
+    'Memory, last hour to 20:43: no readings.',
+  );
+  const waiting = sparkline(null, 'cpu', 80);
+  assert.equal(sparkCaption('cpu', waiting, null), 'Waiting for history.');
+  assert.equal(sparkLabel('cpu', waiting, null), 'CPU: waiting for history.');
 });
 
 test('the pointer picks the closest drawn point', () => {

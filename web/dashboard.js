@@ -2,7 +2,10 @@ import {
   GAP_MS,
   HOUR,
   LOCALE,
+  METRIC_SPECS as METRICS,
   SAMPLE_MS,
+  SPARK_HEIGHT,
+  SPARK_WIDTH,
   WINDOWS,
   availableWindows,
   coverageSentence,
@@ -28,6 +31,11 @@ import {
   runsAndGaps,
   sampleCountSentence,
   sensorName,
+  sparkCaption,
+  sparkLabel,
+  sparkline,
+  sparkPeriod,
+  sparkWindow,
   statusChip,
   summarySentence,
   timeTicks,
@@ -38,7 +46,6 @@ import { isFallbackResponse } from './availability.js?v=__ASSET_VERSION__';
 
 const POLL_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 8_000;
-const NBSP = '\u00a0';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const $ = (id) => document.getElementById(id);
@@ -61,24 +68,6 @@ const shortStamp = new Intl.DateTimeFormat(LOCALE, {
   hour: '2-digit',
   minute: '2-digit',
 });
-
-const METRICS = {
-  cpu: {
-    name: 'CPU',
-    format: formatPercent,
-    tick: (v) => `${v}%`,
-  },
-  memory: {
-    name: 'Memory',
-    format: formatPercent,
-    tick: (v) => `${v}%`,
-  },
-  temperature: {
-    name: 'Temperature',
-    format: formatTemperature,
-    tick: (v) => `${v}${NBSP}°C`,
-  },
-};
 
 const setText = (id, value) => {
   $(id).textContent = value;
@@ -458,91 +447,70 @@ function renderAvailability() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Sparklines: the last hour in each reading row
+// ---------------------------------------------------------------------------------------------
+
+function renderSparklines() {
+  const recent = sparkWindow(history);
+  const period = sparkPeriod(recent, (at) => clock.format(at));
+  const warnC = live?.data.thermalWarnC ?? null;
+  for (const metric of ['cpu', 'memory', 'temperature']) {
+    const model = sparkline(recent, metric, warnC, history?.firstAt ?? null);
+    const chart = $(`spark-${metric}`);
+    chart.setAttribute('aria-label', sparkLabel(metric, model, period.spoken));
+    setText(`spark-${metric}-note`, sparkCaption(metric, model, period.shown));
+    chart.replaceChildren();
+    // Stretches without readings are hatched, as in the history chart; no line crosses them.
+    if (model.gaps.length) {
+      const pattern = svg('pattern', {
+        id: `spark-${metric}-hatch`,
+        width: 6,
+        height: 6,
+        patternUnits: 'userSpaceOnUse',
+        patternTransform: 'rotate(45)',
+      });
+      pattern.append(svg('line', { x1: 0, y1: 0, x2: 0, y2: 6, class: 'spark-hatch' }));
+      const defs = svg('defs');
+      defs.append(pattern);
+      chart.append(defs);
+    }
+    for (const gap of model.gaps)
+      chart.append(
+        svg('rect', {
+          x: gap.x0,
+          y: 0,
+          width: Math.max(0, gap.x1 - gap.x0),
+          height: SPARK_HEIGHT,
+          fill: `url(#spark-${metric}-hatch)`,
+        }),
+      );
+    for (const d of model.areas) chart.append(svg('path', { d, class: 'spark-area' }));
+    if (model.warnY !== null)
+      chart.append(
+        svg('line', {
+          x1: 0,
+          x2: SPARK_WIDTH,
+          y1: model.warnY,
+          y2: model.warnY,
+          class: 'spark-warn',
+        }),
+      );
+    for (const d of model.lines) chart.append(svg('path', { d, class: 'spark-line' }));
+    // A lone reading is a zero-length line: its round ends draw a dot that stays round when the
+    // box is stretched.
+    for (const dot of model.dots)
+      chart.append(
+        svg('path', { d: `M${dot.x},${dot.y}L${dot.x},${dot.y}`, class: 'spark-line spark-dot' }),
+      );
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
 // History chart
 // ---------------------------------------------------------------------------------------------
 
 function currentWindow() {
   return history && windowKey ? (history.windows.find((w) => w.key === windowKey) ?? null) : null;
-}
-
-function renderTrends() {
-  const key = availableWindows(history).includes('1h') ? '1h' : 'all';
-  const window = history?.windows.find((w) => w.key === key) ?? null;
-  const period = key === '1h' ? 'Last hour' : 'All recorded history';
-  setText(
-    'trends-period',
-    window ? `${period} ending ${clock.format(window.to - 1)}` : 'Waiting for history',
-  );
-  for (const metric of ['cpu', 'memory', 'temperature']) {
-    const spec = METRICS[metric];
-    const chart = $(`trend-${metric}`);
-    const aggregate = window?.[metric] ?? null;
-    const points = window?.points ?? [];
-    const values = points.map((point) => point[metric]).filter((value) => value !== null);
-    const warnC = live?.data.thermalWarnC ?? null;
-    const scale = valueScale(metric, values, warnC);
-    const empty = !window || !aggregate || window.to <= window.from;
-    // The scale stretches to include the warning level once readings get near it; draw it.
-    const warn =
-      metric === 'temperature' &&
-      !empty &&
-      warnC !== null &&
-      warnC >= scale.min &&
-      warnC <= scale.max
-        ? warnC
-        : null;
-    chart.replaceChildren();
-    setText(`trend-${metric}-average`, aggregate ? spec.format(aggregate.mean) : '–');
-    setText(
-      `trend-${metric}-note`,
-      aggregate
-        ? `Scale ${spec.tick(scale.min)}–${spec.tick(scale.max)} · peak ${spec.format(aggregate.max)}${warn === null ? '' : ` · dashed line: ${formatTemperature(warn)} warning`}`
-        : 'No recorded readings yet.',
-    );
-    chart.setAttribute(
-      'aria-label',
-      aggregate
-        ? `${spec.name}, ${period.toLowerCase()}: average ${spec.format(aggregate.mean)}, peak ${spec.format(aggregate.max)}.${warn === null ? '' : ` Warning level ${formatTemperature(warn)}.`} Gaps mean no readings.`
-        : `${spec.name} trend: no readings available.`,
-    );
-    // Without readings the middle line would run through the "No readings" text.
-    for (const y of empty ? [10, 86] : [10, 48, 86])
-      chart.append(svg('line', { x1: 4, x2: 316, y1: y, y2: y, class: 'trend-grid-line' }));
-    if (empty) {
-      chart.append(
-        svg(
-          'text',
-          { x: 160, y: 52, 'text-anchor': 'middle', class: 'trend-empty' },
-          'No readings',
-        ),
-      );
-      continue;
-    }
-    const x = (at) => 4 + ((at - window.from) / (window.to - window.from)) * 312;
-    const y = (value) => 86 - ((value - scale.min) / (scale.max - scale.min)) * 76;
-    if (warn !== null)
-      chart.append(
-        svg('line', { x1: 4, x2: 316, y1: y(warn), y2: y(warn), class: 'trend-warn-line' }),
-      );
-    for (const run of runsAndGaps(points, metric, window.from, window.to).runs) {
-      if (run.length === 1)
-        chart.append(
-          svg('circle', { cx: x(run[0].at), cy: y(run[0].value), r: 2.5, class: 'trend-dot' }),
-        );
-      else
-        chart.append(
-          svg('path', {
-            d: run
-              .map(
-                (point, i) =>
-                  `${i ? 'L' : 'M'}${x(point.at).toFixed(1)},${y(point.value).toFixed(1)}`,
-              )
-              .join(''),
-            class: 'trend-series',
-          }),
-        );
-    }
-  }
 }
 
 function svg(tag, attributes = {}, text) {
@@ -898,7 +866,7 @@ function syncControls() {
 function renderHistory() {
   renderArchiveNote();
   renderAvailability();
-  renderTrends();
+  renderSparklines();
   syncControls();
   renderChart();
   renderHistoryText();

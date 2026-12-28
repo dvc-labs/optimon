@@ -21,6 +21,7 @@ export const MEMORY_SHORT_PERCENT = 90;
 
 export const LOCALE = 'en-GB';
 const NBSP = '\u00a0';
+const WJ = '\u2060';
 const tenths = new Intl.NumberFormat(LOCALE, {
   minimumFractionDigits: 1,
   maximumFractionDigits: 1,
@@ -67,6 +68,13 @@ export function formatSize(bytes) {
   const { value, unit } = formatBytes(bytes);
   return `${value}${NBSP}${unit}`;
 }
+
+/** The metrics the public history carries: their names, readings and scale ticks. */
+export const METRIC_SPECS = {
+  cpu: { name: 'CPU', format: formatPercent, tick: (v) => `${v}%` },
+  memory: { name: 'Memory', format: formatPercent, tick: (v) => `${v}%` },
+  temperature: { name: 'Temperature', format: formatTemperature, tick: (v) => `${v}${NBSP}°C` },
+};
 
 export const WINDOWS = [
   { key: '1h', minutes: 60, label: '1h', phrase: 'the last hour' },
@@ -257,6 +265,131 @@ export function gapBetween(gaps, fromAt, toAt) {
   let total = 0;
   for (const gap of gaps) if (gap.from >= low && gap.to <= high) total += gap.to - gap.from;
   return total;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sparklines in the reading rows: the last hour, with the gap rules of the history chart. The
+// coordinates fill a fixed SPARK_WIDTH × SPARK_HEIGHT box; the page stretches it sideways
+// (preserveAspectRatio="none") and keeps the strokes unscaled.
+// ---------------------------------------------------------------------------------------------
+
+export const SPARK_WIDTH = 300;
+export const SPARK_HEIGHT = 40;
+/** Room for half a stroke and a round line end, so nothing is cut off at the edges. */
+const SPARK_PAD = 3;
+
+/** The last hour, or everything recorded while the archive is younger than an hour. */
+export function sparkWindow(history) {
+  const key = availableWindows(history).includes('1h') ? '1h' : 'all';
+  return history?.windows?.find((w) => w.key === key) ?? null;
+}
+
+/**
+ * The period of a sparkline in both forms: shown under the line ("21:07–22:07") and spoken in
+ * its text alternative ("last hour to 22:07"). `clock` formats a time; no window, no period.
+ */
+export function sparkPeriod(window, clock) {
+  if (!window) return { shown: null, spoken: null };
+  const start = clock(window.from);
+  const end = clock(window.to - 1);
+  return {
+    shown: `${start}–${end}`,
+    spoken: window.key === '1h' ? `last hour to ${end}` : `since ${start}`,
+  };
+}
+
+const tenth = (n) => Math.round(n * 10) / 10;
+
+/**
+ * One reading's sparkline: a line and a filled area per continuous run, a dot per lone reading,
+ * a band per gap (never a line across it) and the warning level once the temperature scale
+ * stretches to it. Time before the archive began (`firstAt`) is not a gap.
+ */
+export function sparkline(window, metric, warnC = null, firstAt = null) {
+  const aggregate = window?.[metric] ?? null;
+  const baseline = SPARK_HEIGHT - SPARK_PAD;
+  if (!window || !aggregate || !(window.to > window.from))
+    return {
+      empty: true,
+      aggregate: null,
+      scale: null,
+      warn: null,
+      warnY: null,
+      baseline,
+      lines: [],
+      areas: [],
+      dots: [],
+      gaps: [],
+    };
+  const values = window.points.map((p) => p[metric]).filter((v) => v !== null && v !== undefined);
+  const scale = valueScale(metric, values, warnC);
+  const x = (at) =>
+    SPARK_PAD + ((at - window.from) / (window.to - window.from)) * (SPARK_WIDTH - 2 * SPARK_PAD);
+  const y = (v) =>
+    baseline - ((v - scale.min) / (scale.max - scale.min)) * (SPARK_HEIGHT - 2 * SPARK_PAD);
+  const { runs, gaps } = runsAndGaps(window.points, metric, window.from, window.to);
+  const earliest = Math.max(window.from, firstAt ?? window.from);
+  const warn =
+    metric === 'temperature' && warnC !== null && warnC >= scale.min && warnC <= scale.max
+      ? warnC
+      : null;
+  const lines = runs
+    .filter((run) => run.length > 1)
+    .map((run) => run.map((p) => [tenth(x(p.at)), tenth(y(p.value))]));
+  const path = (line) => line.map(([px, py], i) => `${i ? 'L' : 'M'}${px},${py}`).join('');
+  return {
+    empty: false,
+    aggregate,
+    scale,
+    warn,
+    warnY: warn === null ? null : tenth(y(warn)),
+    baseline,
+    lines: lines.map(path),
+    // The same runs closed down to the bottom of the scale: a soft fill that shows where it is.
+    areas: lines.map(
+      (line) => `${path(line)}L${line.at(-1)[0]},${baseline}L${line[0][0]},${baseline}Z`,
+    ),
+    dots: runs
+      .filter((run) => run.length === 1)
+      .map(([p]) => ({ x: tenth(x(p.at)), y: tenth(y(p.value)) })),
+    gaps: gaps
+      .map((gap) => ({ from: Math.max(gap.from, earliest), to: gap.to }))
+      .filter((gap) => gap.to - gap.from > GAP_MS)
+      .map((gap) => ({ ...gap, x0: tenth(x(gap.from)), x1: tenth(x(gap.to)) })),
+  };
+}
+
+/** No-break spaces, and a word joiner after each en dash, where a line could otherwise break. */
+const together = (text) => text.replaceAll(' ', NBSP).replaceAll('–', `–${WJ}`);
+
+/**
+ * The line under a sparkline: its period ("21:07–22:07"), peak and scale. Each part keeps its
+ * words together. Without a period there is no history yet.
+ */
+export function sparkCaption(metric, model, period) {
+  if (!period) return 'Waiting for history.';
+  if (model.empty) return [period, 'no readings'].map(together).join(' · ');
+  const spec = METRIC_SPECS[metric];
+  const parts = [
+    period,
+    `peak ${spec.format(model.aggregate.max)}`,
+    `scale ${spec.tick(model.scale.min)}–${spec.tick(model.scale.max)}`,
+  ];
+  if (model.warn !== null) parts.push(`dashed line: ${formatTemperature(model.warn)} warning`);
+  return parts.map(together).join(' · ');
+}
+
+/**
+ * The text alternative: the period ("last hour to 22:07") with its average and peak, the warning
+ * line and any gaps.
+ */
+export function sparkLabel(metric, model, period) {
+  const spec = METRIC_SPECS[metric];
+  if (!period) return `${spec.name}: waiting for history.`;
+  if (model.empty) return `${spec.name}, ${period}: no readings.`;
+  const warn = model.warn === null ? '' : ` Warning level ${formatTemperature(model.warn)}.`;
+  const gaps = model.gaps.length ? ` ${plural(model.gaps.length, 'gap')} without readings.` : '';
+  return `${spec.name}, ${period}: average ${spec.format(model.aggregate.mean)}, peak ${spec.format(model.aggregate.max)}.${warn}${gaps}`;
 }
 
 /** Index of the position closest to x. `positions` must be sorted ascending. */

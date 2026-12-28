@@ -819,34 +819,109 @@ test('the stylesheet keeps focus rings whole, only column headers sticky and con
   assert.match(css, /@media \(max-height: 500px\) \{\s*\.chart \{\s*height: min\(16rem, 70vh\);/);
 });
 
-test('the temperature trend draws the warning level its scale stretches to, and keeps "No readings" clear', async (t) => {
+test('each reading row draws its last hour: breaks and hatching at gaps, the warning line, words', async (t) => {
   const payload = reading(0, { temperatures: [{ label: 'Package id 0', celsius: 70 }] });
-  const archive = history(payload.data.generatedAt);
-  const [window] = archive.windows;
-  window.temperature = { count: 2, min: 66, mean: 68, max: 70 };
-  window.memory = null;
-  window.points = window.points.map((point, i) => ({
-    ...point,
+  const archive = weekArchive(payload.data.generatedAt);
+  const [hour] = archive.windows;
+  const missing = (m) => m >= 20 && m < 30;
+  hour.points = Array.from({ length: 60 }, (_, m) => ({
+    at: hour.from + m * MINUTE + 30_000,
+    cpu: missing(m) ? null : 3,
     memory: null,
-    temperature: 66 + 4 * i,
+    temperature: missing(m) ? null : 66 + (m % 5),
+  }));
+  hour.cpu = { count: 50, min: 3, mean: 3, max: 3 };
+  hour.memory = null;
+  hour.temperature = { count: 50, min: 66, mean: 68, max: 70 };
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const marks = (metric, name) =>
+    ui.element(`spark-${metric}`).children.filter((c) => c.getAttribute('class') === name);
+  const hatched = (metric) =>
+    ui
+      .element(`spark-${metric}`)
+      .children.filter((c) => c.getAttribute('fill') === `url(#spark-${metric}-hatch)`);
+  // The gap is a break in the line and its fill, and a hatched band; never a line across it.
+  assert.equal(marks('cpu', 'spark-line').length, 2);
+  assert.equal(marks('cpu', 'spark-area').length, 2);
+  assert.equal(hatched('cpu').length, 1);
+  assert.equal(marks('cpu', 'spark-warn').length, 0);
+  assert.equal(marks('temperature', 'spark-warn').length, 1);
+  assert.match(
+    ui.element('spark-temperature-note').textContent,
+    /^\d\d:\d\d–\u2060\d\d:\d\d · peak\s70\.0\s°C · scale\s60\s°C–\u206085\s°C · dashed\sline:\s80\.0\s°C\swarning$/,
+  );
+  assert.match(
+    ui.element('spark-cpu').getAttribute('aria-label'),
+    /^CPU, last hour to \d\d:\d\d: average 3\.0%, peak 3\.0%\. 1 gap without readings\.$/,
+  );
+  assert.match(
+    ui.element('spark-temperature').getAttribute('aria-label'),
+    /^Temperature, last hour to \d\d:\d\d: average 68\.0\s°C, peak 70\.0\s°C\. Warning level 80\.0\s°C\. 1 gap without readings\.$/,
+  );
+  // No memory readings in the hour: nothing drawn, and words that say so.
+  assert.deepEqual(ui.element('spark-memory').children, []);
+  assert.match(
+    ui.element('spark-memory-note').textContent,
+    /^\d\d:\d\d–\u2060\d\d:\d\d · no\sreadings$/,
+  );
+  assert.match(
+    ui.element('spark-memory').getAttribute('aria-label'),
+    /^Memory, last hour to \d\d:\d\d: no readings\.$/,
+  );
+});
+
+test('a young archive draws everything recorded so far, and a lone reading as a dot', async (t) => {
+  const payload = reading();
+  const archive = history(payload.data.generatedAt);
+  const [all] = archive.windows;
+  // Nine minutes apart in a ten-minute archive: more than 1.5 slices, so two lone readings.
+  all.points = [9.5, 0.5].map((ago) => ({
+    at: payload.data.generatedAt - ago * MINUTE,
+    cpu: 4,
+    memory: 12,
+    temperature: 31,
   }));
   const ui = await client(t, async (path) =>
     Response.json(path === '/api/history' ? archive : payload),
   );
-  const drawn = (id, name) =>
-    ui.element(id).children.filter((c) => c.getAttribute('class') === name);
-  assert.equal(drawn('trend-temperature', 'trend-warn-line').length, 1);
-  assert.match(
-    ui.element('trend-temperature-note').textContent,
-    /^Scale 60\s°C–85\s°C · peak 70\.0\s°C · dashed line: 80\.0\s°C warning$/,
+  const classes = ui.element('spark-cpu').children.map((c) => c.getAttribute('class'));
+  assert.equal(classes.filter((name) => name === 'spark-line spark-dot').length, 2);
+  assert.match(ui.element('spark-cpu').getAttribute('aria-label'), /^CPU, since \d\d:\d\d: /);
+});
+
+test('the page has no separate trends section; the three rows with history carry a sparkline', async () => {
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /Recent trends|id="trend-|class="trends"/);
+  const rows = Object.fromEntries(
+    [...html.matchAll(/<div class="reading" id="(row-[a-z]+)"[^>]*>([\s\S]*?)<\/div>/g)].map(
+      ([, id, body]) => [id, body],
+    ),
   );
-  assert.equal(drawn('trend-cpu', 'trend-warn-line').length, 0);
-  const grid = (id) => drawn(id, 'trend-grid-line').map((line) => line.getAttribute('y1'));
-  assert.deepEqual(grid('trend-cpu'), ['10', '48', '86']);
-  assert.deepEqual(
-    grid('trend-memory'),
-    ['10', '86'],
-    'no gridline through the "No readings" text',
-  );
-  assert.equal(drawn('trend-memory', 'trend-empty').length, 1);
+  assert.deepEqual(Object.keys(rows), [
+    'row-cpu',
+    'row-memory',
+    'row-temperature',
+    'row-load',
+    'row-swap',
+    'row-disk',
+  ]);
+  for (const [row, metric, name] of [
+    ['row-cpu', 'cpu', 'CPU'],
+    ['row-memory', 'memory', 'Memory'],
+    ['row-temperature', 'temperature', 'Temperature'],
+  ]) {
+    assert.match(
+      rows[row],
+      new RegExp(
+        `<dd class="spark">\\s*<svg\\s+id="spark-${metric}"\\s+viewBox="0 0 300 40"\\s+preserveAspectRatio="none"\\s+role="img"\\s+aria-label="${name}: waiting for history\\."`,
+      ),
+    );
+    assert.match(rows[row], new RegExp(`id="spark-${metric}-note">Waiting for history\\.<`));
+  }
+  // The public history has no load or swap series, so those rows have nothing to draw.
+  for (const row of ['row-load', 'row-swap', 'row-disk']) assert.doesNotMatch(rows[row], /spark/);
+  // The strict CSP allows no inline styles or scripts.
+  assert.doesNotMatch(html, /\sstyle=|<style|<script(?![^>]*\ssrc=)/);
 });

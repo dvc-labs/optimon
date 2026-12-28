@@ -104,6 +104,16 @@
               <progress id="cpu-bar" value="0" max="100" aria-label="CPU use" hidden></progress>
               <span id="cpu-context"></span>
             </dd>
+            <dd class="spark">
+              <svg
+                id="spark-cpu"
+                viewBox="0 0 300 40"
+                preserveAspectRatio="none"
+                role="img"
+                aria-label="CPU: waiting for history."
+              ></svg>
+              <p class="spark-note" id="spark-cpu-note">Waiting for history.</p>
+            </dd>
           </div>
           <div class="reading" id="row-memory">
             <dt>Memory</dt>
@@ -120,6 +130,16 @@
               ></progress>
               <span id="memory-context"></span>
             </dd>
+            <dd class="spark">
+              <svg
+                id="spark-memory"
+                viewBox="0 0 300 40"
+                preserveAspectRatio="none"
+                role="img"
+                aria-label="Memory: waiting for history."
+              ></svg>
+              <p class="spark-note" id="spark-memory-note">Waiting for history.</p>
+            </dd>
           </div>
           <div class="reading" id="row-temperature">
             <dt>Temperature</dt>
@@ -135,6 +155,16 @@
                 hidden
               ></progress>
               <span id="temp-context"></span>
+            </dd>
+            <dd class="spark">
+              <svg
+                id="spark-temperature"
+                viewBox="0 0 300 40"
+                preserveAspectRatio="none"
+                role="img"
+                aria-label="Temperature: waiting for history."
+              ></svg>
+              <p class="spark-note" id="spark-temperature-note">Waiting for history.</p>
             </dd>
           </div>
           <div class="reading" id="row-load">
@@ -209,50 +239,6 @@
         Current readings are unavailable. Any graphs below show previously recorded readings. New
         readings will appear when the connection returns.
       </p>
-      <section class="trends" aria-labelledby="trends-title">
-        <div class="trends-heading">
-          <h2 id="trends-title">Recent trends</h2>
-          <p class="fine" id="trends-period">Waiting for history</p>
-        </div>
-        <div class="trend-grid">
-          <figure class="trend">
-            <figcaption>
-              CPU <span><strong id="trend-cpu-average">–</strong> avg</span>
-            </figcaption>
-            <svg
-              id="trend-cpu"
-              viewBox="0 0 320 96"
-              role="img"
-              aria-label="CPU trend, waiting for readings"
-            ></svg>
-            <p class="fine" id="trend-cpu-note">No recorded readings yet.</p>
-          </figure>
-          <figure class="trend">
-            <figcaption>
-              Memory <span><strong id="trend-memory-average">–</strong> avg</span>
-            </figcaption>
-            <svg
-              id="trend-memory"
-              viewBox="0 0 320 96"
-              role="img"
-              aria-label="Memory trend, waiting for readings"
-            ></svg>
-            <p class="fine" id="trend-memory-note">No recorded readings yet.</p>
-          </figure>
-          <figure class="trend">
-            <figcaption>
-              Temperature <span><strong id="trend-temperature-average">–</strong> avg</span>
-            </figcaption>
-            <svg
-              id="trend-temperature"
-              viewBox="0 0 320 96"
-              role="img"
-              aria-label="Temperature trend, waiting for readings"
-            ></svg>
-            <p class="fine" id="trend-temperature-note">No recorded readings yet.</p>
-          </figure>
-        </div>
-      </section>
       <section class="history" aria-labelledby="history-title">
         <div class="history-head">
           <h2 id="history-title">History</h2>
