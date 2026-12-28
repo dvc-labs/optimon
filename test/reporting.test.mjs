@@ -7,6 +7,7 @@ import { loadConfig } from '../dist/config.js';
 import { isHealthy } from '../dist/health.js';
 import { scheduleReports } from '../dist/scheduler.js';
 import { BotReporter } from '../dist/reporter.js';
+import { PermissionFlagsBits } from 'discord.js';
 
 const config = loadConfig({
   DISCORD_TOKEN: 'not-a-real-token',
@@ -326,5 +327,75 @@ test('the alert role is optional, must be a Discord ID and can never be @everyon
   assert.throws(
     () => loadConfig({ ...env, ALERT_ROLE_ID: env.GUILD_ID }),
     /not the server-wide @everyone role/,
+  );
+});
+
+test('the report-channel check names missing permissions in Discord’s own words', async () => {
+  const user = { id: 'bot' };
+  const make = (granted, extra = {}, roleConfig = config) =>
+    new BotReporter(
+      {
+        user,
+        channels: {
+          fetch: async () =>
+            reportChannel({
+              id: roleConfig.channelId,
+              guildId: roleConfig.guildId,
+              isThread: () => false,
+              permissionsFor: (who) => {
+                assert.equal(who, user);
+                return { has: (flag) => granted.includes(flag) };
+              },
+              guild: { roles: { cache: new Map(extra.roles ?? []) } },
+              ...extra.channel,
+            }),
+        },
+      },
+      roleConfig,
+    );
+  const { ViewChannel, SendMessages, SendMessagesInThreads, EmbedLinks, MentionEveryone } =
+    PermissionFlagsBits;
+  assert.deepEqual(await make([ViewChannel, SendMessages, EmbedLinks]).missingPermissions(), []);
+  assert.deepEqual(await make([ViewChannel, SendMessages]).missingPermissions(), ['Embed Links']);
+  assert.deepEqual(await make([]).missingPermissions(), [
+    'View Channel',
+    'Send Messages',
+    'Embed Links',
+  ]);
+  assert.deepEqual(
+    await make([ViewChannel, SendMessages, EmbedLinks], {
+      channel: { isThread: () => true },
+    }).missingPermissions(),
+    ['Send Messages in Threads'],
+  );
+  assert.deepEqual(
+    await make([ViewChannel, SendMessagesInThreads, EmbedLinks], {
+      channel: { isThread: () => true },
+    }).missingPermissions(),
+    [],
+  );
+  const role = '444444444444444444';
+  const withRole = { ...config, alertRoleId: role };
+  const all = [ViewChannel, SendMessages, EmbedLinks];
+  assert.deepEqual(await make(all, {}, withRole).missingPermissions(), ['Alert role not found']);
+  assert.deepEqual(
+    await make(all, { roles: [[role, { mentionable: false }]] }, withRole).missingPermissions(),
+    ['Mention All Roles (or make the alert role mentionable)'],
+  );
+  assert.deepEqual(
+    await make(all, { roles: [[role, { mentionable: true }]] }, withRole).missingPermissions(),
+    [],
+  );
+  assert.deepEqual(
+    await make(
+      [...all, MentionEveryone],
+      { roles: [[role, { mentionable: false }]] },
+      withRole,
+    ).missingPermissions(),
+    [],
+  );
+  await assert.rejects(
+    new BotReporter({ channels: { fetch: async () => null } }, config).missingPermissions(),
+    { name: 'ReportChannelMismatch' },
   );
 });
