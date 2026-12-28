@@ -74,9 +74,9 @@ test('an unsupported database schema stops before Discord login without changing
       timeout: 5000,
       env: {
         DISCORD_TOKEN: token,
-        APPLICATION_ID: '1562643787510063217',
-        GUILD_ID: '1562082957022204006',
-        CHANNEL_ID: '1562960345860153444',
+        APPLICATION_ID: '111111111111111111',
+        GUILD_ID: '222222222222222222',
+        CHANNEL_ID: '333333333333333333',
         DATABASE_FILE: path,
       },
     },

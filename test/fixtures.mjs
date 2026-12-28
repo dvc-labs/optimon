@@ -1,12 +1,12 @@
 import { loadConfig } from '../dist/config.js';
 
-export const ownerId = '1562643787510063218';
+export const ownerId = '444444444444444444';
 export function config(overrides = {}) {
   return loadConfig({
     DISCORD_TOKEN: 'fixture-token-never-send',
-    APPLICATION_ID: '1562643787510063217',
-    GUILD_ID: '1562082957022204006',
-    CHANNEL_ID: '1562960345860153444',
+    APPLICATION_ID: '111111111111111111',
+    GUILD_ID: '222222222222222222',
+    CHANNEL_ID: '333333333333333333',
     ADMIN_ID: ownerId,
     ...overrides,
   });

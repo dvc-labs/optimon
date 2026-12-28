@@ -12,8 +12,9 @@ Keep changes small and explain the resulting behaviour in a pull request.
    Add focused tests for changed parsing,
    scheduling, delivery, thermal transitions or security behaviour. Test denied
    owner access, unavailable sensors and failed delivery without real Discord calls.
-4. For a release, update `package.json`, its lockfile and the README version.
-   The bot's version and shared footer are derived from `package.json`.
+4. Note user-visible changes under **Unreleased** in [CHANGELOG.md](CHANGELOG.md).
+   Releases follow [RELEASING.md](RELEASING.md). The bot's version and shared footer
+   are derived from `package.json`.
 
 Preserve the shared embed builder, explicit host/bot uptime distinction, delivery
 through the bot and least-privilege deployment. Never add public ports, a Docker

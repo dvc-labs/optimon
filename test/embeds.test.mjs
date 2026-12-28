@@ -207,7 +207,7 @@ test('a full audit page fits one Discord embed and excludes command arguments', 
   const entries = Array.from({ length: 20 }, (_, index) => ({
     command: 'diagnostics',
     outcome: 'interrupted',
-    actorId: '1562643787510063218',
+    actorId: '444444444444444444',
     startedAt: Date.now() - index * 60_000,
     finishedAt: Date.now(),
     durationMs: 123456,

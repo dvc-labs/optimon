@@ -57,14 +57,14 @@ if (process.env.HISTORY_SMOKE_PHASE === 'save') {
   );
   store.recordMetrics([{ at: now, cpu: 12.5, memory: 25, temperature: 31 }]);
   store.startCommand({
-    id: '1562643787510063218',
+    id: '444444444444444444',
     command: 'stats',
-    actorId: '1562643787510063219',
-    guildId: '1562082957022204006',
-    channelId: '1562960345860153444',
+    actorId: '555555555555555555',
+    guildId: '222222222222222222',
+    channelId: '333333333333333333',
     startedAt: now,
   });
-  store.finishCommand('1562643787510063218', 'ok', now + 100, 100);
+  store.finishCommand('444444444444444444', 'ok', now + 100, 100);
 } else {
   assert.equal(process.env.HISTORY_SMOKE_PHASE, 'restore');
   assert.equal(

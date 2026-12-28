@@ -1,11 +1,26 @@
 # Security
 
+## Supported versions
+
 Security fixes target the latest release on `main`; the supported version is 0.3.x.
 
-Report vulnerabilities privately using this repository's **Security → Report a
-vulnerability** option if enabled. Otherwise contact the repository owner through
-an existing private contact route. Do not post bot tokens, host
-credentials or detailed exploit instructions in a public issue.
+## Reporting a vulnerability
+
+Report a vulnerability privately through GitHub's private vulnerability reporting:
+open this repository's **Security** tab and choose **Report a vulnerability**, or use
+[this direct link](https://github.com/dvc-labs/optimon/security/advisories/new).
+The report stays visible only to you and the repository's maintainers until an
+advisory is published.
+
+If you cannot use GitHub, email
+[hello@davevancauwenberghe.be](mailto:hello@davevancauwenberghe.be) with the subject
+“Optimon security report.” It is the same contact address as in the
+[Privacy Policy](docs/PRIVACY_POLICY.md).
+
+Include the affected version or commit, what an attacker could do and how to
+reproduce it. Never report a suspected vulnerability in a public issue, pull request
+or discussion, and never post bot tokens, host credentials, heartbeat URLs or
+detailed exploit instructions in public.
 
 ## Credentials and access
 
@@ -71,8 +86,8 @@ automatically deleted. A read-only worker executes aggregate history queries in
 WAL read transactions, with a bounded 60-second cache and a 10-second request
 deadline; it receives no bot token. Timed-out workers are terminated before a
 replacement is allowed to start.
-The old RAM history and JSON writer have been removed, while the bounded read-only
-legacy importer remains for skipped upgrades.
+There is no RAM history or JSON writer; a bounded read-only importer still reads the
+legacy JSON history for skipped upgrades.
 
 Corrupt databases/legacy files are quarantined without logging their contents, then
 monitoring starts with a fresh archive and a visible recovery warning. This does
@@ -101,7 +116,7 @@ Keep the host, Docker, base image and dependencies updated. Review Dependabot PR
 and rebuild/redeploy to pick up image updates. This process is a monitor, not a
 firewall, intrusion detector, outage-alert guarantee or replacement for backups.
 
-## Public dashboard boundary (v0.3.0)
+## Public dashboard boundary
 
 The bot exports explicitly selected host metrics to a separate local Docker volume.
 Live JSON and bounded aggregate history are atomic, regenerable projections, not

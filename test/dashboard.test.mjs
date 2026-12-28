@@ -76,7 +76,7 @@ async function serve(t, f, overrides = {}) {
 }
 test('public projection excludes audit IDs, credentials, addresses and unknown nested fields', async (t) => {
   const f = await fixture(t);
-  const secret = 'DO-NOT-PUBLISH-actor-1562643787510063219';
+  const secret = 'DO-NOT-PUBLISH-actor-555555555555555555';
   f.store.startCommand({
     id: 'audit-secret',
     command: 'audit',
@@ -89,7 +89,7 @@ test('public projection excludes audit IDs, credentials, addresses and unknown n
   await publish(f.publisher, {
     ...f.sample(),
     token: 'private-token',
-    address: '192.168.1.184',
+    address: '192.0.2.10',
     actorId: secret,
     memory: { ...f.sample().memory, actorId: secret },
     cpuDetails: {
@@ -111,7 +111,7 @@ test('public projection excludes audit IDs, credentials, addresses and unknown n
     for (const marker of [
       secret,
       'private-token',
-      '192.168.1.184',
+      '192.0.2.10',
       'guild-secret',
       'channel-secret',
       'actorId',

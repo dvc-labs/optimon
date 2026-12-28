@@ -93,7 +93,7 @@ async function fixture(t, overrides = {}) {
   function interaction(commandName = 'stats', options = {}) {
     const calls = [];
     return {
-      id: String(1562643787510063220n + sequence++),
+      id: String(100000000000000000n + sequence++),
       createdTimestamp: now,
       commandName,
       user: { id: ownerId },
@@ -487,10 +487,10 @@ test('recognized guild slash commands are durably audited for success, denial, c
   const cooldown = f.interaction('stats');
   await f.runtime.dispatch(cooldown);
   const denied = f.interaction('audit');
-  denied.user.id = '1562643787510063290';
+  denied.user.id = '555555555555555555';
   await f.runtime.dispatch(denied);
   const failed = f.interaction('stats');
-  failed.user.id = '1562643787510063291';
+  failed.user.id = '999999999999999999';
   failed.editReply = async () => {
     throw new Error('private-fixture-message');
   };
@@ -507,7 +507,7 @@ test('recognized guild slash commands are durably audited for success, denial, c
   assert.ok(!JSON.stringify(f.logs).includes('private-fixture-message'));
   assert.equal(denied.calls[0][1].flags, MessageFlags.Ephemeral);
   const foreign = f.interaction('stats');
-  foreign.guildId = '1562082957022204007';
+  foreign.guildId = '666666666666666666';
   await f.runtime.dispatch(foreign);
   assert.equal(await f.runtime.dispatch(f.interaction('other-command')), false);
   assert.equal(f.telemetry.status().commandCount, 4);
@@ -536,7 +536,7 @@ test('failed owner interactions keep private replies and audit errors do not dis
 
 test('application mismatch and failed registration leave sampling running and setup can retry', async (t) => {
   const mismatch = await fixture(t);
-  mismatch.gateway.applicationId = () => '1562643787510063299';
+  mismatch.gateway.applicationId = () => '888888888888888888';
   await mismatch.runtime.start();
   await assert.rejects(mismatch.runtime.discordReady(), { name: 'ApplicationIdMismatch' });
   assert.equal(mismatch.jobs.length, 2);
