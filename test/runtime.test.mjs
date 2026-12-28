@@ -796,3 +796,40 @@ test('hot and recovered stay in order while the hot alert is still being deliver
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.runtime.thermal.active, false);
 });
+
+test('shutdown flushes and closes storage before slow tasks, then aborts them', async (t) => {
+  const f = await fixture(t, { options: { shutdownGraceMs: 20 } });
+  await boot(f);
+  const attempts = hangingSend(f, () => true);
+  f.archive.close = async () => {
+    f.events.push('reader-close');
+  };
+  const flush = f.telemetry.flush.bind(f.telemetry);
+  f.telemetry.flush = () => {
+    f.events.push('flush');
+    flush();
+  };
+  const close = f.telemetry.close.bind(f.telemetry);
+  f.telemetry.close = () => {
+    f.events.push('close');
+    close();
+  };
+  const report = f.jobs[1].task();
+  const failures = f.runtime.reports.failures;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(attempts.length, 1);
+  const started = Date.now();
+  await f.runtime.stop();
+  assert.ok(Date.now() - started < 2000, 'a hung send cannot hold shutdown open');
+  assert.deepEqual(f.events.slice(-4), ['reader-close', 'flush', 'close', 'destroy']);
+  assert.equal(f.events.includes('send-done'), false);
+  assert.equal(attempts[0].signal.aborted, true, 'remaining sends are aborted at shutdown');
+  assert.ok(f.logs.some((entry) => entry.event === 'shutdown_tasks_abandoned' && entry.tasks >= 1));
+  await report;
+  assert.equal(
+    f.runtime.reports.failures,
+    failures,
+    'a send cancelled by shutdown is not a failure',
+  );
+  attempts[0].release.resolve();
+});

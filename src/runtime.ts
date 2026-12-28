@@ -30,6 +30,8 @@ import { VERSION } from './version.js';
  * sample; the sampler itself never waits for Discord.
  */
 export const DELIVERY_TIMEOUT_MS = 50_000;
+/** Shutdown waits this long for in-flight work, then closes storage and Discord regardless. */
+export const SHUTDOWN_GRACE_MS = 5000;
 type AlertKind = 'thermal' | 'disk';
 
 export interface RuntimeGateway {
@@ -53,6 +55,7 @@ interface RuntimeOptions {
   logger?: typeof log;
   now?: () => number;
   deliveryTimeoutMs?: number;
+  shutdownGraceMs?: number;
 }
 
 export class MonitorRuntime {
@@ -77,6 +80,9 @@ export class MonitorRuntime {
   private nextAuditCleanup = 0;
   private readonly now: () => number;
   private readonly deliveryTimeoutMs: number;
+  private readonly shutdownGraceMs: number;
+  // Aborted at shutdown: pending Discord sends stop instead of holding the process open.
+  private readonly halt = new AbortController();
   private readonly alerts = new Map<AlertKind, Promise<void>>();
   private historyExport: Promise<void> | null = null;
   private stopSamples: (() => void) | null = null;
@@ -92,6 +98,7 @@ export class MonitorRuntime {
     const now = options.now ?? Date.now;
     this.now = now;
     this.deliveryTimeoutMs = options.deliveryTimeoutMs ?? DELIVERY_TIMEOUT_MS;
+    this.shutdownGraceMs = options.shutdownGraceMs ?? SHUTDOWN_GRACE_MS;
     this.previousAt = options.telemetry.lastMetricAt(now());
     this.cache = new MetricsCache(async () => {
       const snapshot = await options.collect();
@@ -103,7 +110,7 @@ export class MonitorRuntime {
       config,
       cache: this.cache,
       reports: this.reports,
-      // /snapshot posts through the same deadline as reports and alerts.
+      // /snapshot posts through the same deadline and shutdown abort as reports and alerts.
       reporter: { send: (embed) => this.deliver(embed) },
       cooldown: new Cooldown(10_000),
       manualCooldown: new Cooldown(60_000, 1),
@@ -219,6 +226,7 @@ export class MonitorRuntime {
       await this.deliver(embed);
       this.reports.lastReportAt = Date.now();
     } catch (error) {
+      if (this.halt.signal.aborted) return;
       this.reports.failures++;
       this.logger('startup_notification_failed', safeError(error));
     }
@@ -273,6 +281,7 @@ export class MonitorRuntime {
     return withDeadline(
       (signal) => this.options.reporter.send(embed, { signal }),
       this.deliveryTimeoutMs,
+      this.halt.signal,
     );
   }
 
@@ -295,6 +304,7 @@ export class MonitorRuntime {
       (kind === 'thermal' ? this.thermal : this.disk).confirm(event);
       this.logger(`${kind}_notification_sent`, { state: event });
     } catch (error) {
+      if (this.halt.signal.aborted) return;
       this.reports.failures++;
       if (kind === 'thermal') this.reports.thermalFailures++;
       else this.reports.diskFailures++;
@@ -368,6 +378,7 @@ export class MonitorRuntime {
       this.reports.lastReportAt = Date.now();
       this.logger('stats_report_sent');
     } catch (error) {
+      if (this.halt.signal.aborted) return;
       this.reports.failures++;
       this.logger('stats_report_failed', safeError(error));
     }
@@ -448,7 +459,12 @@ export class MonitorRuntime {
     this.stopReports?.();
     this.heartbeat.stop();
     this.shutdown = (async () => {
-      while (this.tasks.size) await Promise.allSettled([...this.tasks]);
+      // Give in-flight work a short chance to finish, but never let a hung Discord send or a slow
+      // archive query keep storage open until the process is killed. Storage closes before the
+      // gateway; destroying the client aborts remaining REST work, and late audit writes log.
+      const abandoned = await this.drain(this.shutdownGraceMs);
+      if (abandoned) this.logger('shutdown_tasks_abandoned', { tasks: abandoned });
+      this.halt.abort();
       try {
         await this.options.archive.close();
       } catch (error) {
@@ -467,5 +483,21 @@ export class MonitorRuntime {
       await this.options.gateway.destroy();
     })();
     return this.shutdown;
+  }
+
+  private async drain(ms: number): Promise<number> {
+    let timer: NodeJS.Timeout | undefined;
+    const expired = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+    });
+    const settled = (async () => {
+      while (this.tasks.size) await Promise.allSettled([...this.tasks]);
+    })();
+    try {
+      await Promise.race([settled, expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+    return this.tasks.size;
   }
 }
