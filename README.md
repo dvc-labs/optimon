@@ -76,7 +76,8 @@ deploy it once a push to `main` has passed every check: the `Deploy to productio
 
 1. skips itself, with a note in the run summary, when `main` has already moved on.
    Coolify deploys the head of `main`, not a given commit, so only the run for the
-   newest commit may ask for a deploy;
+   newest commit asks for a deploy. `main` can still move after this check; see
+   [Which commit is deployed](#which-commit-is-deployed);
 2. calls the Coolify deploy webhook over HTTPS with a bearer token, with timeouts and
    at most two retries. It never prints the URL, the token or the response;
 3. polls the public `/api/live` every 15 seconds until it reports a live state and
@@ -115,6 +116,42 @@ cannot wait for CI, deploy an earlier commit by hand in Coolify, then merge the 
 as well: the next deploy installs the head of `main` again. An older image refuses to
 open an archive with a newer SQLite schema version (`user_version`), so a rollback
 across a schema change also needs the matching backup ([BACKUPS.md](BACKUPS.md)).
+
+### Which commit is deployed
+
+The webhook cannot name a commit: Coolify deploys whatever `main` points to when it
+fetches. If another pull request merges between the check in step 1 and that fetch,
+the earlier run deploys the newer commit before that commit's own run on `main` has
+finished.
+
+The repository ruleset on `main` makes that safe. Changes reach `main` only as squash
+merges of pull requests, the `verify` check from GitHub Actions must pass on the pull
+request's latest commit, and that commit must be up to date with `main` before it
+merges. A squash merge of an up-to-date branch gives `main` exactly the tree that
+`verify` passed on that pull request. So every commit Coolify can fetch from `main`
+has a tree that passed `verify`, whichever run asked for the deploy.
+
+What this does not guarantee:
+
+- That a run deploys its own commit. The newer commit goes out first through the
+  earlier run. Its own run then verifies it on `main`, asks for a deploy again
+  (unless `main` has moved on once more), and the post-deploy check confirms a new
+  build of that commit: its version, from a bot that started after its own request.
+- That the earlier run's post-deploy check reports on the build it asked for. When
+  both commits have the same version, it cannot tell the builds apart and passes on
+  the newer one. When the newer commit changes the version, the check waits for a
+  version that never appears and fails, although production runs the newer, verified
+  commit. The run for the newest commit on `main` is the one that counts.
+- That the newer commit's own run on `main` passes. Steps that depend on the outside
+  world, such as `npm audit` and zizmor's online audits, can fail on `main` after
+  passing on the pull request. The commit is then already in production, and its run
+  does not deploy it again: fix or revert it in a new pull request.
+
+This holds only while the ruleset stays as it is. If `verify` stops being required,
+pull requests no longer have to be up to date with `main`, or a commit reaches `main`
+outside a pull request or past the ruleset through a bypass, `main` can hold a tree
+that no `verify` run has passed, and an earlier run can deploy it. Check this section
+whenever the ruleset changes.
 
 ## Sampling and alerts
 

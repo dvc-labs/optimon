@@ -254,8 +254,14 @@ jobs:
           REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           set -euo pipefail
-          # Coolify deploys the head of main, not a given commit. Only the run for that head may
-          # trigger it; an older run would ship a newer commit whose checks have not passed yet.
+          # Coolify deploys the head of main, not a given commit, so only the run for that head
+          # asks for a deploy. main can still move before Coolify fetches it; this run then
+          # deploys the newer commit before that commit's own run on main has passed. The ruleset
+          # on main makes that safe: only squash merges of pull requests that passed the required
+          # verify check while up to date with main, so every commit on main has a tree that
+          # passed verify. The newer commit's own run then deploys it again and its post-deploy
+          # check confirms that build. This holds only while the ruleset stays as it is; see
+          # "Which commit is deployed" in README.md.
           if ! head="$(GIT_TERMINAL_PROMPT=0 timeout 60 git ls-remote --exit-code "$REPOSITORY_URL" refs/heads/main 2>/dev/null | cut -f1)" ||
             [[ ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
             echo '::error title=Deploy guard::Could not read the head of main, so no deploy was requested.'
