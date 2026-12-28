@@ -4,35 +4,82 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Weekly, so main stays audited while nothing merges; manually, to re-check on demand.
+  schedule:
+    - cron: '27 5 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Only pull request runs cancel a superseded run. Runs on main always finish, so a quick second
+# merge cannot cancel a deploy halfway. The event is part of the group, so a scheduled or manual
+# run cannot replace a push run that is waiting, which would skip that push's deploy.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26'
+          node-version-file: .nvmrc
           check-latest: true
           cache: npm
+          # Both lockfiles CI installs from, so a Wrangler update also refreshes the cache.
+          cache-dependency-path: |
+            package-lock.json
+            deploy/package-lock.json
+      - name: Lint the workflows and Dependabot configuration with zizmor
+        run: pipx run --spec zizmor==1.33.1 zizmor --format github .github
+        env:
+          # Read-only token for the online audits (impostor commits, known-vulnerable actions).
+          GH_TOKEN: ${{ github.token }}
+      - name: Record the package version for the deploy check
+        id: package
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::package.json needs a plain x.y.z version for the deploy check.'
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: npm ci --ignore-scripts --engine-strict
       - run: npm run check
       - run: npm run lint
       - run: npm run format:check
       - run: npm test
-      - run: npm audit --audit-level=high
+      # Runtime advisories block; development tools only warn, so a dev-only advisory without a
+      # fix yet cannot hold up every pull request.
+      - run: npm audit --omit=dev --audit-level=high
+      - name: Report advisories in development dependencies without blocking
+        run: |
+          if ! npm audit; then
+            echo "::warning title=npm audit::npm audit reports advisories (or could not run); see this step's log."
+          fi
+      # Wrangler is locked in deploy/, outside the root package, so the Docker build stage never
+      # installs it. Install scripts stay off: the only ones in its tree (esbuild and workerd) swap
+      # their JS launcher for the platform binary, which only makes later starts faster. The
+      # launchers find the binaries without them, the dry run never starts workerd, and the
+      # bundled worker.js is identical either way.
+      - name: Install the locked Worker tooling without install scripts
+        run: npm ci --prefix deploy --ignore-scripts --engine-strict
+      - name: Report advisories in the Worker tooling without blocking
+        run: |
+          if ! npm audit --prefix deploy; then
+            echo "::warning title=npm audit (deploy)::npm audit reports advisories in the Worker tooling (or could not run); see this step's log."
+          fi
+      # The binary from that install, by path: it cannot fall back to a download or a global copy.
       - name: Bundle the Worker without deploying or using credentials
-        run: npx --yes wrangler@4.177.0 deploy --dry-run --config deploy/wrangler.jsonc --outdir /tmp/optimon-worker
+        run: deploy/node_modules/.bin/wrangler deploy --dry-run --config deploy/wrangler.jsonc --outdir /tmp/optimon-worker
         env:
           WRANGLER_SEND_METRICS: 'false'
       - name: Validate Compose without production credentials
@@ -126,11 +173,12 @@ jobs:
           cp "$fixture_dir/tls/origin.pem" "$fixture_dir/tls/origin-ca.pem"
           chmod 0644 "$fixture_dir/tls/"*
           FIXTURE_DIR="$fixture_dir" node --input-type=module -e '
-            import { writeFileSync } from "node:fs";
+            import { readFileSync, writeFileSync } from "node:fs";
+            const { version } = JSON.parse(readFileSync("package.json", "utf8"));
             const live = { capturedAt: Date.now(), hostUptime: 1000, botUptime: 60,
               cpuPercent: 5, cores: 6, memory: null, swap: null, load: [0.1,0.2,0.3], temperatures: [] };
             writeFileSync(`${process.env.FIXTURE_DIR}/public/metrics.json`, JSON.stringify({
-              schema: 1, version: "0.3.1", generatedAt: Date.now(), thermalWarnC: 80,
+              schema: 1, version, generatedAt: Date.now(), thermalWarnC: 80,
               thermalRecoverC: 75, live, history: null
             }));
           '
@@ -175,3 +223,184 @@ jobs:
             --memory 64m --cpus 0.25 --pids-limit 32 \
             --env NODE_OPTIONS=--max-old-space-size=32 \
             -i optimon-fallback-ci node --input-type=module < test/fallback-container.mjs
+
+  # Deploys a verified main to production. Not a required check: it never runs for pull requests.
+  # It stays off until the repository variable DEPLOY_ENABLED is 'true'; see Deployment in README.md.
+  deploy-production:
+    name: Deploy to production
+    needs: verify
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'dvc-labs/optimon' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The token is not needed: main is read anonymously and Coolify has its own token.
+    permissions: {}
+    # The secrets live only in this environment, which accepts deployments from main only.
+    environment:
+      name: production
+      url: https://dashboard.davevancauwenberghe.be/
+    # One deploy at a time across all runs, and a running deploy is never cancelled.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Skip when main has already moved past this commit
+        id: guard
+        env:
+          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Coolify deploys the head of main, not a given commit, so only the run for that head
+          # asks for a deploy. main can still move before Coolify fetches it; this run then
+          # deploys the newer commit before that commit's own run on main has passed. The ruleset
+          # on main makes that safe: only squash merges of pull requests that passed the required
+          # verify check while up to date with main, so every commit on main has a tree that
+          # passed verify. The newer commit's own run then deploys it again and its post-deploy
+          # check confirms that build. This holds only while the ruleset stays as it is; see
+          # "Which commit is deployed" in README.md.
+          if ! head="$(GIT_TERMINAL_PROMPT=0 timeout 60 git ls-remote --exit-code "$REPOSITORY_URL" refs/heads/main 2>/dev/null | cut -f1)" ||
+            [[ ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error title=Deploy guard::Could not read the head of main, so no deploy was requested.'
+            exit 1
+          fi
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'current=false' >> "$GITHUB_OUTPUT"
+            echo "Deploy skipped: main is now at \`${head:0:7}\`, past \`${GITHUB_SHA:0:7}\`. The run for the newer commit deploys it once its own checks pass." >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Deploy skipped::main has moved past ${GITHUB_SHA:0:7}; the run for ${head:0:7} deploys instead."
+          fi
+
+      - name: Trigger the Coolify deploy webhook
+        id: trigger
+        if: steps.guard.outputs.current == 'true'
+        env:
+          COOLIFY_DEPLOY_URL: ${{ secrets.COOLIFY_DEPLOY_URL }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+        run: |
+          set -euo pipefail
+          # The logs of this public repository are public. Never print the URL (it names the
+          # Coolify host and resource), the token, curl's own error text or the response.
+          missing=''
+          [[ -n "${COOLIFY_DEPLOY_URL:-}" ]] || missing='COOLIFY_DEPLOY_URL'
+          [[ -n "${COOLIFY_TOKEN:-}" ]] || missing="${missing:+$missing and }COOLIFY_TOKEN"
+          if [[ -n "$missing" ]]; then
+            echo "::error title=Deploy secrets missing::Add $missing as secrets of the production environment (see Deployment in README.md)."
+            exit 1
+          fi
+          if [[ "$COOLIFY_DEPLOY_URL" != https://* ]]; then
+            echo '::error title=Invalid deploy URL::COOLIFY_DEPLOY_URL must start with https://.'
+            exit 1
+          fi
+          echo "triggered-at-ms=$(date +%s%3N)" >> "$GITHUB_OUTPUT"
+          # The header comes from a file descriptor, so the token is not a visible process argument.
+          # Retries cover only failures where Coolify cannot have queued the deploy yet, or 5xx/429.
+          # Coolify 4.7 and later accept only POST on /api/v1/deploy and answer a GET with 405.
+          # The empty body sends Content-Length: 0; uuid and force stay in the URL's query.
+          rc=0
+          status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --request POST --data '' \
+            --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 30 \
+            --retry 2 --retry-delay 10 --retry-max-time 90 --retry-connrefused \
+            --header @<(printf 'Authorization: Bearer %s\n' "$COOLIFY_TOKEN") \
+            --url "$COOLIFY_DEPLOY_URL" 2>/dev/null)" || rc=$?
+          if ((rc != 0)); then
+            case "$rc" in
+              6) reason='the host name did not resolve' ;;
+              7) reason='the connection was refused' ;;
+              28) reason='the request timed out' ;;
+              35 | 60) reason='the TLS handshake or certificate check failed' ;;
+              *) reason="curl exited with code $rc" ;;
+            esac
+            echo "::error title=Deploy webhook unreachable::Coolify could not be reached: $reason."
+            exit 1
+          fi
+          case "$status" in
+            2??) echo "Coolify accepted the deploy request for \`${GITHUB_SHA:0:7}\` (HTTP $status)." >> "$GITHUB_STEP_SUMMARY" ;;
+            401 | 403)
+              echo "::error title=Deploy webhook refused::Coolify refused the token (HTTP $status). Check COOLIFY_TOKEN and its deploy permission."
+              exit 1
+              ;;
+            404)
+              echo '::error title=Deploy webhook refused::Coolify found no resource for the URL (HTTP 404). Check COOLIFY_DEPLOY_URL.'
+              exit 1
+              ;;
+            405)
+              echo '::error title=Deploy webhook refused::Coolify does not accept this request at the URL (HTTP 405). COOLIFY_DEPLOY_URL must be the /api/v1/deploy URL from the Webhooks page.'
+              exit 1
+              ;;
+            *)
+              echo "::error title=Deploy webhook failed::Coolify answered HTTP $status."
+              exit 1
+              ;;
+          esac
+
+      - name: Wait until the public dashboard reports the new bot process
+        if: steps.guard.outputs.current == 'true'
+        env:
+          DASHBOARD_ORIGIN: https://dashboard.davevancauwenberghe.be
+          EXPECTED_VERSION: ${{ needs.verify.outputs.version }}
+          TRIGGERED_AT_MS: ${{ steps.trigger.outputs.triggered-at-ms }}
+          VERIFY_TIMEOUT_SECONDS: '600'
+          VERIFY_INTERVAL_SECONDS: '15'
+        run: |
+          set -euo pipefail
+          if [[ ! "$EXPECTED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$TRIGGERED_AT_MS" =~ ^[0-9]{13}$ ]]; then
+            echo '::error title=Deploy check::The expected version or the time of the deploy request is missing.'
+            exit 1
+          fi
+          # /api/live is public. The new build runs once it reports this version from a bot process
+          # that started after the deploy request: bot start = capturedAt - botUptime. That also
+          # holds for dependency updates that keep the version. Only checked, plain fields are
+          # printed, so the answer cannot inject workflow commands. The runner image ships Node.js.
+          check='
+            const [file, expected, since] = process.argv.slice(1);
+            let answer = null;
+            try { answer = JSON.parse(require("node:fs").readFileSync(file, "utf8")); } catch {}
+            const data = answer?.data;
+            const plain = (value, pattern) => (typeof value === "string" && pattern.test(value) ? value : null);
+            const version = plain(data?.version, /^\d+\.\d+\.\d+$/);
+            const state = plain(answer?.status?.state, /^[a-z]{1,16}$/) ?? "unknown";
+            const { capturedAt, botUptime } = data?.live ?? {};
+            const started = Number.isFinite(capturedAt) && Number.isFinite(botUptime) ? capturedAt - botUptime * 1000 : NaN;
+            let at = "an unknown time";
+            try { at = new Date(started).toISOString(); } catch {}
+            if (!data || typeof data !== "object") console.log("waiting: the answer was not the expected JSON");
+            else if (version !== expected) console.log(`waiting: ${version ? `version ${version}` : "no valid version"}, expected ${expected}`);
+            else if (!(started > Number(since))) console.log(`waiting: version ${version}, but its bot started before the deploy request (${at})`);
+            else if (state !== "live") console.log(`waiting: version ${version} from a new bot, but state ${state}`);
+            else console.log(`verified: version ${version} from a bot started at ${at}`);
+          '
+          answer="$(mktemp)"
+          trap 'rm -f "$answer"' EXIT
+          minutes=$(( (VERIFY_TIMEOUT_SECONDS + 59) / 60 ))
+          unit=minutes
+          if ((minutes == 1)); then unit=minute; fi
+          deadline=$(( $(date +%s) + VERIFY_TIMEOUT_SECONDS ))
+          while :; do
+            code="$(curl --silent --output "$answer" --write-out '%{http_code}' \
+              --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 20 \
+              --header 'Accept: application/json' --user-agent 'optimon-deploy-check' \
+              --url "$DASHBOARD_ORIGIN/api/live" 2>/dev/null)" || code=000
+            [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+            if [[ "$code" != 200 ]]; then
+              last="waiting: HTTP $code from the dashboard"
+            else
+              last="$(node -e "$check" "$answer" "$EXPECTED_VERSION" "$TRIGGERED_AT_MS")" ||
+                last='waiting: the answer could not be checked'
+            fi
+            echo "$(date -u +%H:%M:%S) $last"
+            if [[ "$last" == verified:* ]]; then
+              echo "The public dashboard reports version \`$EXPECTED_VERSION\` from a bot process that started after the deploy request (${last##* at })." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if (($(date +%s) >= deadline)); then
+              echo "::error title=Deploy not verified::The public dashboard did not report version $EXPECTED_VERSION from a bot started after the deploy request within $minutes $unit. Last check: ${last#waiting: }. Check the deployment in Coolify; production may still run the previous build."
+              exit 1
+            fi
+            sleep "$VERIFY_INTERVAL_SECONDS"
+          done

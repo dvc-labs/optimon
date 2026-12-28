@@ -2,90 +2,482 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   aboutEmbed,
-  helpEmbed,
-  historyEmbed,
-  pingEmbed,
-  uptimeEmbed,
-  vibeEmbed,
-  diagnosticsEmbed,
-  thermalEmbed,
-  statsEmbed,
+  alertText,
   auditEmbed,
   comparisonEmbed,
+  cooldownEmbed,
+  deniedEmbed,
+  diagnosticsEmbed,
+  diskEmbed,
+  failureEmbed,
+  helpEmbed,
+  historyEmbed,
+  notReadyEmbed,
+  outagesEmbed,
+  pausedEmbed,
+  pingEmbed,
+  replacedEmbed,
+  resumedEmbed,
+  snapshotPostedEmbed,
+  statsEmbed,
+  storageRecoveryField,
+  thermalEmbed,
+  uptimeEmbed,
+  vibeEmbed,
   FOOTER,
   BRAND_COLOR,
+  STATUS_COLORS,
 } from '../dist/embeds.js';
 import { THERMAL_WARN_C, THERMAL_RECOVER_C } from '../dist/monitoring.js';
 import { VERSION } from '../dist/version.js';
-import { config, snapshot, historySummary, telemetryStatus } from './fixtures.mjs';
+import { config, ownerId, snapshot, historySummary, telemetryStatus } from './fixtures.mjs';
+import { assertDiscordEmbed, field, plain } from './discord-limits.mjs';
 
-test('every embed has the release footer, a timestamp and Discord-valid field lengths', () => {
+const DAY = 86400_000;
+const at = snapshot().capturedAt.getTime();
+const failures = { scheduled: 0, startup: 0, manual: 0, thermal: 0, disk: 0 };
+
+function diagnostics(overrides = {}) {
+  return {
+    rss: 100 * 1024 ** 2,
+    heapUsed: 20 * 1024 ** 2,
+    heapTotal: 30 * 1024 ** 2,
+    gatewayMs: 42,
+    now: at + 2000,
+    reports: { pausedUntil: null, lastReportAt: null, failures: { ...failures } },
+    historyStorage: telemetryStatus({ lastSavedAt: at }),
+    ...overrides,
+  };
+}
+
+function window(days, overrides = {}) {
+  return {
+    days,
+    from: at - days * DAY,
+    to: at,
+    observedFrom: at - days * DAY,
+    observedMs: days * DAY,
+    coveredMs: days * DAY,
+    coveragePercent: 100,
+    gapCount: 0,
+    missingMs: 0,
+    recentGaps: [],
+    ...overrides,
+  };
+}
+
+function availability(windows = [window(7), window(30)]) {
+  return { generatedAt: at, firstAt: at - 30 * DAY, lastAt: at, windows };
+}
+
+test('every embed has the shared footer, a timestamp and Discord-valid field lengths', () => {
   const cfg = config();
   const data = snapshot();
   const summary = historySummary();
-  const embeds = [
-    aboutEmbed(cfg),
-    helpEmbed(),
-    historyEmbed(summary),
-    auditEmbed([]),
-    comparisonEmbed({ current: summary, previous: summary }),
-    pingEmbed(42, 57),
-    uptimeEmbed(data, cfg),
-    vibeEmbed(data),
-    statsEmbed(data, cfg),
-    thermalEmbed('hot', data),
-    thermalEmbed('recovered', data),
-    diagnosticsEmbed(data, cfg, {
-      rss: 100 * 1024 ** 2,
-      heapUsed: 20 * 1024 ** 2,
-      heapTotal: 30 * 1024 ** 2,
-      gatewayMs: 42,
-      now: data.capturedAt.getTime() + 2000,
-      reports: { pausedUntil: null, lastReportAt: null, failures: 0 },
-      historyStorage: telemetryStatus({ lastSavedAt: data.capturedAt.getTime() }),
-    }),
-  ];
+  const gappy = window(7, {
+    coveragePercent: 82.7,
+    gapCount: 1,
+    missingMs: 3.5 * 60_000,
+    recentGaps: [{ lastSeenAt: at - DAY, resumedAt: at - DAY + 300_000, durationMs: 210_000 }],
+  });
+  const startup = statsEmbed(data, cfg, true, null).addFields(storageRecoveryField());
+  const embeds = {
+    about: aboutEmbed(cfg),
+    help: helpEmbed(cfg),
+    history: historyEmbed(summary),
+    emptyHistory: historyEmbed(
+      historySummary({ count: 0, cpu: null, memory: null, temperature: null }),
+    ),
+    audit: auditEmbed([]),
+    compare: comparisonEmbed({ current: summary, previous: summary }),
+    ping: pingEmbed(42, 57),
+    uptime: uptimeEmbed(data, cfg),
+    uptimeWithCoverage: uptimeEmbed(data, cfg, availability([gappy, window(30)])),
+    outages: outagesEmbed(gappy),
+    noOutages: outagesEmbed(window(30)),
+    vibe: vibeEmbed(data, cfg),
+    stats: statsEmbed(data, cfg),
+    startup,
+    thermalHot: thermalEmbed('hot', data, cfg),
+    thermalRecovered: thermalEmbed('recovered', data, cfg),
+    diskHot: diskEmbed(
+      'hot',
+      snapshot({ disk: { total: 100, used: 91, available: 9, percent: 91 } }),
+      cfg,
+    ),
+    diskRecovered: diskEmbed('recovered', data, cfg),
+    diagnostics: diagnosticsEmbed(data, cfg, diagnostics()),
+    deniedGuild: deniedEmbed('guild'),
+    deniedOwner: deniedEmbed('owner'),
+    ownerOff: deniedEmbed('owner-disabled'),
+    cooldown: cooldownEmbed(1000),
+    snapshotCooldown: cooldownEmbed(59_000, true),
+    notReady: notReadyEmbed(),
+    replaced: replacedEmbed(),
+    paused: pausedEmbed(at + 3600_000, cfg),
+    resumed: resumedEmbed(cfg, true),
+    notPaused: resumedEmbed(cfg, false),
+    posted: snapshotPostedEmbed(cfg),
+    failed: failureEmbed(new Error('private-fixture-detail')),
+  };
   assert.ok(FOOTER.includes(`v${VERSION}`));
-  for (const embed of embeds) {
-    const payload = embed.toJSON();
-    assert.equal(payload.footer.text, FOOTER);
-    assert.ok(payload.timestamp);
-    assert.ok(payload.title.length <= 256);
-    assert.ok(payload.description.length <= 4096);
-    assert.ok(payload.fields.length <= 25);
-    let length =
-      payload.title.length +
-      payload.description.length +
-      payload.footer.text.length +
-      payload.author.name.length;
-    for (const field of payload.fields) {
-      assert.ok(field.name.length <= 256);
-      assert.ok(field.value.length >= 1 && field.value.length <= 1024);
-      length += field.name.length + field.value.length;
-    }
-    assert.ok(length <= 6000);
-    assert.ok(!JSON.stringify(payload).includes(cfg.token));
-    assert.ok(!JSON.stringify(payload).includes(cfg.adminId));
+  assert.equal(FOOTER, `Optimon · v${VERSION} · dvc.labs`, 'one separator throughout');
+  for (const [label, embed] of Object.entries(embeds)) {
+    const payload = assertDiscordEmbed(embed, label);
+    const json = JSON.stringify(payload);
+    assert.ok(!json.includes(cfg.token), label);
+    assert.ok(!json.includes(cfg.adminId), label);
+    assert.ok(!json.includes('private-fixture-detail'), label);
+    assert.ok(!json.includes('Unavailable'), `${label}: uses the shared empty-state words`);
   }
+  assert.match(field(startup.toJSON(), 'Storage recovery'), /preserved separately/);
 });
 
-test('owner diagnostics distinguish live/history export failures and show Discord recovery counters', () => {
+test('every embed stays within Discord limits in its largest form', () => {
+  // The report interval is fixed at 60 minutes and the environment cannot change it, so set a
+  // day-long interval on the object to keep the longest schedule wording within the limits.
+  const cfg = {
+    ...config({
+      HOST_NAME: 'h'.repeat(64),
+      DASHBOARD_PUBLIC_URL: 'https://dashboard.test',
+      HEARTBEAT_URL: 'https://example.invalid/fixture',
+      HOST_DISK_PATH: '/host-metrics/disk',
+      ALERT_ROLE_ID: '444444444444444444',
+      AUDIT_RETENTION_DAYS: '3650',
+    }),
+    intervalMinutes: 1440,
+  };
+  const temperatures = Array.from({ length: 12 }, (_, i) => ({
+    label: `${i ? `Core ${i}` : 'Package id 0'} ${'x'.repeat(50)}`.slice(0, 64),
+    celsius: 99.9 + i,
+  }));
+  const big = snapshot({
+    cores: 128,
+    hostUptime: 3650 * 86400,
+    botUptime: 3650 * 86400,
+    runnableTasks: 123456,
+    cpuDetails: {
+      iowaitPercent: 99.9,
+      stealPercent: 99.9,
+      perCore: Array.from({ length: 128 }, (_, id) => ({ id: id + 4000, percent: 99.9 })),
+    },
+    memory: { total: 2 ** 50, used: 2 ** 49, available: 2 ** 49, percent: 50 },
+    swap: { total: 2 ** 50, free: 2 ** 49, used: 2 ** 49, percent: 50 },
+    disk: { total: 2 ** 52, used: 2 ** 51, available: 2 ** 51, percent: 50 },
+    load: [1234.56, 1234.56, 1234.56],
+    temperatures,
+    unavailable: [
+      'CPU usage',
+      'Memory',
+      'Host swap',
+      'Host uptime',
+      'Load averages',
+      'CPU temperatures',
+      'Host boot/process counters',
+      'Memory breakdown',
+      'Disk space',
+    ],
+  });
+  const gaps = window(30, {
+    observedFrom: at - 29 * DAY,
+    coveragePercent: 12.3,
+    gapCount: 123456,
+    missingMs: 25 * DAY,
+    recentGaps: Array.from({ length: 5 }, (_, i) => ({
+      lastSeenAt: at - (i + 2) * DAY,
+      resumedAt: i ? at - (i + 1) * DAY : null,
+      durationMs: DAY - 1,
+    })),
+  });
+  const metric = { count: 525600, min: 0.1, mean: 55.5, max: 150, graph: '█'.repeat(24) };
+  const year = historySummary({
+    minutes: 525600,
+    count: 525600,
+    cpu: { ...metric },
+    memory: { ...metric },
+    temperature: { ...metric },
+  });
+  const entries = Array.from({ length: 20 }, (_, index) => ({
+    command: 'diagnostics',
+    outcome: 'interrupted',
+    actorId: ownerId,
+    startedAt: at - index * 60_000,
+    finishedAt: at,
+    durationMs: 123456789,
+  }));
+  const startup = statsEmbed(big, cfg, true, {
+    previousAt: at - 400 * DAY,
+    firstAt: at,
+    bootTime: at - DAY,
+  }).addFields(storageRecoveryField());
+  const counters = {
+    scheduled: 999999,
+    startup: 999999,
+    manual: 999999,
+    thermal: 999999,
+    disk: 999999,
+  };
+  const embeds = {
+    about: aboutEmbed(cfg, { pausedUntil: at + DAY, lastReportAt: at, failures: counters }),
+    help: helpEmbed(cfg),
+    history: historyEmbed(year),
+    audit: auditEmbed(entries),
+    compare: comparisonEmbed({ current: year, previous: year }),
+    uptime: uptimeEmbed(big, cfg, availability([gaps, gaps])),
+    outages: outagesEmbed(gaps),
+    vibe: vibeEmbed(big, cfg),
+    stats: statsEmbed(big, cfg),
+    startup,
+    thermal: thermalEmbed('hot', big, cfg),
+    disk: diskEmbed('hot', big, cfg),
+    diagnostics: diagnosticsEmbed(big, cfg, {
+      ...diagnostics(),
+      rss: 2 ** 40,
+      heapUsed: 2 ** 40,
+      heapTotal: 2 ** 40,
+      gatewayMs: 123456,
+      now: at + 999999 * 1000,
+      reports: { pausedUntil: at + DAY, lastReportAt: at, failures: counters },
+      historyStorage: telemetryStatus({
+        healthy: false,
+        lastSavedAt: at,
+        firstAt: at - 3650 * DAY,
+        metricCount: 999999999,
+        commandCount: 999999999,
+        recoveries: 999999,
+        pendingSamples: 999999,
+        droppedSamples: 999999,
+        auditFailures: 999999,
+      }),
+      heartbeat: { enabled: true, lastSuccessAt: at, failures: 999999 },
+      dashboard: {
+        liveHealthy: false,
+        historyHealthy: false,
+        lastLiveAt: at,
+        lastHistoryAt: at,
+        liveFailures: 999999,
+        historyFailures: 999999,
+      },
+      connection: {
+        connected: true,
+        loginFailures: 999999,
+        registrationFailures: 999999,
+        reconnects: 999999,
+        lastReadyAt: at,
+        lastDisconnectAt: at,
+        lastResumeAt: at,
+      },
+      channel: {
+        checkedAt: at,
+        missing: [
+          'View Channel',
+          'Send Messages',
+          'Embed Links',
+          'Mention All Roles (or make the alert role mentionable)',
+        ],
+        error: null,
+      },
+    }),
+    paused: pausedEmbed(at + DAY, cfg),
+  };
+  for (const [label, embed] of Object.entries(embeds)) assertDiscordEmbed(embed, label);
+  const detail = field(embeds.stats.toJSON(), 'CPU detail');
+  assert.match(
+    detail,
+    /\d+ more logical CPUs and \d+ more sensors not shown\.$/,
+    'a long per-CPU list is cut, not overflowing',
+  );
+  assert.match(detail, /CPU 4000/);
+  assert.equal(embeds.audit.toJSON().fields.length, 20);
+});
+
+test('stats lead with short inline readings and name the hottest sensor that sets the colour', () => {
+  const data = snapshot({
+    temperatures: [
+      { label: 'Package id 0', celsius: 78 },
+      { label: 'Core 0', celsius: 76.5 },
+      { label: 'Core 3', celsius: 81 },
+    ],
+    cpuDetails: {
+      iowaitPercent: 0.5,
+      stealPercent: 0,
+      perCore: [
+        { id: 0, percent: 3 },
+        { id: 1, percent: 100 },
+        { id: 2, percent: null },
+      ],
+    },
+    disk: {
+      total: 100 * 1024 ** 3,
+      used: 45.2 * 1024 ** 3,
+      available: 4.5 * 1024 ** 3,
+      percent: 90.9,
+    },
+  });
+  const result = statsEmbed(data, config()).toJSON();
+  assert.equal(result.title, 'Host snapshot');
+  assert.equal(result.color, STATUS_COLORS.warn);
+  assert.deepEqual(
+    result.fields.filter((item) => item.inline).map((item) => item.name),
+    ['CPU', 'Memory', 'Hottest CPU sensor', 'Load 1/5/15 min', 'Host uptime', 'Monitor uptime'],
+  );
+  for (const item of result.fields.filter((value) => value.inline))
+    assert.ok(item.value.length <= 18, `${item.name} fits a narrow column: ${item.value}`);
+  assert.equal(plain(field(result, 'Hottest CPU sensor')), '81.0 °C · Core 3');
+  assert.equal(field(result, 'CPU'), '5.0%');
+  assert.equal(field(result, 'Memory'), '12.5% used');
+  assert.equal(field(result, 'Load 1/5/15 min'), '0.10 / 0.20 / 0.30');
+  assert.equal(plain(field(result, 'Host uptime')), '1 d 1 h');
+  assert.equal(field(result, 'Monitor uptime'), 'under a minute');
+  // The amber colour is explained in words too, for colour-blind and screen-reader users.
+  assert.match(
+    plain(result.description),
+    /81\.0 °C on Core 3.*at or above the 80\.0 °C warning level/,
+  );
+  assert.equal(
+    plain(field(result, 'Memory and swap')),
+    'Memory: 1.0 GiB of 8.0 GiB used · 7.0 GiB available\nSwap: 0 MiB of 4.0 GiB used (0%)',
+  );
+  assert.equal(
+    plain(field(result, 'Root filesystem')),
+    '90.9% of usable space used · 45.2 GiB used · 4.5 GiB available',
+  );
+  const detail = plain(field(result, 'CPU detail'));
+  assert.match(detail, /^6 logical CPUs · I\/O wait 0\.5% · steal 0% · 1 runnable task\n```\n/);
+  assert.match(
+    detail,
+    /Busy +Temperature\nCPU 0 +3\.0% +Package 78\.0 °C\nCPU 1 +100% +Core 0 +76\.5 °C\nCPU 2 +– +Core 3 +81\.0 °C\n```$/,
+  );
+  assert.ok(!result.fields.some((item) => item.name === 'Not reported'));
+});
+
+test('readings that round to 0 or 100 and sizes near 1 GiB print what the dashboard prints', () => {
+  const MIB = 1024 ** 2;
+  const edge = snapshot({
+    cpuPercent: 99.96,
+    memory: { total: 8 * 1024 ** 3, used: 3 * MIB, available: 8189 * MIB, percent: 0.04 },
+    swap: { total: 4 * 1024 ** 3, free: 3 * 1024 ** 3, used: 1023.4 * MIB, percent: 24.98 },
+    cpuDetails: {
+      iowaitPercent: 0.04,
+      stealPercent: 0,
+      perCore: [
+        { id: 0, percent: 99.96 },
+        { id: 1, percent: 99.94 },
+      ],
+    },
+    disk: { total: 2048 * MIB, used: 1023.5 * MIB, available: 1024.5 * MIB, percent: 49.98 },
+  });
+  const result = statsEmbed(edge, config()).toJSON();
+  assert.equal(field(result, 'CPU'), '100%');
+  assert.equal(field(result, 'Memory'), '0% used');
+  assert.equal(
+    plain(field(result, 'Memory and swap')),
+    'Memory: 3 MiB of 8.0 GiB used · 8.0 GiB available\nSwap: 1,023 MiB of 4.0 GiB used (25.0%)',
+  );
+  assert.equal(
+    plain(field(result, 'Root filesystem')),
+    '50.0% of usable space used · 1.0 GiB used · 1.0 GiB available',
+  );
+  const detail = plain(field(result, 'CPU detail'));
+  assert.match(detail, /I\/O wait 0% · steal 0%/);
+  assert.match(detail, /^CPU 0 +100% +Package 31\.0 °C$/m);
+  assert.match(detail, /^CPU 1 +99\.9%$/m);
+  assert.equal(
+    plain(field(vibeEmbed(edge, config()).toJSON(), 'The actual readings')),
+    'CPU: 100%\nMemory: 0% used\nHottest CPU sensor: 31.0 °C · Package',
+  );
+  const history = historyEmbed(
+    historySummary({
+      cpu: { count: 3, min: 0.04, mean: 50, max: 99.96, graph: '▁'.repeat(24) },
+    }),
+  ).toJSON();
+  assert.match(
+    field(history, 'CPU'),
+    /Min \*\*0%\*\* · average \*\*50\.0%\*\* · peak \*\*100%\*\*/,
+  );
+  const previous = historySummary({
+    cpu: { count: 1, min: 0, mean: 99.96, max: 99.96, graph: '' },
+  });
+  const current = historySummary({ cpu: { count: 1, min: 0, mean: 0.04, max: 0.04, graph: '' } });
+  assert.equal(
+    plain(field(comparisonEmbed({ current, previous }).toJSON(), 'CPU')),
+    '100% → 0% · Δ \u221299.9 percentage points',
+  );
+});
+
+test('spans round once, straight to minutes, and never group days', () => {
+  const gap = {
+    lastSeenAt: at - DAY,
+    resumedAt: at - DAY + 269_500,
+    durationMs: 4 * 60_000 + 29_500,
+  };
+  const result = outagesEmbed(
+    window(7, { coveragePercent: 99.9, gapCount: 1, missingMs: 89_500, recentGaps: [gap] }),
+  ).toJSON();
+  // Rounding to seconds first turned 4 min 29.5 s into "5 min" and 89.5 s into "2 min".
+  assert.match(plain(field(result, 'Gap 1 of 1')), / · about 4 min missing$/);
+  assert.match(plain(field(result, 'Monitoring coverage')), / · about 1 min missing · /);
+  const old = snapshot({ hostUptime: (1000 * 24 + 5) * 3600 });
+  assert.equal(plain(field(statsEmbed(old, config()).toJSON(), 'Host uptime')), '1000 d 5 h');
+});
+
+test('stats colour, server mood, thermal notices and diagnostics share the alert thresholds', () => {
+  const hot = snapshot({ temperatures: [{ label: 'Package id 0', celsius: THERMAL_WARN_C }] });
+  const below = snapshot({
+    temperatures: [{ label: 'Package id 0', celsius: THERMAL_WARN_C - 0.1 }],
+  });
+  assert.equal(statsEmbed(hot, config()).toJSON().color, STATUS_COLORS.warn);
+  assert.equal(statsEmbed(below, config()).toJSON().color, BRAND_COLOR);
+  assert.doesNotMatch(statsEmbed(below, config()).toJSON().description, /warning level/);
+  assert.match(vibeEmbed(hot, config()).toJSON().description, /Toasty/);
+  assert.doesNotMatch(vibeEmbed(below, config()).toJSON().description, /Toasty/);
+  assert.match(
+    plain(thermalEmbed('hot', hot, config()).toJSON().description),
+    new RegExp(`${THERMAL_WARN_C}\\.0 °C`),
+  );
+  assert.match(
+    plain(thermalEmbed('recovered', below, config()).toJSON().description),
+    new RegExp(`${THERMAL_RECOVER_C}\\.0 °C`),
+  );
+});
+
+test('unreadable collectors are listed with the names Discord shows', () => {
+  const result = statsEmbed(
+    snapshot({
+      cpuPercent: null,
+      memory: null,
+      swap: null,
+      load: null,
+      temperatures: [],
+      cpuDetails: null,
+      runnableTasks: null,
+      unavailable: ['CPU usage', 'Memory', 'Host swap', 'CPU temperatures', 'Memory breakdown'],
+    }),
+    config(),
+  ).toJSON();
+  for (const name of ['CPU', 'Memory', 'Hottest CPU sensor', 'Load 1/5/15 min'])
+    assert.equal(field(result, name), 'Not reported');
+  assert.equal(plain(field(result, 'Memory and swap')), 'Memory: Not reported\nSwap: Not reported');
+  assert.equal(field(result, 'Not reported'), 'CPU, Memory, Swap, CPU temperatures, Memory detail');
+  assert.equal(
+    field(
+      statsEmbed(snapshot({ swap: { total: 0, free: 0, used: 0, percent: 0 } }), config()).toJSON(),
+      'Memory and swap',
+    ).split('\n')[1],
+    'Swap: Off (no swap space)',
+  );
+});
+
+test('owner diagnostics group status into sections and count each failed channel post once', () => {
   const data = snapshot();
-  const at = data.capturedAt.getTime();
   const result = diagnosticsEmbed(data, config(), {
-    rss: 1,
-    heapUsed: 1,
-    heapTotal: 2,
-    gatewayMs: 42,
-    now: at,
+    ...diagnostics({ now: at + 1000 }),
     reports: {
       pausedUntil: null,
       lastReportAt: null,
-      failures: 4,
-      thermalFailures: 1,
-      diskFailures: 3,
+      failures: { scheduled: 0, startup: 2, manual: 0, thermal: 1, disk: 3 },
     },
-    historyStorage: telemetryStatus(),
+    historyStorage: telemetryStatus({ metricCount: 24969, firstAt: at - DAY }),
     dashboard: {
       liveHealthy: true,
       historyHealthy: false,
@@ -99,142 +491,497 @@ test('owner diagnostics distinguish live/history export failures and show Discor
       loginFailures: 2,
       registrationFailures: 1,
       reconnects: 3,
-      lastReadyAt: at,
+      lastReadyAt: at - 3600_000,
       lastDisconnectAt: at - 60_000,
       lastResumeAt: at,
     },
+    channel: { checkedAt: at, missing: ['Embed Links'], error: null },
   }).toJSON();
-  const field = (name) => result.fields.find((field) => field.name === name).value;
+  assert.deepEqual(
+    result.fields.map((item) => item.name),
+    [
+      'Bot process',
+      'History storage',
+      'Reports and alerts',
+      'Command audit',
+      'Discord session',
+      'Dashboard exports',
+      'External heartbeat',
+      'Readings not reported',
+    ],
+  );
+  assert.ok(result.fields.every((item) => !item.inline));
+  const reports = plain(field(result, 'Reports and alerts'));
   assert.match(
-    field('Dashboard exports'),
-    /Live: Healthy.*failures 0\n.*\nHistory: Failed.*failures 2/,
+    reports,
+    /Channel post failures: scheduled 0 · startup 2 · manual 0 · thermal 1 · disk 3/,
   );
-  assert.match(field('Discord session'), /Login failures: 2.*setup failures: 1.*reconnects: 3/);
-  assert.match(field('Disk alerts'), /delivery failures 3/);
-  assert.ok(result.fields.length <= 25);
-});
-
-test('uptime estimates keep host boot and bot start separate', () => {
-  const data = snapshot({ bootTime: null });
-  const result = uptimeEmbed(data, config()).toJSON();
-  const field = (name) => result.fields.find((item) => item.name === name).value;
-  assert.equal(field('Host uptime'), '1d 1h 0m');
-  assert.equal(field('Bot uptime'), '0h 0m');
+  assert.match(reports, /Report channel: missing Embed Links/);
+  assert.match(reports, /Scheduled reports: Every 60 minutes/);
+  assert.match(reports, /Thermal alerts: On · 80\.0 °C warning \/ 75\.0 °C recovery/);
+  assert.match(reports, /Disk alerts: Inactive \(no disk mount\)/, 'no mount means no disk alerts');
+  assert.match(reports, /Alert mentions: Off/);
+  assert.match(plain(field(result, 'Bot process')), /snapshot age: 1 second$/);
+  assert.match(field(result, 'History storage'), /24,969 readings since <t:\d+:f>/);
+  const session = field(result, 'Discord session');
+  assert.match(session, new RegExp(`Session started: <t:${(at - 3600_000) / 1000}:R>`));
+  assert.doesNotMatch(session, /Connected/);
+  assert.match(session, /Login failures: 2 · setup failures: 1 · reconnects: 3/);
   assert.match(
-    field('Estimated host boot'),
-    new RegExp(String(Math.floor(data.capturedAt.getTime() / 1000 - 90000))),
+    field(result, 'Dashboard exports'),
+    /^Live: Healthy · failures 0.*\nHistory: Failed · failures 2 · last success None yet$/,
+  );
+  assert.equal(field(result, 'External heartbeat'), 'Off');
+  assert.equal(field(result, 'Readings not reported'), 'None');
+  const mounted = diagnosticsEmbed(
+    data,
+    config({ HOST_DISK_PATH: '/host-metrics/disk', ALERT_ROLE_ID: '444444444444444444' }),
+    diagnostics(),
+  ).toJSON();
+  assert.match(
+    field(mounted, 'Reports and alerts'),
+    /Disk alerts: On · 90\.0% warning \/ 85\.0% recovery/,
   );
   assert.match(
-    field('Estimated bot start'),
-    new RegExp(String(Math.floor(data.capturedAt.getTime() / 1000 - 30))),
+    field(mounted, 'Reports and alerts'),
+    /Alert mentions: <@&444444444444444444> on warnings/,
   );
-  assert.equal(
-    uptimeEmbed(snapshot({ hostUptime: null, bootTime: null }), config())
-      .toJSON()
-      .fields.find((item) => item.name === 'Estimated host boot').value,
-    'Unavailable',
-  );
-});
-
-test('fun and ping commands remain honest when telemetry or Discord heartbeats are unavailable', () => {
-  const unavailable = snapshot({ cpuPercent: null, memory: null, swap: null, temperatures: [] });
-  assert.match(vibeEmbed(unavailable).toJSON().description, /sensors/);
-  assert.match(pingEmbed(-1, 2).toJSON().fields[0].value, /Waiting/);
-  const swap = (data) =>
-    statsEmbed(data, config())
-      .toJSON()
-      .fields.find((field) => field.name === 'Host swap').value;
-  assert.equal(swap(unavailable), 'Unavailable');
-  assert.equal(
-    swap(snapshot({ swap: { total: 0, free: 0, used: 0, percent: 0 } })),
-    'Not configured',
-  );
-  assert.equal(swap(snapshot()), '0.00 GiB / 4.00 GiB in use');
+  assert.match(field(mounted, 'Reports and alerts'), /Report channel: not checked yet/);
+  const off = diagnosticsEmbed(
+    data,
+    config({ DISK_ALERTS_ENABLED: 'false', THERMAL_ALERTS_ENABLED: 'false' }),
+    {
+      ...diagnostics(),
+      channel: { checkedAt: at, missing: [], error: 'ReportChannelMismatch' },
+    },
+  ).toJSON();
+  assert.match(field(off, 'Reports and alerts'), /Thermal alerts: Off\nDisk alerts: Off/);
+  assert.match(field(off, 'Reports and alerts'), /Report channel: not found as a text channel/);
 });
 
 test('owner diagnostics distinguish retained history from transient process state and report failed saves', () => {
   const data = snapshot();
-  const details = {
-    rss: 100 * 1024 ** 2,
-    heapUsed: 20 * 1024 ** 2,
-    heapTotal: 30 * 1024 ** 2,
-    gatewayMs: 42,
-    now: data.capturedAt.getTime(),
-    reports: { pausedUntil: null, lastReportAt: null, failures: 0 },
-    historyStorage: telemetryStatus({ healthy: false, lastSavedAt: null }),
-  };
-  const degraded = diagnosticsEmbed(data, config(), details).toJSON();
+  const degraded = diagnosticsEmbed(
+    data,
+    config(),
+    diagnostics({
+      historyStorage: telemetryStatus({ healthy: false, lastSavedAt: null }),
+    }),
+  ).toJSON();
   assert.match(degraded.description, /persisted history/);
-  assert.match(
-    degraded.fields.find((field) => field.name === 'History queries').value,
-    /Read-only worker/,
-  );
-  const status = degraded.fields.find((field) => field.name === 'History storage').value;
+  const status = field(degraded, 'History storage');
+  assert.match(status, /Read-only worker|read-only worker/);
   assert.match(status, /Degraded/);
   assert.match(status, /None yet/);
-  const healthy = diagnosticsEmbed(data, config(), {
-    ...details,
-    historyStorage: telemetryStatus({ lastSavedAt: details.now }),
-  }).toJSON();
-  assert.match(healthy.fields.find((field) => field.name === 'History storage').value, /Healthy/);
+  const healthy = diagnosticsEmbed(data, config(), diagnostics()).toJSON();
+  assert.match(field(healthy, 'History storage'), /Healthy/);
 });
 
-test('history and help explain persistence and offline gaps instead of claiming a restart resets history', () => {
-  const result = historyEmbed(historySummary({ minutes: 60 })).toJSON();
-  const coverage = result.fields.find((field) => field.name === 'Recorded coverage').value;
-  assert.match(coverage, /survives restarts/);
-  assert.match(coverage, /Offline periods appear as gaps/);
-  assert.match(JSON.stringify(helpEmbed().toJSON()), /history stays on disk/);
-});
-
-test('stats colour, server mood, thermal notices and diagnostics share the alert thresholds', () => {
-  const hot = snapshot({ temperatures: [{ label: 'Package id 0', celsius: THERMAL_WARN_C }] });
-  const below = snapshot({
-    temperatures: [{ label: 'Package id 0', celsius: THERMAL_WARN_C - 0.1 }],
-  });
-  assert.notEqual(statsEmbed(hot, config()).toJSON().color, BRAND_COLOR);
-  assert.equal(statsEmbed(below, config()).toJSON().color, BRAND_COLOR);
-  assert.match(vibeEmbed(hot).toJSON().description, /Toasty/);
-  assert.doesNotMatch(vibeEmbed(below).toJSON().description, /Toasty/);
-  assert.match(thermalEmbed('hot', hot).toJSON().description, new RegExp(`${THERMAL_WARN_C} °C`));
+test('uptime keeps host boot and monitor start separate and states coverage caveats once', () => {
+  const data = snapshot({ bootTime: null });
+  const result = uptimeEmbed(data, config()).toJSON();
+  assert.equal(plain(field(result, 'Host uptime')), '1 d 1 h');
+  assert.equal(field(result, 'Monitor uptime'), 'under a minute');
+  assert.equal(
+    field(uptimeEmbed(snapshot({ botUptime: 0.2 }), config()).toJSON(), 'Monitor uptime'),
+    'under a minute',
+    'a fresh process is not "none"',
+  );
   assert.match(
-    thermalEmbed('recovered', below).toJSON().description,
-    new RegExp(`${THERMAL_RECOVER_C} °C`),
+    field(result, 'Estimated host boot'),
+    new RegExp(`^<t:${Math.floor(at / 1000 - 90000)}:f> \\(<t:\\d+:R>\\)$`),
+  );
+  assert.match(field(result, 'Monitor started'), new RegExp(String(Math.floor(at / 1000 - 30))));
+  assert.equal(
+    field(
+      uptimeEmbed(snapshot({ hostUptime: null, bootTime: null }), config()).toJSON(),
+      'Estimated host boot',
+    ),
+    'Not reported',
+  );
+  assert.ok(field(uptimeEmbed(snapshot(), config()).toJSON(), 'Host boot'));
+  const covered = uptimeEmbed(
+    data,
+    config(),
+    availability([
+      window(7, { coveragePercent: 99.5, gapCount: 1, missingMs: 50 * 60_000 }),
+      window(30),
+    ]),
+  ).toJSON();
+  assert.match(covered.description, /not proven host uptime/);
+  assert.equal(covered.description.match(/90 seconds/g).length, 1);
+  assert.equal(
+    plain(field(covered, 'Monitoring coverage · 7 days')),
+    '**99.5%** of 7 d 0 h observed · about 50 min missing · 1 gap longer than 3.5 minutes',
+  );
+  assert.equal(
+    plain(field(covered, 'Monitoring coverage · 30 days')),
+    '**100%** of 30 d 0 h observed · nothing missing · 0 gaps longer than 3.5 minutes',
   );
 });
 
-test('a full audit page fits one Discord embed and excludes command arguments', () => {
-  const entries = Array.from({ length: 20 }, (_, index) => ({
+test('outages list one line per gap, say how many are shown and state caveats once', () => {
+  const gaps = Array.from({ length: 5 }, (_, i) => ({
+    lastSeenAt: at - (i + 2) * DAY,
+    resumedAt: i ? at - (i + 1) * DAY - 3600_000 : null,
+    durationMs: i ? DAY - 3600_000 - 90_000 : 30_000,
+  }));
+  const result = outagesEmbed(
+    window(30, {
+      observedFrom: at - 20 * DAY,
+      coveragePercent: 87.5,
+      gapCount: 19,
+      missingMs: 4 * DAY,
+      recentGaps: gaps,
+    }),
+  ).toJSON();
+  assert.equal(result.title, 'Monitoring gaps · 30 days');
+  assert.match(result.description, /no cause is inferred/);
+  assert.match(result.description, /Showing the 5 most recent of 19 gaps\.$/);
+  assert.deepEqual(
+    result.fields.map((item) => item.name),
+    [
+      'Monitoring coverage',
+      'Gap 1 of 19',
+      'Gap 2 of 19',
+      'Gap 3 of 19',
+      'Gap 4 of 19',
+      'Gap 5 of 19',
+    ],
+  );
+  assert.match(field(result, 'Monitoring coverage'), /observed since <t:\d+:f>/);
+  assert.match(
+    field(result, 'Gap 1 of 19'),
+    /^<t:\d+:f> → no reading since · under a minute missing$/,
+  );
+  assert.match(
+    plain(field(result, 'Gap 2 of 19')),
+    /^<t:\d+:f> → <t:\d+:f> · about 22 h 59 min missing$/,
+  );
+  for (const item of result.fields.slice(1)) assert.ok(!item.value.includes('\n'));
+  const single = outagesEmbed(
+    window(7, { coveragePercent: 99, gapCount: 1, missingMs: 60_000, recentGaps: [gaps[1]] }),
+  ).toJSON();
+  assert.doesNotMatch(single.description, /Showing/);
+  assert.match(field(single, 'Monitoring coverage'), /· 1 gap longer than/);
+  assert.equal(field(single, 'Gap 1 of 1').split('\n').length, 1);
+  assert.equal(
+    plain(field(outagesEmbed(window(7)).toJSON(), 'Gaps')),
+    'No gaps longer than 3.5 minutes in the observed period.',
+  );
+  assert.equal(
+    field(
+      outagesEmbed(
+        window(7, { observedFrom: null, coveragePercent: null, observedMs: 0 }),
+      ).toJSON(),
+      'Gaps',
+    ),
+    'None yet: no archived readings.',
+  );
+});
+
+test('history uses readings, counts with separators and an honest empty state', () => {
+  const one = historySummary({ minutes: 60 });
+  const result = historyEmbed(one).toJSON();
+  assert.equal(result.title, 'History · last hour');
+  assert.match(result.description, /^1 reading in this window\./);
+  assert.match(result.description, /Graph scale: 0–100% or 0–100\u00a0°C \(/);
+  assert.match(
+    field(result, 'CPU'),
+    /Min \*\*5\.0%\*\* · average \*\*5\.0%\*\* · peak \*\*5\.0%\*\*\n1 reading$/,
+  );
+  assert.match(plain(field(result, 'Hottest CPU sensor')), /Min \*\*5\.0 °C\*\*/);
+  const range = field(result, 'First and last reading');
+  assert.match(range, /survives restarts/);
+  assert.match(range, /Offline periods appear as gaps/);
+  const many = historyEmbed(
+    historySummary({
+      minutes: 525600,
+      count: 525600,
+      cpu: { count: 24969, min: 0, mean: 12.25, max: 100, graph: '▁'.repeat(24) },
+    }),
+  ).toJSON();
+  assert.equal(many.title, 'History · last 365 days');
+  assert.match(many.description, /^525,600 readings/);
+  assert.match(
+    field(many, 'CPU'),
+    /Min \*\*0%\*\* · average \*\*12\.3%\*\* · peak \*\*100%\*\*\n24,969 readings$/,
+  );
+  const empty = historyEmbed(
+    historySummary({
+      minutes: 360,
+      count: 0,
+      firstAt: null,
+      lastAt: null,
+      cpu: null,
+      memory: null,
+      temperature: null,
+    }),
+  ).toJSON();
+  assert.equal(
+    empty.description,
+    'No readings in the last 6 hours; monitoring may have been offline. See `/outages`.',
+  );
+  assert.equal(empty.fields, undefined, 'no row of empty metric fields');
+  assert.match(JSON.stringify(helpEmbed(config()).toJSON()), /history stays on disk/);
+});
+
+test('comparisons use days for long windows, explicit signs and a real minus', () => {
+  const previous = historySummary({ minutes: 525600, count: 24969 });
+  const current = historySummary({ minutes: 525600, cpu: { ...previous.cpu, mean: 8 } });
+  const result = comparisonEmbed({ current, previous }).toJSON();
+  assert.equal(result.title, 'Compare · last 365 days');
+  assert.equal(plain(field(result, 'CPU')), '5.0% → 8.0% · Δ +3.0 percentage points');
+  current.cpu.mean = 2;
+  assert.equal(
+    plain(field(comparisonEmbed({ current, previous }).toJSON(), 'CPU')),
+    '5.0% → 2.0% · Δ \u22123.0 percentage points',
+  );
+  assert.match(field(result, 'Previous window'), /^24,969 readings\n/);
+  assert.match(field(result, 'This window'), /^1 reading\n/);
+  const none = comparisonEmbed({
+    current,
+    previous: historySummary({ count: 0, firstAt: null, lastAt: null, cpu: null }),
+  }).toJSON();
+  assert.equal(field(none, 'Previous window'), 'No readings in this window');
+  assert.match(field(none, 'CPU'), /Both windows need readings/);
+});
+
+test('about and help follow the configuration: host name, cadence, pause end and owner block', () => {
+  const owner = helpEmbed(config({ DASHBOARD_PUBLIC_URL: 'https://dashboard.test' })).toJSON();
+  const text = JSON.stringify(owner);
+  for (const command of [
+    'about',
+    'stats',
+    'uptime',
+    'outages',
+    'history',
+    'compare',
+    'ping',
+    'vibe',
+    'help',
+  ])
+    assert.ok(text.includes(`\`/${command}\``), `/help lists /${command}`);
+  assert.match(field(owner, 'Live readings'), /load, temperatures, disk and per-CPU detail/);
+  assert.ok(owner.fields.some((item) => item.name === 'Owner only · private replies'));
+  assert.match(field(owner, 'How monitoring works'), /10-second cooldown per person/);
+  assert.match(
+    field(owner, 'How monitoring works'),
+    /Sampling and thermal alerts continue during a report pause/,
+  );
+  assert.equal(field(owner, 'Dashboard'), '[Live readings and history](https://dashboard.test/)');
+  const publicOnly = helpEmbed(config({ ADMIN_ID: '' })).toJSON();
+  assert.ok(!publicOnly.fields.some((item) => item.name.startsWith('Owner')));
+  assert.ok(!JSON.stringify(publicOnly).includes('/diagnostics'));
+  const disk = helpEmbed(
+    config({ HOST_DISK_PATH: '/host-metrics/disk', HEARTBEAT_URL: 'https://example.invalid/x' }),
+  ).toJSON();
+  assert.match(
+    field(disk, 'How monitoring works'),
+    /Sampling, thermal alerts, disk alerts and the external heartbeat continue during a report pause/,
+  );
+  // Only the config object can hold a one-minute interval; it keeps the singular wording tested.
+  const about = aboutEmbed({ ...config({ HOST_NAME: 'lab-box' }), intervalMinutes: 1 }).toJSON();
+  assert.match(about.description, /companion for \*\*lab-box\*\*/);
+  assert.doesNotMatch(about.description, /optiplex/);
+  assert.match(field(about, 'Scheduled reports'), /^Every minute in <#\d+>$/);
+  assert.match(field(about, 'Features'), / · /);
+  assert.doesNotMatch(field(about, 'Features'), /•/);
+  const paused = aboutEmbed(config(), {
+    pausedUntil: at + DAY,
+    lastReportAt: null,
+    failures,
+  }).toJSON();
+  const seconds = (at + DAY) / 1000;
+  assert.equal(
+    field(paused, 'Scheduled reports'),
+    `Paused until <t:${seconds}:f> (<t:${seconds}:R>)`,
+  );
+});
+
+test('the server mood uses the configured host name and its real uptime', () => {
+  const cfg = config({ HOST_NAME: 'lab-box' });
+  const hot = vibeEmbed(
+    snapshot({ temperatures: [{ label: 'Core 0', celsius: 90 }] }),
+    cfg,
+  ).toJSON();
+  assert.match(hot.description, /I am lab-box, not an air fryer/);
+  assert.match(plain(field(hot, 'The actual readings')), /Hottest CPU sensor: 90\.0 °C · Core 0/);
+  const long = vibeEmbed(snapshot({ hostUptime: 200 * 86400 + 3 * 3600 }), cfg).toJSON();
+  assert.match(plain(long.description), /^200 d 3 h on duty\./);
+  assert.doesNotMatch(long.description, /A week/);
+  const quiet = vibeEmbed(snapshot(), cfg).toJSON();
+  assert.match(quiet.description, /^6 logical CPUs and a network cable/);
+  assert.doesNotMatch(JSON.stringify([hot, long, quiet]), /OptiPlex|Dell/);
+  const silent = vibeEmbed(
+    snapshot({ cpuPercent: null, memory: null, swap: null, temperatures: [] }),
+    cfg,
+  );
+  assert.match(silent.toJSON().description, /sensors/);
+});
+
+test('ping waits for a heartbeat in the shared wording', () => {
+  assert.equal(field(pingEmbed(-1, 2).toJSON(), 'Gateway heartbeat'), 'Waiting');
+  assert.equal(plain(field(pingEmbed(1234.4, 2).toJSON(), 'Gateway heartbeat')), '1,234 ms');
+});
+
+test('alerts start with Warning or Recovered and carry a plain-text line for notifications', () => {
+  const cfg = config();
+  const hot = snapshot({ temperatures: [{ label: 'Package id 0', celsius: 82 }] });
+  const warning = thermalEmbed('hot', hot, cfg).toJSON();
+  assert.equal(warning.title, 'Warning · CPU temperature');
+  assert.equal(warning.color, STATUS_COLORS.warn);
+  assert.match(field(warning, 'About this alert'), /No one is mentioned/);
+  const recovered = thermalEmbed('recovered', snapshot(), cfg).toJSON();
+  assert.equal(recovered.title, 'Recovered · CPU temperature');
+  assert.equal(recovered.color, STATUS_COLORS.ok);
+  assert.equal(
+    plain(alertText('thermal', 'hot', hot, cfg)),
+    'Warning: optiplex CPU at 82.0 °C on CPU package, at or above the 80.0 °C warning level for two readings in a row.',
+  );
+  assert.equal(
+    plain(alertText('thermal', 'recovered', snapshot(), cfg)),
+    'Recovered: optiplex CPU back at 31.0 °C on CPU package, at or below 75.0 °C.',
+  );
+  const full = snapshot({
+    disk: { total: 100 * 1024 ** 3, used: 91 * 1024 ** 3, available: 9 * 1024 ** 3, percent: 91 },
+  });
+  const disk = diskEmbed('hot', full, config({ ALERT_ROLE_ID: '444444444444444444' })).toJSON();
+  assert.equal(disk.title, 'Warning · Disk space');
+  assert.match(disk.description, /reached at least \*\*90\.0%\*\* in two background readings/);
+  assert.match(
+    diskEmbed('recovered', full, cfg).toJSON().description,
+    /stayed at or below \*\*85\.0%\*\* in two background readings/,
+  );
+  assert.equal(
+    plain(field(disk, 'Root filesystem')),
+    '91.0% of usable space used · 91.0 GiB used · 9.0 GiB available',
+  );
+  assert.match(
+    field(disk, 'About this alert'),
+    /Warnings mention the alert role; recoveries mention no one/,
+  );
+  assert.equal(diskEmbed('recovered', full, cfg).toJSON().title, 'Recovered · Disk space');
+  assert.equal(
+    field(diskEmbed('hot', snapshot(), cfg).toJSON(), 'Root filesystem'),
+    'Not reported',
+  );
+  assert.equal(
+    alertText('disk', 'hot', full, cfg),
+    'Warning: optiplex root filesystem 91.0% used, at or above the 90.0% warning level for two readings in a row.',
+  );
+  assert.equal(
+    alertText('disk', 'recovered', full, cfg),
+    'Recovered: optiplex root filesystem back at 91.0% used, at or below 85.0%.',
+  );
+});
+
+test('a full audit page shows mentions and readable outcomes, never command arguments', () => {
+  const outcomes = ['ok', 'denied', 'cooldown', 'failed', 'interrupted', 'started'];
+  const entries = outcomes.map((outcome, index) => ({
     command: 'diagnostics',
-    outcome: 'interrupted',
-    actorId: '444444444444444444',
-    startedAt: Date.now() - index * 60_000,
-    finishedAt: Date.now(),
-    durationMs: 123456,
+    outcome,
+    actorId: ownerId,
+    startedAt: at - index * 60_000,
+    finishedAt: outcome === 'started' ? null : at,
+    durationMs: outcome === 'started' ? null : 123456,
     arguments: 'private-fixture-never-display',
   }));
-  const payload = auditEmbed(entries).toJSON();
-  assert.equal(payload.fields.length, 20);
+  const payload = assertDiscordEmbed(auditEmbed(entries), 'audit');
+  assert.deepEqual(
+    payload.fields.map((item) => item.name),
+    [
+      '/diagnostics · Completed',
+      '/diagnostics · Denied',
+      '/diagnostics · Cooldown',
+      '/diagnostics · Failed',
+      '/diagnostics · Interrupted by restart',
+      '/diagnostics · In progress',
+    ],
+  );
+  assert.match(payload.fields[0].value, new RegExp(`^User: <@${ownerId}>\n`));
+  assert.match(plain(payload.fields[0].value), /· 123,456 ms$/);
+  assert.equal(payload.fields[5].value.split('\n')[2], 'No completion recorded');
   assert.ok(!JSON.stringify(payload).includes('private-fixture-never-display'));
-  const length =
-    payload.title.length +
-    payload.description.length +
-    payload.footer.text.length +
-    payload.author.name.length +
-    payload.fields.reduce((sum, field) => sum + field.name.length + field.value.length, 0);
-  assert.ok(length <= 6000);
+  assert.equal(field(auditEmbed([]).toJSON(), 'Records'), 'None yet');
 });
 
-test('long windows use days and comparison increases have explicit positive deltas', () => {
-  const previous = historySummary({ minutes: 525600 });
-  const current = historySummary({ minutes: 525600, cpu: { ...previous.cpu, mean: 8 } });
-  assert.equal(historyEmbed(current).toJSON().title, 'Optimon · Last 365d');
-  const result = comparisonEmbed({ current, previous }).toJSON();
-  assert.equal(result.title, 'Optimon · Compare 365d windows');
+test('refusals and waits are grey, failures are red and known failures get a hint', () => {
+  for (const embed of [
+    deniedEmbed('guild'),
+    deniedEmbed('owner'),
+    cooldownEmbed(1),
+    notReadyEmbed(),
+    replacedEmbed(),
+    resumedEmbed(config(), false),
+  ])
+    assert.equal(embed.toJSON().color, STATUS_COLORS.muted);
+  assert.equal(cooldownEmbed(1000).toJSON().description.endsWith('Try again in 1 second.'), true);
+  assert.equal(cooldownEmbed(9001).toJSON().description.endsWith('Try again in 10 seconds.'), true);
   assert.match(
-    result.fields.find((f) => f.name === 'CPU busy').value,
-    /Δ \+3\.0 percentage points/,
+    cooldownEmbed(59_000, true).toJSON().description,
+    /One manual snapshot per minute\. Try again in 59 seconds\./,
   );
-  current.cpu.mean = 2;
-  assert.match(comparisonEmbed({ current, previous }).toJSON().fields[0].value, /Δ -3\.0/);
+  assert.equal(failureEmbed(new Error('x')).toJSON().color, STATUS_COLORS.error);
+  const hint = (error) => failureEmbed(error).toJSON().description;
+  const named = (name, extra = {}) =>
+    Object.assign(new Error('private-fixture-detail'), { name, ...extra });
+  assert.match(hint(named('ArchiveQueryTimeout')), /History is busy/);
+  assert.match(hint(named('ArchiveReaderUnavailable')), /History could not be read/);
+  assert.match(hint(named('ReportChannelMismatch')), /CHANNEL_ID/);
+  assert.match(hint(named('DiscordAPIError', { code: 50013 })), /lacks a permission/);
+  assert.match(hint(named('TypeError')), /Something went wrong/);
+  assert.match(hint('not an error'), /Something went wrong/);
+  assert.ok(!hint(named('ArchiveQueryTimeout')).includes('private-fixture-detail'));
+  assert.equal(deniedEmbed('owner-disabled').toJSON().title, 'Owner only');
+  assert.match(deniedEmbed('owner-disabled').toJSON().description, /ADMIN_ID/);
+});
+
+test('pause and resume replies match what keeps running and whether anything was paused', () => {
+  const until = at + 3600_000;
+  const paused = pausedEmbed(until, config()).toJSON();
+  assert.equal(
+    paused.description,
+    `Paused until <t:${until / 1000}:f> (<t:${until / 1000}:R>).\nSampling and thermal alerts continue. A bot restart clears the pause.`,
+  );
+  const everything = pausedEmbed(
+    until,
+    config({ HOST_DISK_PATH: '/host-metrics/disk', HEARTBEAT_URL: 'https://example.invalid/x' }),
+  ).toJSON();
+  assert.match(
+    everything.description,
+    /Sampling, thermal alerts, disk alerts and the external heartbeat continue\./,
+  );
+  assert.match(
+    pausedEmbed(until, config({ THERMAL_ALERTS_ENABLED: 'false' })).toJSON().description,
+    /\nSampling continues\. A bot restart clears the pause\.$/,
+  );
+  assert.equal(resumedEmbed(config(), true).toJSON().title, 'Scheduled reports resumed');
+  assert.match(
+    resumedEmbed({ ...config(), intervalMinutes: 1 }, true).toJSON().description,
+    /post every minute again/,
+  );
+  const notPaused = resumedEmbed(config(), false).toJSON();
+  assert.equal(notPaused.title, 'Reports were not paused');
+  assert.match(notPaused.description, /already post every 60 minutes/);
+});
+
+test('the real configuration always reports every 60 minutes, whatever a leftover setting says', () => {
+  for (const leftover of [
+    {},
+    { STATS_INTERVAL_MINUTES: '1' },
+    { STATS_INTERVAL_MINUTES: '1440' },
+  ]) {
+    const cfg = config(leftover);
+    assert.equal(cfg.intervalMinutes, 60);
+    assert.equal(
+      field(aboutEmbed(cfg).toJSON(), 'Scheduled reports'),
+      `Every 60 minutes in <#${cfg.channelId}>`,
+    );
+    assert.match(
+      resumedEmbed(cfg, true).toJSON().description,
+      /^Reports post every 60 minutes again,/,
+    );
+    assert.match(resumedEmbed(cfg, false).toJSON().description, /already post every 60 minutes\./);
+  }
 });

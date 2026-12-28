@@ -1,9 +1,24 @@
 import { MessageFlags, type ChatInputCommandInteraction, type EmbedBuilder } from 'discord.js';
 import type { Config } from './config.js';
 import type { SnapshotPublisher } from './dashboard-publisher.js';
-import { handleCommand, isKnownCommand, type CommandContext } from './commands.js';
-import { Cooldown, ReportControls } from './controls.js';
-import { baseEmbed, statsEmbed, thermalEmbed, diskEmbed } from './embeds.js';
+import {
+  handleCommand,
+  isKnownCommand,
+  isRetiredCommand,
+  type CommandContext,
+} from './commands.js';
+import { Cooldown, ReportControls, type PostKind } from './controls.js';
+import {
+  alertText,
+  diskEmbed,
+  failureEmbed,
+  notReadyEmbed,
+  statsEmbed,
+  storageRecoveryField,
+  thermalEmbed,
+} from './embeds.js';
+import { formatPercent, formatTemperature } from './format.js';
+import { LABELS } from './glossary.js';
 import type { StartupContext } from './availability.js';
 import type { ConnectionStatus } from './discord-connection.js';
 import { withDeadline } from './deadline.js';
@@ -19,7 +34,7 @@ import {
   ThermalWatch,
   type ThermalEvent,
 } from './monitoring.js';
-import type { BotReporter } from './reporter.js';
+import type { AlertMessage, BotReporter, ChannelAccess } from './reporter.js';
 import { scheduleReports } from './scheduler.js';
 import type { CommandOutcome, TelemetryStore } from './telemetry.js';
 import { VERSION } from './version.js';
@@ -46,7 +61,7 @@ interface RuntimeOptions {
   gateway: RuntimeGateway;
   telemetry: TelemetryStore;
   archive: HistoryReader;
-  reporter: Pick<BotReporter, 'send'>;
+  reporter: Pick<BotReporter, 'send'> & Partial<Pick<BotReporter, 'missingPermissions'>>;
   collect: () => Promise<Snapshot>;
   heartbeat?: ExternalHeartbeat;
   publisher?: SnapshotPublisher;
@@ -90,6 +105,7 @@ export class MonitorRuntime {
   private historyExport: Promise<void> | null = null;
   private stopSamples: (() => void) | null = null;
   private stopReports: (() => void) | null = null;
+  private channel: ChannelAccess = { checkedAt: null, missing: [], error: null };
 
   constructor(
     private readonly config: Config,
@@ -129,6 +145,7 @@ export class MonitorRuntime {
       heartbeatStatus: () => this.heartbeat.status(),
       exportStatus: () => options.publisher?.status?.() ?? null,
       connectionStatus: () => options.connectionStatus?.() ?? null,
+      channelAccess: () => this.checkChannel(),
     };
   }
 
@@ -213,7 +230,10 @@ export class MonitorRuntime {
       ownerControlsEnabled: this.config.adminId !== null,
       thermalAlertsEnabled: this.config.thermalAlerts,
       heartbeatEnabled: this.config.heartbeatUrl !== null,
+      alertMentionsEnabled: this.config.alertRoleId !== null,
     });
+    // Slash-command replies work without channel permissions; channel posts do not. Say so early.
+    await this.checkChannel();
     try {
       const snapshot = await this.cache.getSnapshot();
       this.updateActivity(snapshot);
@@ -221,19 +241,55 @@ export class MonitorRuntime {
       const embed = statsEmbed(snapshot, this.config, true, this.firstSample);
       if (!this.ready) return;
       const storage = this.options.telemetry.status();
-      if (storage.recoveries)
-        embed.addFields({
-          name: 'Storage recovery',
-          value:
-            'Corrupt data was preserved separately and monitoring resumed. The owner can check diagnostics and backups.',
-        });
+      if (storage.recoveries) embed.addFields(storageRecoveryField());
       await this.deliver(embed);
       this.reports.lastReportAt = Date.now();
     } catch (error) {
       if (this.halt.signal.aborted) return;
-      this.reports.failures++;
-      this.logger('startup_notification_failed', safeError(error));
+      this.postFailed('startup', 'startup_notification_failed', error);
     }
+  }
+
+  /** Re-reads the report channel's permissions; never throws. */
+  private async checkChannel(): Promise<ChannelAccess> {
+    const check = this.options.reporter.missingPermissions;
+    if (!check) return this.channel;
+    try {
+      // The same deadline and shutdown abort as channel posts: a hung channel fetch cannot hold
+      // the startup notice, a /diagnostics reply or shutdown open.
+      const missing = await withDeadline(
+        () => check.call(this.options.reporter),
+        this.deliveryTimeoutMs,
+        this.halt.signal,
+      );
+      this.channel = { checkedAt: this.now(), missing, error: null };
+      if (missing.length) this.logger('report_channel_permissions_missing', { missing });
+    } catch (error) {
+      if (this.halt.signal.aborted) return this.channel;
+      this.channel = {
+        checkedAt: this.now(),
+        missing: [],
+        error: error instanceof Error ? error.name : 'Error',
+      };
+      this.logger('report_channel_check_failed', safeError(error));
+    }
+    return this.channel;
+  }
+
+  private postFailed(
+    kind: PostKind,
+    event: string,
+    error: unknown,
+    details: Record<string, unknown> = {},
+  ): void {
+    this.reports.recordFailure(kind);
+    this.logger(event, { ...details, ...safeError(error) });
+    // A lost permission is the usual cause; refresh what /diagnostics shows, without making
+    // sampling, alerts or the heartbeat wait for Discord.
+    if (!this.stopping && this.options.gateway.isReady())
+      this.track(this.checkChannel()).catch((failure: unknown) =>
+        this.logger('report_channel_check_failed', safeError(failure)),
+      );
   }
 
   sample(): Promise<void> {
@@ -281,9 +337,9 @@ export class MonitorRuntime {
     this.lastSampleAt = snapshot.capturedAt.getTime();
   }
 
-  private deliver(embed: EmbedBuilder): Promise<void> {
+  private deliver(embed: EmbedBuilder, alert?: AlertMessage): Promise<void> {
     return withDeadline(
-      (signal) => this.options.reporter.send(embed, { signal }),
+      (signal) => this.options.reporter.send(embed, alert ? { signal, alert } : { signal }),
       this.deliveryTimeoutMs,
       this.halt.signal,
     );
@@ -294,35 +350,48 @@ export class MonitorRuntime {
     // transition again, and a second send would duplicate it. hot/recovered stay in order because
     // a watch only reports 'recovered' after 'hot' was confirmed, and vice versa.
     if (!event || !this.ready || this.alerts.has(kind)) return;
-    const embed = kind === 'thermal' ? thermalEmbed(event, snapshot) : diskEmbed(event, snapshot);
-    const delivery = this.track(this.deliverAlert(kind, event, embed)).finally(() => {
+    const embed =
+      kind === 'thermal'
+        ? thermalEmbed(event, snapshot, this.config)
+        : diskEmbed(event, snapshot, this.config);
+    // Warnings may mention the alert role; recoveries mention nobody.
+    const message = {
+      text: alertText(kind, event, snapshot, this.config),
+      mention: event === 'hot',
+    };
+    const delivery = this.track(this.deliverAlert(kind, event, embed, message)).finally(() => {
       this.alerts.delete(kind);
     });
     this.alerts.set(kind, delivery);
   }
 
-  private async deliverAlert(kind: AlertKind, event: ThermalEvent, embed: EmbedBuilder) {
+  private async deliverAlert(
+    kind: AlertKind,
+    event: ThermalEvent,
+    embed: EmbedBuilder,
+    message: AlertMessage,
+  ) {
     try {
-      await this.deliver(embed);
+      await this.deliver(embed, message);
       // Commit only after Discord accepted it; a failed or expired send retries on a later sample.
       (kind === 'thermal' ? this.thermal : this.disk).confirm(event);
       this.logger(`${kind}_notification_sent`, { state: event });
     } catch (error) {
       if (this.halt.signal.aborted) return;
-      this.reports.failures++;
-      if (kind === 'thermal') this.reports.thermalFailures++;
-      else this.reports.diskFailures++;
-      this.logger(`${kind}_notification_failed`, { state: event, ...safeError(error) });
+      this.postFailed(kind, `${kind}_notification_failed`, error, { state: event });
     }
   }
 
   private updateActivity(snapshot: Snapshot): void {
     if (!this.ready) return;
     const temperature = hottestTemperature(snapshot);
+    // The same names and number formats as /stats and the dashboard.
     const readings = [
-      temperature === null ? null : `${temperature.toFixed(0)} °C`,
-      snapshot.cpuPercent === null ? null : `CPU ${snapshot.cpuPercent.toFixed(0)}%`,
-      snapshot.memory === null ? null : `RAM ${snapshot.memory.percent.toFixed(0)}%`,
+      temperature === null ? null : formatTemperature(temperature),
+      snapshot.cpuPercent === null ? null : `${LABELS.cpu} ${formatPercent(snapshot.cpuPercent)}`,
+      snapshot.memory === null
+        ? null
+        : `${LABELS.memory} ${formatPercent(snapshot.memory.percent)}`,
     ].filter(Boolean);
     try {
       this.options.gateway.activity(
@@ -383,14 +452,57 @@ export class MonitorRuntime {
       this.logger('stats_report_sent');
     } catch (error) {
       if (this.halt.signal.aborted) return;
-      this.reports.failures++;
-      this.logger('stats_report_failed', safeError(error));
+      this.postFailed('scheduled', 'stats_report_failed', error);
     }
   }
 
   dispatch(interaction: ChatInputCommandInteraction): Promise<boolean> {
-    if (!this.ready || !isKnownCommand(interaction.commandName)) return Promise.resolve(false);
+    const name = interaction.commandName;
+    if (this.stopping || (!isKnownCommand(name) && !isRetiredCommand(name)))
+      return Promise.resolve(false);
+    // Between ClientReady and finished registration (or forever after an application ID
+    // mismatch), answer instead of leaving Discord to say "The application did not respond".
+    if (!this.ready) return this.track(this.notReady(interaction));
     return this.track(this.dispatchInternal(interaction));
+  }
+
+  private async notReady(interaction: ChatInputCommandInteraction): Promise<boolean> {
+    this.logger('interaction_before_ready', { command: interaction.commandName });
+    try {
+      await interaction.reply({
+        embeds: [notReadyEmbed()],
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+    } catch (error) {
+      this.logger('interaction_response_failed', safeError(error));
+    }
+    return true;
+  }
+
+  /** Failures are private: a public "thinking…" reply is removed instead of left in the channel. */
+  private async replyFailure(
+    interaction: ChatInputCommandInteraction,
+    error: unknown,
+  ): Promise<void> {
+    const payload = { embeds: [failureEmbed(error)], allowedMentions: { parse: [] as [] } };
+    if (!interaction.deferred) {
+      if (!interaction.replied)
+        await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (interaction.ephemeral) {
+      await interaction.editReply(payload);
+      return;
+    }
+    try {
+      await interaction.deleteReply();
+    } catch (deleteError) {
+      this.logger('interaction_response_failed', safeError(deleteError));
+      await interaction.editReply(payload);
+      return;
+    }
+    await interaction.followUp({ ...payload, flags: MessageFlags.Ephemeral });
   }
 
   private async dispatchInternal(interaction: ChatInputCommandInteraction): Promise<boolean> {
@@ -423,18 +535,8 @@ export class MonitorRuntime {
     } catch (error) {
       outcome = 'failed';
       this.logger('interaction_failed', safeError(error));
-      const payload = {
-        embeds: [
-          baseEmbed('Optimon · Command failed').setDescription(
-            'Please try again later. The owner can check the bot logs.',
-          ),
-        ],
-        allowedMentions: { parse: [] as [] },
-      };
       try {
-        if (interaction.deferred) await interaction.editReply(payload);
-        else if (!interaction.replied)
-          await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+        await this.replyFailure(interaction, error);
       } catch (replyError) {
         this.logger('interaction_response_failed', safeError(replyError));
       }

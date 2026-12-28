@@ -25,22 +25,39 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 
 ## Commands
 
+Each command has a 10-second cooldown per person. `/about`, `/ping` and `/help` reply
+privately; the other public commands answer in the channel. If a command fails, the
+public reply is removed and the reason is sent privately.
+
 | Command | What it does |
 | --- | --- |
-| `/about` | Bot version, features and reporting schedule. |
-| `/stats` | Host snapshot, including swap usage. |
-| `/uptime` | Host/bot uptimes, boot/start times and 7/30-day monitoring coverage. |
-| `/outages days:7` | Recent monitoring gaps and sample coverage over 7 or 30 days. |
-| `/history hours:1` | CPU, RAM and temperature trends: 1h, 6h, 24h, 7d, 30d or 365d. |
-| `/compare hours:24` | Compare averages and recorded coverage with the preceding window. |
-| `/ping` | Discord heartbeat and API acknowledgement latency. |
-| `/vibe` | The tiny Dell's current mood, based on actual readings. |
-| `/help` | A command and sampling guide. |
-| `/diagnostics` | Private resources, storage, report delivery, dashboard export health and Discord session status. |
-| `/snapshot` | Post a snapshot to the configured reporting channel now. |
-| `/pause minutes:60` | Pause scheduled reports for 5–1440 minutes; default `60`. |
-| `/resume` | Resume reports at the next normal reporting tick. |
-| `/audit limit:10` | Owner-only execution times, user IDs and outcomes; up to 20 records. |
+| `/about` | About Optimon: version, features and the report schedule. |
+| `/stats` | Live CPU, memory, swap, load, temperatures, disk and per-CPU detail. |
+| `/uptime` | Host and monitor uptimes, boot time and 7/30-day monitoring coverage. |
+| `/outages days:7` | Recent monitoring gaps, with 7/30-day coverage. Choose 7 or 30 days. |
+| `/history window:1 hour` | CPU, memory and temperature trends over a chosen window. Choices: 1, 6 or 24 hours, or 7, 30 or 365 days. |
+| `/compare window:24 hours` | Compare a window with the window just before it. Same choices as `/history`. |
+| `/ping` | Discord gateway and API latency. |
+| `/vibe` | A playful take on the current readings. |
+| `/help` | Commands, sampling and alerts, as a private reply. |
+
+### Owner-only commands
+
+All replies are private.
+
+| Command | What it does |
+| --- | --- |
+| `/diagnostics` | Bot resources, storage, delivery and Discord session status. |
+| `/snapshot` | Post a host snapshot to the report channel now. At most once a minute. |
+| `/pause minutes:60` | Pause scheduled reports; sampling and alerts continue. 5–1440 minutes, default `60`; a restart clears the pause. |
+| `/resume` | Resume scheduled reports at their usual cadence. |
+| `/audit limit:10` | Recent command records with users and outcomes. Up to 20 records. |
+
+Owner-only commands are registered only when `ADMIN_ID` is set; with a blank
+`ADMIN_ID` they are removed from the server. Optimon runs one only for that user in the
+configured server, whatever Discord shows. By default Discord shows them only to members
+with Administrator, so the owner must be a server admin or be granted these commands under
+**Server Settings → Integrations → Optimon**. Other admins see them too, but are refused.
 
 ## Setup
 
@@ -54,6 +71,7 @@ all three public IDs are required explicitly; the Compose file has no personal I
 | `GUILD_ID` | Discord server ID for command registration and report delivery. |
 | `CHANNEL_ID` | Reporting channel ID within that server. |
 | `ADMIN_ID` | Optional **Discord user ID** allowed to use owner controls; blank disables them. |
+| `ALERT_ROLE_ID` | Optional **Discord role ID** that thermal and disk warnings mention; blank mentions nobody. See [alert messages and mentions](#alert-messages-and-mentions). |
 | `AUDIT_RETENTION_DAYS` | Command records expire after `90` days; `0` keeps them indefinitely. |
 | `HOST_NAME` | Display name; defaults to `optiplex`. |
 | `THERMAL_ALERTS_ENABLED` | `true` by default; set `false` to disable thermal notices. |
@@ -67,6 +85,103 @@ all three public IDs are required explicitly; the Compose file has no personal I
 Compose reads `DASHBOARD_PUBLIC_URL` and the three host paths while building as well as
 while starting the services, so in Coolify enable both **Available at Buildtime** and
 **Available at Runtime** for each of them that you set.
+
+### Discord invite and channel permissions
+
+Invite the bot with the `bot` and `applications.commands` scopes. In the report channel it
+needs **View Channel**, **Send Messages** and **Embed Links** (in a thread, **Send Messages
+in Threads** instead of Send Messages). Slash-command replies keep working without them,
+so a missing permission would quietly stop startup notices, scheduled reports and alerts.
+The bot therefore checks the channel at startup, after each failed post and for
+`/diagnostics`, logs `report_channel_permissions_missing` and shows the result under
+*Report channel* in `/diagnostics`. No other permission is needed, unless alert mentions
+use a role that is not mentionable (see below).
+
+## Deployment
+
+Production is a Coolify Docker Compose resource with the bot and the dashboard. CI can
+deploy it once a push to `main` has passed every check: the `Deploy to production` job
+(`deploy-production` in `.github/workflows/ci.yml`) then
+
+1. skips itself, with a note in the run summary, when `main` has already moved on.
+   Coolify deploys the head of `main`, not a given commit, so only the run for the
+   newest commit asks for a deploy. `main` can still move after this check; see
+   [Which commit is deployed](#which-commit-is-deployed);
+2. sends a POST request to the Coolify deploy webhook over HTTPS with a bearer token,
+   with timeouts and at most two retries (Coolify 4.7 and later answer a GET there with
+   HTTP 405). It never prints the URL, the token or the response;
+3. polls the public `/api/live` every 15 seconds until it reports a live state and
+   the `package.json` version from a bot process that started after the request
+   (`capturedAt` minus `botUptime`). That proves a new bot even when a dependency
+   update keeps the version.
+   After 10 minutes without that answer the job fails, and production may still run
+   the previous build: check the deployment log in Coolify.
+
+The job is off until you enable it. Until then Coolify Auto Deploy keeps deploying
+every push to `main`, whatever CI says. To switch over:
+
+1. In Coolify, enable API access and create an API token with the **deploy**
+   permission only. Copy the resource's deploy webhook URL from its Webhooks page
+   (`https://<coolify>/api/v1/deploy?uuid=…&force=false`). The Coolify API must be
+   reachable over HTTPS from GitHub-hosted runners.
+2. In GitHub, add the secrets `COOLIFY_DEPLOY_URL` and `COOLIFY_TOKEN` to the
+   `production` environment (Settings → Environments), not to the repository. The
+   environment accepts deployments from `main` only, so pull request and Dependabot
+   runs cannot read them.
+3. Set the repository variable `DEPLOY_ENABLED` to `true` (Settings → Secrets and
+   variables → Actions → Variables). Any other value, or none, skips the job.
+4. Turn off **Auto Deploy** for the resource in Coolify straight away. Otherwise every
+   merge deploys twice, and Auto Deploy still ships commits whose checks failed.
+
+Keep `Deploy to production` out of the required status checks: it never runs for pull
+requests, so requiring it would block every merge. To retry a failed deploy, re-run
+the job; a re-run for a commit that is no longer the head of `main` skips itself. To
+rotate the token, create a new one in Coolify, replace the secret, then revoke the old
+token. If Cloudflare challenges the runner's requests, the check times out; let
+`/api/live` through in a WAF skip rule rather than turning bot protection off.
+
+**Rollback.** Revert the change on `main` (`git revert` in a pull request). Once CI
+passes, this job deploys the reverted tree like any other change. If production
+cannot wait for CI, deploy an earlier commit by hand in Coolify, then merge the revert
+as well: the next deploy installs the head of `main` again. An older image refuses to
+open an archive with a newer SQLite schema version (`user_version`), so a rollback
+across a schema change also needs the matching backup ([BACKUPS.md](BACKUPS.md)).
+
+### Which commit is deployed
+
+The webhook cannot name a commit: Coolify deploys whatever `main` points to when it
+fetches. If another pull request merges between the check in step 1 and that fetch,
+the earlier run deploys the newer commit before that commit's own run on `main` has
+finished.
+
+The repository ruleset on `main` makes that safe. Changes reach `main` only as squash
+merges of pull requests, the `verify` check from GitHub Actions must pass on the pull
+request's latest commit, and that commit must be up to date with `main` before it
+merges. A squash merge of an up-to-date branch gives `main` exactly the tree that
+`verify` passed on that pull request. So every commit Coolify can fetch from `main`
+has a tree that passed `verify`, whichever run asked for the deploy.
+
+What this does not guarantee:
+
+- That a run deploys its own commit. The newer commit goes out first through the
+  earlier run. Its own run then verifies it on `main`, asks for a deploy again
+  (unless `main` has moved on once more), and the post-deploy check confirms a new
+  build of that commit: its version, from a bot that started after its own request.
+- That the earlier run's post-deploy check reports on the build it asked for. When
+  both commits have the same version, it cannot tell the builds apart and passes on
+  the newer one. When the newer commit changes the version, the check waits for a
+  version that never appears and fails, although production runs the newer, verified
+  commit. The run for the newest commit on `main` is the one that counts.
+- That the newer commit's own run on `main` passes. Steps that depend on the outside
+  world, such as `npm audit` and zizmor's online audits, can fail on `main` after
+  passing on the pull request. The commit is then already in production, and its run
+  does not deploy it again: fix or revert it in a new pull request.
+
+This holds only while the ruleset stays as it is. If `verify` stops being required,
+pull requests no longer have to be up to date with `main`, or a commit reaches `main`
+outside a pull request or past the ruleset through a bypass, `main` can hold a tree
+that no `verify` run has passed, and an earlier run can deploy it. Check this section
+whenever the ruleset changes.
 
 ## Sampling and alerts
 
@@ -186,6 +301,19 @@ Pausing reports leaves disk/thermal alerts active; `DISK_ALERTS_ENABLED=false`
 disables disk notices. CI exercises a real read-only empty-directory bind under
 the non-root runtime restrictions. Verify the filesystem choice on optiplex;
 CI cannot establish where a particular host directory resides.
+
+### Alert messages and mentions
+
+Thermal and disk alerts have titles that start with **Warning** or **Recovered**, and carry
+one line of plain text, such as `Warning: optiplex CPU at 82.0 °C on CPU package, at or
+above the 80.0 °C warning level for two readings in a row.` Push notifications, search and
+reply previews therefore say what happened. By default they mention nobody. Set the
+optional `ALERT_ROLE_ID` to a role's ID (with Developer Mode on, right-click the role and
+choose Copy Role ID) to have warnings mention that role. Recoveries, startup notices and
+scheduled reports never mention anyone, and no other mention is allowed. The role must
+allow anyone to @mention it, or the bot needs **Mention @everyone, @here and All Roles** in
+the report channel; `/diagnostics` says when neither is true. The server's @everyone role
+is refused.
 
 ## Persistent history
 
