@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   everyMinutes,
-  formatBytes,
   formatCount,
   formatDelta,
   formatLoad,
   formatPercent,
+  formatSize,
   formatSpan,
   formatTemperature,
   MINUS,
@@ -46,11 +46,11 @@ test('temperatures, loads, deltas and sizes follow the shared dashboard conventi
   assert.equal(formatDelta(-3), `${MINUS}3.0`);
   assert.equal(formatDelta(-0.01), '0.0', 'never a negative zero');
   assert.equal(formatDelta(0), '0.0');
-  assert.equal(formatBytes(0), `0${NBSP}MiB`);
-  assert.equal(formatBytes(512 * 1024 ** 2), `512${NBSP}MiB`);
-  assert.equal(formatBytes(1023.9 * 1024 ** 2), `1.0${NBSP}GiB`, 'never "1,024 MiB"');
-  assert.equal(formatBytes(7.58 * 1024 ** 3), `7.6${NBSP}GiB`);
-  assert.equal(formatBytes(1500 * 1024 ** 3), `1,500.0${NBSP}GiB`);
+  assert.equal(formatSize(0), `0${NBSP}MiB`);
+  assert.equal(formatSize(512 * 1024 ** 2), `512${NBSP}MiB`);
+  assert.equal(formatSize(1023.9 * 1024 ** 2), `1.0${NBSP}GiB`, 'never "1,024 MiB"');
+  assert.equal(formatSize(7.58 * 1024 ** 3), `7.6${NBSP}GiB`);
+  assert.equal(formatSize(1500 * 1024 ** 3), `1,500.0${NBSP}GiB`);
 });
 
 test('spans match the dashboard and name empty and sub-minute spans in words', () => {

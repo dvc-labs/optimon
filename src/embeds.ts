@@ -27,11 +27,11 @@ import {
 import {
   capitalise,
   everyMinutes,
-  formatBytes,
   formatCount,
   formatDelta,
   formatLoad,
   formatPercent,
+  formatSize,
   formatSpan,
   formatTemperature,
   NBSP,
@@ -286,7 +286,7 @@ export function statsEmbed(
         value: [
           `${LABELS.memory}: ${
             memory
-              ? `${formatBytes(memory.used)} of ${formatBytes(memory.total)} used · ${formatBytes(memory.available)} available`
+              ? `${formatSize(memory.used)} of ${formatSize(memory.total)} used · ${formatSize(memory.available)} available`
               : STATES.notReported
           }`,
           `${LABELS.swap}: ${
@@ -294,7 +294,7 @@ export function statsEmbed(
               ? STATES.notReported
               : swap.total === 0
                 ? `${STATES.off} (no swap space)`
-                : `${formatBytes(swap.used)} of ${formatBytes(swap.total)} used (${formatPercent(swap.percent)})`
+                : `${formatSize(swap.used)} of ${formatSize(swap.total)} used (${formatPercent(swap.percent)})`
           }`,
         ].join('\n'),
       },
@@ -302,7 +302,7 @@ export function statsEmbed(
   if (disk)
     embed.addFields({
       name: LABELS.disk,
-      value: `${formatPercent(disk.percent)} of usable space used · ${formatBytes(disk.used)} used · ${formatBytes(disk.available)} available`,
+      value: `${formatPercent(disk.percent)} of usable space used · ${formatSize(disk.used)} used · ${formatSize(disk.available)} available`,
     });
   const detail = cpuDetail(snapshot);
   if (detail) embed.addFields({ name: 'CPU detail', value: detail });
@@ -618,7 +618,7 @@ export function diagnosticsEmbed(
       {
         name: 'Bot process',
         value: [
-          `Memory (RSS): ${formatBytes(data.rss)} · JavaScript heap: ${formatBytes(data.heapUsed)} of ${formatBytes(data.heapTotal)}`,
+          `Memory (RSS): ${formatSize(data.rss)} · JavaScript heap: ${formatSize(data.heapUsed)} of ${formatSize(data.heapTotal)}`,
           `${LABELS.monitorUptime}: ${span(process.uptime())} · snapshot age: ${plural(age, 'second')}`,
         ].join('\n'),
       },
@@ -790,7 +790,7 @@ export function diskEmbed(event: ThermalEvent, snapshot: Snapshot, config: Confi
       {
         name: LABELS.disk,
         value: disk
-          ? `${formatPercent(disk.percent)} of usable space used · ${formatBytes(disk.used)} used · ${formatBytes(disk.available)} available`
+          ? `${formatPercent(disk.percent)} of usable space used · ${formatSize(disk.used)} used · ${formatSize(disk.available)} available`
           : STATES.notReported,
       },
       {

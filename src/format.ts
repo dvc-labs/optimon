@@ -55,8 +55,11 @@ export function formatLoad(value: number): string {
   return signed(twoDecimals.format(value), value);
 }
 
-/** Memory and storage: whole MiB below 1 GiB, otherwise GiB with one decimal. */
-export function formatBytes(bytes: number): string {
+/**
+ * Memory and storage: whole MiB below 1 GiB, otherwise GiB with one decimal. Named after the
+ * dashboard's formatSize, which prints the same text.
+ */
+export function formatSize(bytes: number): string {
   const mib = Math.round(bytes / MIB);
   if (Math.abs(mib) < 1024) return `${formatCount(mib)}${NBSP}MiB`;
   return `${signed(oneDecimal.format(bytes / GIB), bytes)}${NBSP}GiB`;
