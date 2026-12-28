@@ -145,11 +145,12 @@ jobs:
           cp "$fixture_dir/tls/origin.pem" "$fixture_dir/tls/origin-ca.pem"
           chmod 0644 "$fixture_dir/tls/"*
           FIXTURE_DIR="$fixture_dir" node --input-type=module -e '
-            import { writeFileSync } from "node:fs";
+            import { readFileSync, writeFileSync } from "node:fs";
+            const { version } = JSON.parse(readFileSync("package.json", "utf8"));
             const live = { capturedAt: Date.now(), hostUptime: 1000, botUptime: 60,
               cpuPercent: 5, cores: 6, memory: null, swap: null, load: [0.1,0.2,0.3], temperatures: [] };
             writeFileSync(`${process.env.FIXTURE_DIR}/public/metrics.json`, JSON.stringify({
-              schema: 1, version: "0.3.1", generatedAt: Date.now(), thermalWarnC: 80,
+              schema: 1, version, generatedAt: Date.now(), thermalWarnC: 80,
               thermalRecoverC: 75, live, history: null
             }));
           '

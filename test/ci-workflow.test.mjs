@@ -112,3 +112,12 @@ test('Dependabot groups every ecosystem and waits out a cooldown', () => {
   for (const group of Object.values(npm.groups))
     assert.deepEqual(group['update-types'].sort(), ['minor', 'patch']);
 });
+
+test('the dashboard container fixture uses the package version, not a stale literal', () => {
+  const step = stepNamed(
+    verify,
+    'Verify HTTPS and public isolation in a restricted dashboard container',
+  );
+  assert.doesNotMatch(workflowText, /version: ["']\d+\.\d+\.\d+["']/);
+  assert.match(step.run, /JSON\.parse\(readFileSync\("package\.json", "utf8"\)\)/);
+});
