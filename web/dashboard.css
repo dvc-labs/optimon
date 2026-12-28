@@ -105,7 +105,8 @@ dt {
   padding: 0.5rem 0.75rem;
   background: var(--ink);
   color: var(--paper);
-  z-index: 2;
+  /* Above the sticky masthead. */
+  z-index: 4;
 }
 .skip-link:focus {
   top: 0.5rem;
@@ -136,7 +137,21 @@ main,
   display: flex;
   align-items: baseline;
   gap: 0.75rem;
-  padding-top: 1.25rem;
+  padding-block: 0.75rem;
+  line-height: 1.3;
+  background: var(--paper);
+}
+/* The status chip stays in view while the page scrolls, unless the screen is too short to spare
+   the room (a phone held sideways). */
+@media (min-height: 501px) {
+  html {
+    scroll-padding-top: 4.5rem;
+  }
+  .masthead {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+  }
 }
 .wordmark {
   font-family: 'League Spartan', sans-serif;
@@ -157,9 +172,57 @@ main,
   margin-left: auto;
   color: var(--quiet);
 }
+/* One status vocabulary for the dashboard and the fallback page: a dot, a colour and words. A
+   filled dot means current readings; a ring means none are current. */
+.status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
+  padding: 0.0625rem 0.625rem;
+  border: 1px solid var(--rule);
+  border-radius: 1rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.status-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  flex: none;
+  border: 2px solid var(--quiet);
+  border-radius: 50%;
+}
+.status-chip[data-state='live'] .status-dot {
+  border-color: var(--live);
+  background: var(--live);
+}
+.status-chip[data-state='hot'] {
+  color: var(--warn);
+}
+.status-chip[data-state='hot'] .status-dot {
+  border-color: var(--warn);
+  background: var(--warn);
+}
+.status-chip:is(
+  [data-state='stale'],
+  [data-state='reconnecting'],
+  [data-state='offline'],
+  [data-state='unavailable']
+) {
+  color: var(--warn);
+}
+.status-chip:is(
+    [data-state='stale'],
+    [data-state='reconnecting'],
+    [data-state='offline'],
+    [data-state='unavailable']
+  )
+  .status-dot {
+  border-color: var(--warn);
+}
 
 .status {
-  padding-block: 3.5rem 2rem;
+  padding-block: 2.75rem 2rem;
 }
 h1 {
   font-size: clamp(2.25rem, 1.2rem + 5vw, 3.75rem);
@@ -167,7 +230,14 @@ h1 {
   letter-spacing: -0.03em;
   margin-bottom: 0.75rem;
 }
-body[data-state='stale'] h1 {
+body:is(
+    [data-state='stale'],
+    [data-state='reconnecting'],
+    [data-state='offline'],
+    [data-state='unavailable'],
+    [data-hot='true']
+  )
+  h1 {
   color: var(--warn);
 }
 .detail {
@@ -755,6 +825,15 @@ dialog::backdrop {
   .reading[data-state='hot'] progress::-moz-progress-bar {
     background: CanvasText;
   }
+  /* As specific as the state rules above, and later, so system colours win. */
+  .status-chip[data-state] .status-dot {
+    forced-color-adjust: none;
+    border-color: CanvasText;
+    background: Canvas;
+  }
+  .status-chip:is([data-state='live'], [data-state='hot']) .status-dot {
+    background: CanvasText;
+  }
   .chart .series,
   .trend-series,
   .chart .warn-line,
@@ -775,5 +854,12 @@ dialog::backdrop {
   .chart .hatch-line,
   .trend-grid-line {
     stroke: GrayText;
+  }
+}
+
+/* Small screens keep the masthead to one line; the footer links to the source as well. */
+@media (max-width: 639px) {
+  .masthead .source-link {
+    display: none;
   }
 }

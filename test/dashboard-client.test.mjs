@@ -612,6 +612,53 @@ test('hot readings are named in words as well as colour', async (t) => {
   assert.equal(hot.children[0].children[0].textContent, ' · above warning');
   assert.equal(cool.dataset.hot, 'false');
   assert.equal(cool.children[0].children.length, 0);
+  assert.equal(ui.element('status-chip').dataset.state, 'hot');
+  assert.equal(ui.element('status-text').textContent, `Hot · 82.0${NBSP}°C`);
+  assert.equal(ui.document.title, `82.0${NBSP}°C · Running hot · optimon`);
+  assert.equal(ui.document.body.dataset.hot, 'true');
+});
+
+test('the status chip and tab title name every state, and the first load is not announced', async (t) => {
+  const payload = reading();
+  let mode = 'live';
+  const ui = await client(t, async (path) => {
+    if (path === '/api/live' && mode === 'fallback')
+      return Response.json(
+        { status: { state: 'unavailable' }, data: null },
+        { status: 503, headers: { 'X-Optimon-Fallback': '1' } },
+      );
+    return Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload);
+  });
+  const chip = () => [
+    ui.element('status-chip').dataset.state,
+    ui.element('status-text').textContent,
+    ui.document.title,
+  ];
+  assert.deepEqual(chip(), ['live', `Live · 31.0${NBSP}°C`, `31.0${NBSP}°C · All quiet · optimon`]);
+  assert.equal(ui.document.body.dataset.hot, 'false');
+  assert.equal(ui.element('announce').textContent, '', 'loading, then live, is not a change');
+  mode = 'fallback';
+  await ui.poll();
+  assert.deepEqual(chip(), ['reconnecting', 'Reconnecting', 'Reconnecting · optimon']);
+  await ui.poll();
+  assert.deepEqual(chip(), ['offline', 'Unreachable', 'Unreachable · optimon']);
+  mode = 'live';
+  await ui.poll();
+  assert.equal(chip()[0], 'live');
+  ui.tick(190_000);
+  assert.deepEqual(chip(), ['stale', 'Stale', 'Stale · optimon']);
+});
+
+test('a waiting dashboard says so in the chip without claiming home is unreachable', async (t) => {
+  const ui = await client(t, async () =>
+    Response.json(
+      { status: { state: 'unavailable' }, data: null },
+      { status: 503, headers: { 'X-Optimon-Origin': 'dashboard' } },
+    ),
+  );
+  assert.equal(ui.element('status-chip').dataset.state, 'unavailable');
+  assert.equal(ui.element('status-text').textContent, 'No readings');
+  assert.equal(ui.document.title, 'No readings · optimon');
 });
 
 test('a shared link selects its period once history arrives, and choices rewrite the fragment', async (t) => {
@@ -745,6 +792,8 @@ test('the initial page shows dashes without bars, and the skip link targets some
   assert.match(html, /8&nbsp;GB of DDR4/);
   assert.match(html, /256&nbsp;GB SATA SSD/);
   assert.match(html, /<dialog[^>]*>\s*<div class="dialog-body">/);
+  assert.match(html, /class="status-chip" id="status-chip" data-state="loading"/);
+  assert.doesNotMatch(html, /aria-live[^>]*status-chip|status-chip[^>]*aria-live/);
   assert.doesNotMatch(html, /\bsamples?\b|\bmeasurements?\b/i);
 });
 

@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>optimon: waiting for optiplex</title>
+    <title>Unreachable · optimon</title>
     <meta
       name="description"
       content="The home server is currently unreachable. Optimon will reconnect when fresh readings return."
@@ -55,13 +55,16 @@
         >dvc<span>.</span></a
       >
       <span class="site-name">optimon</span>
-      <a class="plain-link" href="https://github.com/dvc-labs/optimon">Source on GitHub</a>
+      <p class="status-chip" data-state="offline">
+        <span class="status-dot" aria-hidden="true"></span
+        ><span class="sr-only">Status: </span>Unreachable
+      </p>
+      <a class="plain-link source-link" href="https://github.com/dvc-labs/optimon"
+        >Source on GitHub</a
+      >
     </header>
     <main id="main">
       <section class="status fallback-status" aria-labelledby="verdict">
-        <p class="eyebrow">
-          <span class="status-dot" aria-hidden="true"></span> Home server unavailable
-        </p>
         <h1 id="verdict">A little quiet<br />on the home front.</h1>
         <p class="detail">optiplex is currently unreachable.</p>
         <p class="intro">

@@ -26,10 +26,12 @@ const {
   gapBetween,
   nearestIndex,
   niceTicks,
+  pageTitle,
   parseViewState,
   plural,
   readingStates,
   runsAndGaps,
+  statusChip,
   summarySentence,
   timeTicks,
   valueScale,
@@ -405,4 +407,44 @@ test('keyboard steps report the drawn gaps they jump over, in either direction',
   assert.equal(gapBetween(gaps, 0, 2000), 400);
   assert.equal(gapBetween(gaps, 150, 2000), 100, 'a gap only partly crossed is not counted');
   assert.equal(gapBetween([], 0, 10), 0);
+});
+
+test('the status chip and tab title share one vocabulary for every state', () => {
+  const data = {
+    thermalWarnC: 80,
+    live: { temperatures: [{ label: 'Package id 0', celsius: 41.56 }] },
+  };
+  const hot = { ...data, live: { temperatures: [{ label: 'Core 1', celsius: 80 }] } };
+  const live = statusChip('live', data);
+  assert.deepEqual(live, {
+    state: 'live',
+    text: `Live · 41.6${NBSP}°C`,
+    temperature: `41.6${NBSP}°C`,
+  });
+  assert.equal(pageTitle(live, 'All quiet.'), `41.6${NBSP}°C · All quiet · optimon`);
+  const burning = statusChip('live', hot);
+  assert.equal(burning.state, 'hot');
+  assert.equal(burning.text, `Hot · 80.0${NBSP}°C`);
+  assert.equal(pageTitle(burning, 'Running hot.'), `80.0${NBSP}°C · Running hot · optimon`);
+  const noSensors = statusChip('live', { ...data, live: { temperatures: [] } });
+  assert.deepEqual(noSensors, { state: 'live', text: 'Live', temperature: null });
+  assert.equal(
+    pageTitle(noSensors, 'Some readings unavailable.'),
+    'Some readings unavailable · optimon',
+  );
+  for (const [state, text] of [
+    ['stale', 'Stale'],
+    ['reconnecting', 'Reconnecting'],
+    ['offline', 'Unreachable'],
+    ['unavailable', 'No readings'],
+  ]) {
+    // Old readings never lend the chip a temperature.
+    const chip = statusChip(state, hot);
+    assert.deepEqual(chip, { state, text, temperature: null });
+    assert.equal(pageTitle(chip, 'Whatever the verdict says.'), `${text} · optimon`);
+  }
+  const loading = statusChip('loading');
+  assert.equal(loading.text, 'Loading');
+  assert.equal(pageTitle(loading, 'optimon'), 'optimon: live readings from a home server');
+  assert.equal(statusChip('toString').state, 'loading', 'unknown states fall back to loading');
 });

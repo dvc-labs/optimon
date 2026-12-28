@@ -20,6 +20,7 @@ import {
   gapBetween,
   hottestReading,
   nearestIndex,
+  pageTitle,
   parseViewState,
   percentValue,
   plural,
@@ -27,6 +28,7 @@ import {
   runsAndGaps,
   sampleCountSentence,
   sensorName,
+  statusChip,
   summarySentence,
   timeTicks,
   valueScale,
@@ -132,6 +134,7 @@ let failureReason = null; // 'fallback', 'waiting', or unknown; only the latest 
 function setState(state, message) {
   document.body.dataset.state = state;
   // Only a change between fresh and out-of-date is worth interrupting a screen reader for.
+  // The first state after loading is not a change.
   const states = ['live', 'stale', 'reconnecting', 'offline', 'unavailable'];
   const flipped = states.includes(lastState) && state !== lastState;
   if (flipped && states.includes(state) && message) setText('announce', message);
@@ -145,7 +148,7 @@ function setNotice(message, demo = false) {
   element.textContent = message ?? '';
 }
 
-function renderStatus() {
+function renderStatusText() {
   $('current-readings').hidden = readingsUnavailable;
   $('temperature-readings').hidden = readingsUnavailable;
   $('offline-readings').hidden = !readingsUnavailable;
@@ -179,7 +182,7 @@ function renderStatus() {
     return;
   }
   if (!live) {
-    setState('unavailable');
+    setState('loading');
     setText('verdict', 'optimon');
     setText('detail', 'Loading the latest reading.');
     setNotice(null);
@@ -219,6 +222,20 @@ function renderStatus() {
   else if (live.preview)
     setNotice('Local preview with made-up sample data. This is not the real machine.', true);
   else setNotice(null);
+}
+
+/** The chip and the tab title repeat the status in a few words; neither is a live region. */
+function renderChip() {
+  const chip = statusChip(lastState, live?.data ?? null);
+  $('status-chip').dataset.state = chip.state;
+  setText('status-text', chip.text);
+  document.body.dataset.hot = String(chip.state === 'hot');
+  document.title = pageTitle(chip, $('verdict').textContent);
+}
+
+function renderStatus() {
+  renderStatusText();
+  renderChip();
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -410,3 +410,41 @@ export function describeMachine(data, age) {
     };
   return { verdict: 'All quiet.', detail: `${read}${uptime}` };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Status chip and tab title. One vocabulary for the dashboard and the fallback page.
+// ---------------------------------------------------------------------------------------------
+
+export const DEFAULT_TITLE = 'optimon: live readings from a home server';
+const STATUS_LABELS = {
+  loading: 'Loading',
+  live: 'Live',
+  hot: 'Hot',
+  stale: 'Stale',
+  reconnecting: 'Reconnecting',
+  offline: 'Unreachable',
+  unavailable: 'No readings',
+};
+
+/**
+ * The chip next to the wordmark: a state (it picks the dot and its colour) and the words that
+ * carry the same meaning without colour. Only current readings get a temperature.
+ */
+export function statusChip(state, data = null) {
+  const known = Object.hasOwn(STATUS_LABELS, state) ? state : 'loading';
+  const reading = known === 'live' && data ? hottestReading(data) : null;
+  if (!reading) return { state: known, text: STATUS_LABELS[known], temperature: null };
+  const temperature = formatTemperature(reading.celsius);
+  const chip = reading.celsius >= data.thermalWarnC ? 'hot' : 'live';
+  return { state: chip, text: `${STATUS_LABELS[chip]} · ${temperature}`, temperature };
+}
+
+/** "34.0 °C · All quiet · optimon" for current readings, "Stale · optimon" otherwise. */
+export function pageTitle(chip, verdict) {
+  if (chip.state === 'loading') return DEFAULT_TITLE;
+  if (chip.state !== 'live' && chip.state !== 'hot') return `${chip.text} · optimon`;
+  const words = String(verdict ?? '')
+    .trim()
+    .replace(/[.…]+$/, '');
+  return [chip.temperature, words, 'optimon'].filter(Boolean).join(' · ');
+}

@@ -2,21 +2,7 @@
 .fallback-status {
   padding-block: 4.5rem 3.5rem;
 }
-.eyebrow {
-  color: var(--quiet);
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  font-size: 0.9375rem;
-  margin-bottom: 1.5rem;
-}
-.status-dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  background: var(--warn);
-  border-radius: 50%;
-  flex: none;
-}
+/* The status chip, headings and reading labels come from the dashboard stylesheet. */
 .fallback-status h1 {
   max-width: 15ch;
   margin-bottom: 1.5rem;
@@ -105,12 +91,6 @@
 @media (max-width: 639px) {
   .fallback-status {
     padding-block: 3rem;
-  }
-  .masthead {
-    flex-wrap: wrap;
-  }
-  .masthead .plain-link {
-    font-size: 0.875rem;
   }
   .offline-grid {
     grid-template-columns: 1fr;
