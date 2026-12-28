@@ -65,6 +65,7 @@ body {
 }
 h1,
 h2,
+h3,
 p,
 dl,
 dd,
@@ -73,6 +74,7 @@ figure {
 }
 h1,
 h2,
+h3,
 strong,
 dt {
   font-weight: 600;
@@ -187,7 +189,6 @@ body[data-state='stale'] h1 {
 
 .readings {
   border-top: 1px solid var(--rule);
-  margin-bottom: 4rem;
 }
 .reading {
   display: grid;
@@ -291,16 +292,21 @@ h2 {
   line-height: 1.2;
   letter-spacing: -0.015em;
 }
+h3 {
+  font-size: 1.1875rem;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
 .controls {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem 1rem;
 }
+/* No overflow clipping: it would cut off the focus ring. The end buttons carry the rounding. */
 .segmented {
   display: inline-flex;
   border: 1px solid var(--rule);
   border-radius: var(--radius);
-  overflow: hidden;
 }
 .segmented button {
   min-height: 2.25rem;
@@ -315,6 +321,17 @@ h2 {
 .segmented button + button {
   border-left: 1px solid var(--rule);
 }
+.segmented button:first-child {
+  border-radius: calc(var(--radius) - 1px) 0 0 calc(var(--radius) - 1px);
+}
+.segmented button:last-child {
+  border-radius: 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0;
+}
+/* Keep the whole ring above the neighbouring buttons, pressed or not. */
+.segmented button:focus-visible {
+  position: relative;
+  z-index: 1;
+}
 .segmented button:hover {
   background: var(--wash);
 }
@@ -328,6 +345,21 @@ h2 {
     padding: 0 0.875rem;
   }
 }
+/* Up to seven periods share a narrow column evenly instead of running past it. */
+@media (max-width: 479px) {
+  .controls {
+    width: 100%;
+  }
+  #windows {
+    display: flex;
+    flex: 1 1 100%;
+  }
+  #windows button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding-inline: 0.25rem;
+  }
+}
 
 .chart {
   position: relative;
@@ -337,6 +369,11 @@ h2 {
 @media (min-width: 640px) {
   .chart {
     height: 22rem;
+  }
+}
+@media (max-height: 500px) {
+  .chart {
+    height: min(16rem, 70vh);
   }
 }
 #chart-svg {
@@ -410,6 +447,8 @@ h2 {
   line-height: 1.35;
   white-space: nowrap;
   pointer-events: none;
+  /* Invisible, except as the box outline in a forced-colours theme. */
+  border: 1px solid transparent;
 }
 .tip strong {
   display: block;
@@ -438,8 +477,12 @@ h2 {
   margin-top: 1.5rem;
   font-size: 0.9375rem;
 }
-.data-table summary {
+/* Every disclosure looks the same. */
+summary {
   width: max-content;
+  max-width: 100%;
+  color: var(--ink);
+  font-size: 0.9375rem;
   cursor: pointer;
 }
 .table-scroll {
@@ -464,10 +507,13 @@ td {
   font-weight: 400;
 }
 th {
+  font-weight: 600;
+}
+/* Only the column headers stick; the row headers (the times) scroll with their rows. */
+thead th {
   position: sticky;
   top: 0;
   background: var(--paper);
-  font-weight: 600;
 }
 
 .lower {
@@ -481,7 +527,8 @@ th {
     gap: 4rem;
   }
 }
-.lower h2 {
+.lower h2,
+.lower h3 {
   margin-bottom: 0.75rem;
 }
 .lower p + p {
@@ -497,8 +544,14 @@ th {
 .sensors tr[data-package] td {
   font-weight: 600;
 }
+.sensors td[colspan] {
+  text-align: left;
+}
 .sensors tr[data-hot='true'] td {
   color: var(--warn);
+}
+.sensors .flag {
+  font-weight: 400;
 }
 
 .footer {
@@ -516,10 +569,19 @@ th {
   gap: 1.5rem;
 }
 @media (pointer: coarse) {
-  .footer .plain-link {
+  .masthead .plain-link,
+  .footer .plain-link,
+  #privacy-close {
     min-height: 2.75rem;
     display: inline-flex;
     align-items: center;
+  }
+  #privacy-close {
+    min-width: 2.75rem;
+    justify-content: center;
+  }
+  summary {
+    padding-block: 0.6875rem;
   }
 }
 
@@ -548,12 +610,12 @@ dialog p + p {
 .trends {
   margin-block: 2.5rem 3.5rem;
 }
+/* The disclosure belongs to the readings above it, not to the trends below. */
 .host-details {
-  margin-top: 1.5rem;
+  margin-block: 1rem 4rem;
 }
-.host-details > summary {
-  cursor: pointer;
-  color: var(--quiet);
+.host-details .lower {
+  margin-block: 1.5rem 0;
 }
 .availability-grid {
   display: grid;
@@ -567,7 +629,6 @@ dialog p + p {
 .availability-grid dd:not(.fine) {
   font-size: 2rem;
   font-weight: 600;
-  color: var(--live);
 }
 .gap-list {
   padding-left: 1.25rem;
@@ -650,5 +711,57 @@ dialog p + p {
   }
   .trend svg {
     max-height: 7rem;
+  }
+}
+
+/* Windows contrast themes replace the palette; keep the pressed choice, the bars and the chart
+   lines visible with system colours. */
+@media (forced-colors: active) {
+  .segmented button[aria-pressed='true'] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  progress {
+    forced-color-adjust: none;
+    height: 6px;
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+  progress::-webkit-progress-bar {
+    background: Canvas;
+  }
+  progress::-webkit-progress-value {
+    background: CanvasText;
+  }
+  progress::-moz-progress-bar {
+    background: CanvasText;
+  }
+  .reading[data-state='hot'] progress::-webkit-progress-value {
+    background: CanvasText;
+  }
+  .reading[data-state='hot'] progress::-moz-progress-bar {
+    background: CanvasText;
+  }
+  .chart .series,
+  .trend-series,
+  .chart .warn-line,
+  .trend-warn-line {
+    stroke: CanvasText;
+  }
+  .chart .dot,
+  .trend-dot,
+  .chart .marker,
+  .chart .tick-label,
+  .chart .gap-label,
+  .chart .warn-label,
+  .trend-empty {
+    fill: CanvasText;
+  }
+  .chart .grid,
+  .chart .axis,
+  .chart .hatch-line,
+  .trend-grid-line {
+    stroke: GrayText;
   }
 }

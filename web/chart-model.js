@@ -8,6 +8,9 @@ export const DAY = 24 * HOUR;
 export const SAMPLE_MS = MINUTE;
 /** Keep in step with PUBLIC_STALE_MS in src/dashboard-data.ts. */
 export const STALE_MS = 180_000;
+/** The verdict thresholds: a CPU this busy is working hard, memory this full runs short. */
+export const CPU_BUSY_PERCENT = 80;
+export const MEMORY_SHORT_PERCENT = 90;
 
 // ---------------------------------------------------------------------------------------------
 // Formatting. The page is English, so every number and date uses one fixed locale, never the
@@ -313,25 +316,37 @@ export function sensorName(label) {
   return label.replace(/^Package id 0$/, 'CPU package').replace(/^Package id /, 'CPU package ');
 }
 
+/** Which current readings are past the same thresholds the verdicts use. */
+export function readingStates(data) {
+  const reading = hottestReading(data);
+  const { live: now } = data;
+  return {
+    cpu: now.cpuPercent !== null && now.cpuPercent >= CPU_BUSY_PERCENT,
+    memory: Boolean(now.memory && now.memory.percent >= MEMORY_SHORT_PERCENT),
+    temperature: Boolean(reading && reading.celsius >= data.thermalWarnC),
+  };
+}
+
 export function describeMachine(data, age) {
   const reading = hottestReading(data);
   const { live: now } = data;
+  const states = readingStates(data);
   const read = `Read ${describeAge(age)}.`;
   const uptime =
     now.hostUptime === null
       ? ''
       : ` Up for ${formatSpan(now.hostUptime * 1000)} without a restart.`;
-  if (reading && reading.celsius >= data.thermalWarnC)
+  if (states.temperature)
     return {
       verdict: 'Running hot.',
       detail: `${sensorName(reading.label)} is at ${formatTemperature(reading.celsius)}, above the ${formatTemperature(data.thermalWarnC)} warning level. ${read}`,
     };
-  if (now.memory && now.memory.percent >= 90)
+  if (states.memory)
     return {
       verdict: 'Short on memory.',
       detail: `${formatPercent(now.memory.percent)} of memory is in use. ${read}`,
     };
-  if (now.cpuPercent !== null && now.cpuPercent >= 80)
+  if (states.cpu)
     return {
       verdict: 'Working hard.',
       detail: `The CPU is at ${formatPercent(now.cpuPercent)}. ${read}`,

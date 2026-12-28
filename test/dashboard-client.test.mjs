@@ -303,9 +303,12 @@ test('unreadable metrics display dashes while a measured zero remains a real rea
   for (const id of ['cpu-value', 'memory-value', 'temp-value'])
     assert.equal(ui.element(id).textContent, '–');
   assert.match(ui.element('memory-context').textContent, /Not reported/);
+  for (const id of ['cpu-bar', 'memory-bar', 'temp-bar', 'swap-bar'])
+    assert.equal(ui.element(id).hidden, true, `${id} is hidden rather than announcing 0%`);
   payload = reading(0, { cpuPercent: 0 });
   await ui.poll();
   assert.equal(ui.element('cpu-value').textContent, '0');
+  assert.equal(ui.element('cpu-bar').hidden, false, 'a measured zero keeps its bar');
 });
 
 test('a new visitor without any successful response immediately sees unavailable readings', async (t) => {
@@ -477,6 +480,31 @@ test('first archived reading waits for an elapsed interval without claiming miss
   );
 });
 
+test('an unreachable home shows one notice and no uptimes from the last reading', async (t) => {
+  const payload = reading();
+  let failed = false;
+  const ui = await client(t, async (path) => {
+    if (path === '/api/live' && failed)
+      return Response.json(
+        { status: { state: 'unavailable' }, data: null },
+        { status: 503, headers: { 'X-Optimon-Fallback': '1' } },
+      );
+    return Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload);
+  });
+  assert.equal(ui.element('monitor-note').hidden, false);
+  failed = true;
+  await ui.poll();
+  await ui.poll();
+  assert.equal(ui.document.body.dataset.state, 'offline');
+  // The offline note replaces the readings; no second warning repeats it above them.
+  assert.equal(ui.element('offline-readings').hidden, false);
+  assert.equal(ui.element('notice').hidden, true);
+  assert.equal(ui.element('monitor-note').hidden, true);
+  failed = false;
+  await ui.poll();
+  assert.equal(ui.element('monitor-note').hidden, false);
+});
+
 test('numbers, sizes and counts use one en-GB style with real plurals and logical CPUs', async (t) => {
   const payload = reading(0, {
     cores: 1,
@@ -497,7 +525,7 @@ test('numbers, sizes and counts use one en-GB style with real plurals and logica
     Response.json(path === '/api/history' ? archive : payload),
   );
   assert.equal(ui.element('cpu-value').textContent, '100');
-  assert.equal(ui.element('cpu-context').textContent, '1 logical CPU');
+  assert.equal(ui.element('cpu-context').textContent, '1 logical CPU · working hard');
   assert.equal(ui.element('memory-value').textContent, '512');
   assert.equal(ui.element('memory-unit').textContent, 'MiB');
   assert.equal(
@@ -520,4 +548,80 @@ test('numbers, sizes and counts use one en-GB style with real plurals and logica
   );
   assert.match(ui.element('version').textContent, /^optimon v0\.3\.1\. 24,944 readings since /);
   assert.doesNotMatch(ui.element('cpu-context').textContent, /cores/);
+});
+
+test('hot readings are named in words as well as colour', async (t) => {
+  const payload = reading(0, {
+    cpuPercent: 85,
+    memory: {
+      used: 7.5 * 1024 ** 3,
+      total: 8 * 1024 ** 3,
+      available: 0.5 * 1024 ** 3,
+      percent: 93.75,
+    },
+    temperatures: [
+      { label: 'Core 0', celsius: 31 },
+      { label: 'Package id 0', celsius: 82 },
+    ],
+  });
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload),
+  );
+  for (const row of ['row-cpu', 'row-memory', 'row-temperature'])
+    assert.equal(ui.element(row).dataset.state, 'hot', row);
+  assert.equal(ui.element('cpu-context').textContent, '6 logical CPUs · working hard');
+  assert.equal(
+    ui.element('memory-context').textContent,
+    `93.8% of 8.0${NBSP}GiB, 512${NBSP}MiB available · short on memory`,
+  );
+  assert.equal(
+    ui.element('temp-context').textContent,
+    `CPU package, above the 80.0${NBSP}°C warning level.`,
+  );
+  const [hot, cool] = ui.element('sensor-rows').children;
+  assert.equal(hot.dataset.hot, 'true');
+  assert.equal(hot.children[0].children[0].textContent, ' · above warning');
+  assert.equal(cool.dataset.hot, 'false');
+  assert.equal(cool.children[0].children.length, 0);
+});
+
+test('the initial page shows dashes without bars, and the skip link targets something always shown', async () => {
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
+  const values = [...html.matchAll(/<dd class="value"([^>]*)>/g)];
+  assert.ok(values.length >= 6);
+  for (const [, attributes] of values) assert.match(attributes, /\bdata-empty\b/);
+  const bars = [...html.matchAll(/<progress[^>]*>/g)];
+  assert.ok(bars.length >= 5);
+  for (const [tag] of bars) assert.match(tag, /\shidden[\s>]/);
+  assert.match(html, /class="skip-link" href="#main"/);
+  assert.match(html, /<main id="main">/);
+  // The link names where it goes, not just the logo letters.
+  assert.match(html, /class="wordmark"[^>]*aria-label="dvc\., the author’s website"/);
+  assert.match(html, /<h3 id="cpu-detail-title">CPU detail<\/h3>/);
+  assert.match(html, /<h3 id="memory-detail-title">Memory detail<\/h3>/);
+  assert.match(html, /8&nbsp;GB of DDR4/);
+  assert.match(html, /256&nbsp;GB SATA SSD/);
+  assert.doesNotMatch(html, /\bsamples?\b|\bmeasurements?\b/i);
+});
+
+test('the stylesheet keeps focus rings whole, only column headers sticky and contrast themes usable', async () => {
+  const css = await readFile(new URL('../web/dashboard.css', import.meta.url), 'utf8');
+  const rule = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return css.match(new RegExp(`(?:^|\\n)${escaped} \\{([^}]*)\\}`))?.[1] ?? '';
+  };
+  assert.match(rule(':focus-visible'), /outline: 2px solid var\(--live\);\s*outline-offset: 3px;/);
+  assert.match(rule('.segmented'), /border-radius/);
+  assert.doesNotMatch(rule('.segmented'), /overflow/);
+  assert.match(rule('.segmented button:focus-visible'), /position: relative;\s*z-index: 1;/);
+  assert.match(rule('.segmented button:first-child'), /border-radius/);
+  assert.match(rule('.segmented button:last-child'), /border-radius/);
+  assert.doesNotMatch(rule('th'), /sticky/);
+  assert.match(rule('thead th'), /position: sticky;/);
+  assert.match(css, /@media \(forced-colors: active\)/);
+  assert.match(
+    css,
+    /\[aria-pressed='true'\] \{\s*forced-color-adjust: none;\s*background: Highlight;/,
+  );
+  assert.match(css, /@media \(max-height: 500px\) \{\s*\.chart \{\s*height: min\(16rem, 70vh\);/);
 });

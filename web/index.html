@@ -57,9 +57,12 @@
     <script type="module" src="/assets/dashboard.js?v=__ASSET_VERSION__"></script>
   </head>
   <body>
-    <a class="skip-link" href="#readings-title">Skip to the readings</a>
+    <a class="skip-link" href="#main">Skip to the readings</a>
     <header class="masthead">
-      <a class="wordmark" href="https://www.davevancauwenberghe.be" aria-label="dvc."
+      <a
+        class="wordmark"
+        href="https://www.davevancauwenberghe.be"
+        aria-label="dvc., the author’s website"
         >dvc<span>.</span></a
       >
       <span class="site-name">optimon</span>
@@ -88,55 +91,70 @@
         <dl class="readings">
           <div class="reading" id="row-cpu">
             <dt>CPU</dt>
-            <dd class="value">
+            <dd class="value" data-empty>
               <span id="cpu-value">–</span><span class="unit unit-tight">%</span>
             </dd>
             <dd class="context">
-              <progress id="cpu-bar" value="0" max="100" aria-label="CPU use"></progress>
+              <progress id="cpu-bar" value="0" max="100" aria-label="CPU use" hidden></progress>
               <span id="cpu-context"></span>
             </dd>
           </div>
           <div class="reading" id="row-memory">
             <dt>Memory</dt>
-            <dd class="value">
+            <dd class="value" data-empty>
               <span id="memory-value">–</span><span class="unit" id="memory-unit">GiB</span>
             </dd>
             <dd class="context">
-              <progress id="memory-bar" value="0" max="100" aria-label="Memory in use"></progress>
+              <progress
+                id="memory-bar"
+                value="0"
+                max="100"
+                aria-label="Memory in use"
+                hidden
+              ></progress>
               <span id="memory-context"></span>
             </dd>
           </div>
           <div class="reading" id="row-temperature">
             <dt>Temperature</dt>
-            <dd class="value"><span id="temp-value">–</span><span class="unit">°C</span></dd>
+            <dd class="value" data-empty>
+              <span id="temp-value">–</span><span class="unit">°C</span>
+            </dd>
             <dd class="context">
               <progress
                 id="temp-bar"
                 value="0"
                 max="100"
                 aria-label="Hottest sensor as a share of the warning level"
+                hidden
               ></progress>
               <span id="temp-context"></span>
             </dd>
           </div>
           <div class="reading" id="row-load">
             <dt>Load</dt>
-            <dd class="value"><span id="load-value">–</span></dd>
+            <dd class="value" data-empty><span id="load-value">–</span></dd>
             <dd class="context"><span id="load-context"></span></dd>
           </div>
           <div class="reading" id="row-swap">
             <dt>Swap</dt>
-            <dd class="value">
+            <dd class="value" data-empty>
               <span id="swap-value">–</span><span class="unit" id="swap-unit">GiB</span>
             </dd>
             <dd class="context">
-              <progress id="swap-bar" value="0" max="100" aria-label="Swap in use"></progress>
+              <progress
+                id="swap-bar"
+                value="0"
+                max="100"
+                aria-label="Swap in use"
+                hidden
+              ></progress>
               <span id="swap-context"></span>
             </dd>
           </div>
           <div class="reading" id="row-disk" hidden>
             <dt>Disk</dt>
-            <dd class="value">
+            <dd class="value" data-empty>
               <span id="disk-value">–</span><span class="unit" id="disk-unit">GiB</span>
             </dd>
             <dd class="context">
@@ -145,6 +163,7 @@
                 value="0"
                 max="100"
                 aria-label="Root filesystem use"
+                hidden
               ></progress>
               <span id="disk-context"></span>
             </dd>
@@ -154,7 +173,7 @@
           <summary>More host detail</summary>
           <div class="lower">
             <section aria-labelledby="cpu-detail-title">
-              <h2 id="cpu-detail-title">CPU detail</h2>
+              <h3 id="cpu-detail-title">CPU detail</h3>
               <p class="fine" id="cpu-detail-note">Waiting for readings.</p>
               <table class="sensors">
                 <caption class="sr-only">
@@ -165,7 +184,7 @@
               <p class="fine" id="process-note"></p>
             </section>
             <section aria-labelledby="memory-detail-title">
-              <h2 id="memory-detail-title">Memory detail</h2>
+              <h3 id="memory-detail-title">Memory detail</h3>
               <table class="sensors">
                 <caption class="sr-only">
                   Host memory counters
@@ -354,8 +373,8 @@
         <section aria-labelledby="hardware-title">
           <h2 id="hardware-title">Hardware</h2>
           <p>
-            A Dell OptiPlex 3060 Micro with an Intel Core i5-8400T (6 cores), 8 GB of DDR4 and a 256
-            GB SATA SSD, running Ubuntu Server.
+            A Dell OptiPlex 3060 Micro with an Intel Core i5-8400T (6&nbsp;cores), 8&nbsp;GB of DDR4
+            and a 256&nbsp;GB SATA SSD, running Ubuntu Server.
           </p>
           <p class="fine" id="monitor-note">
             A small monitor on the machine itself reads it once a minute.

@@ -20,6 +20,7 @@ import {
   nearestIndex,
   percentValue,
   plural,
+  readingStates,
   runsAndGaps,
   sampleCountSentence,
   sensorName,
@@ -91,6 +92,13 @@ function setSize(name, bytes) {
   if (size) setText(`${name}-unit`, size.unit);
 }
 
+/** A missing reading has no bar: an empty determinate bar would announce 0%. */
+function setBar(id, value) {
+  const bar = $(id);
+  bar.hidden = value === null || value === undefined;
+  bar.value = value ?? 0;
+}
+
 // ---------------------------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------------------------
@@ -134,6 +142,8 @@ function renderStatus() {
   $('current-readings').hidden = readingsUnavailable;
   $('temperature-readings').hidden = readingsUnavailable;
   $('offline-readings').hidden = !readingsUnavailable;
+  // Uptimes from the last reading would contradict an unreachable machine.
+  $('monitor-note').hidden = readingsUnavailable;
   if (readingsUnavailable) {
     if (failureReason === 'fallback') {
       setState('offline', 'The home server is unreachable.');
@@ -157,9 +167,8 @@ function renderStatus() {
         'Your connection, the dashboard or the monitor may be unavailable. This page will keep trying.',
       );
     }
-    setNotice(
-      live ? 'Any remaining graphs show previously recorded readings, not current ones.' : null,
-    );
+    // The offline notice under the status already says what the graphs show; one is enough.
+    setNotice(null);
     return;
   }
   if (!live) {
@@ -213,31 +222,38 @@ function renderLive() {
   const { data } = live;
   const now = data.live;
   const reading = hottestReading(data);
+  const states = readingStates(data);
+  for (const [row, hot] of [
+    ['row-cpu', states.cpu],
+    ['row-memory', states.memory],
+    ['row-temperature', states.temperature],
+  ])
+    $(row).dataset.state = hot ? 'hot' : 'ok';
   const cpus = now.cores ? plural(now.cores, 'logical CPU') : '';
 
   setValue('cpu-value', now.cpuPercent === null ? null : percentValue(now.cpuPercent));
-  $('cpu-bar').value = now.cpuPercent ?? 0;
-  setText('cpu-context', cpus);
+  setBar('cpu-bar', now.cpuPercent);
+  setText('cpu-context', states.cpu ? [cpus, 'working hard'].filter(Boolean).join(' · ') : cpus);
 
   const memory = now.memory;
   setSize('memory', memory?.used);
-  $('memory-bar').value = memory?.percent ?? 0;
+  setBar('memory-bar', memory?.percent);
   setText(
     'memory-context',
     memory
-      ? `${formatPercent(memory.percent)} of ${formatSize(memory.total)}, ${formatSize(memory.available)} available`
+      ? `${formatPercent(memory.percent)} of ${formatSize(memory.total)}, ${formatSize(memory.available)} available${states.memory ? ' · short on memory' : ''}`
       : 'Not reported.',
   );
 
   setValue('temp-value', reading ? formatTenths(reading.celsius) : null);
-  $('temp-bar').value = reading ? Math.min(100, (reading.celsius / data.thermalWarnC) * 100) : 0;
-  $('row-temperature').dataset.state =
-    reading && reading.celsius >= data.thermalWarnC ? 'hot' : 'ok';
+  setBar('temp-bar', reading ? Math.min(100, (reading.celsius / data.thermalWarnC) * 100) : null);
   setText(
     'temp-context',
-    reading
-      ? `${sensorName(reading.label)}. Warning level ${formatTemperature(data.thermalWarnC)}.`
-      : 'No readable sensors.',
+    !reading
+      ? 'No readable sensors.'
+      : states.temperature
+        ? `${sensorName(reading.label)}, above the ${formatTemperature(data.thermalWarnC)} warning level.`
+        : `${sensorName(reading.label)}. Warning level ${formatTemperature(data.thermalWarnC)}.`,
   );
 
   const load = now.load;
@@ -251,7 +267,7 @@ function renderLive() {
 
   const swap = now.swap;
   setSize('swap', swap?.used);
-  $('swap-bar').value = swap?.percent ?? 0;
+  setBar('swap-bar', swap && swap.total > 0 ? swap.percent : null);
   setText(
     'swap-context',
     !swap
@@ -263,7 +279,7 @@ function renderLive() {
   const disk = now.disk;
   $('row-disk').hidden = !disk;
   setSize('disk', disk?.used);
-  $('disk-bar').value = disk?.percent ?? 0;
+  setBar('disk-bar', disk?.percent);
   setText(
     'disk-context',
     disk
@@ -327,11 +343,19 @@ function renderLive() {
   const body = $('sensor-rows');
   body.replaceChildren();
   for (const sensor of rows) {
+    const hot = sensor.celsius >= data.thermalWarnC;
     const row = document.createElement('tr');
     if (sensor.label.startsWith('Package')) row.dataset.package = '';
-    row.dataset.hot = String(sensor.celsius >= data.thermalWarnC);
+    row.dataset.hot = String(hot);
     const label = document.createElement('td');
     label.textContent = sensorName(sensor.label);
+    // Words as well as colour, so a screen reader or a colour-blind visitor knows which is hot.
+    if (hot) {
+      const flag = document.createElement('span');
+      flag.className = 'flag';
+      flag.textContent = ' · above warning';
+      label.append(flag);
+    }
     const value = document.createElement('td');
     value.textContent = formatTemperature(sensor.celsius);
     row.append(label, value);

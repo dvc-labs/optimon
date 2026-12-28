@@ -25,6 +25,7 @@ const {
   nearestIndex,
   niceTicks,
   plural,
+  readingStates,
   runsAndGaps,
   summarySentence,
   timeTicks,
@@ -274,6 +275,11 @@ test('status verdicts do not call missing core readings quiet, and alarms keep p
   assert.match(
     describeMachine(hot, 1000).detail,
     /^Core 0 is at 82\.0\s°C, above the 80\.0\s°C warning/,
+  );
+  assert.deepEqual(readingStates(hot), { cpu: false, memory: false, temperature: true });
+  assert.deepEqual(
+    readingStates({ ...data, live: { ...data.live, cpuPercent: 80, memory: { percent: 90 } } }),
+    { cpu: true, memory: true, temperature: false },
   );
 });
 
