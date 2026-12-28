@@ -7,67 +7,49 @@ import {
 } from './dashboard-data.js';
 import { roundMetric } from './history.js';
 import { queryAvailability } from './availability.js';
+import { bucketMean, rangeStats, type MetricColumn, type RangeAggregate } from './range-query.js';
+
+function publicAggregate(value: RangeAggregate | null): PublicAggregate | null {
+  return (
+    value && { count: value.count, min: value.min, mean: roundMetric(value.mean)!, max: value.max }
+  );
+}
 
 /** Runs only in the existing read-only query worker, never on the Discord/HTTP event loop. */
 export function queryDashboard(db: DatabaseSync, now = Date.now()): PublicHistory {
-  const total = db
-    .prepare('SELECT COUNT(*) AS n, MIN(at) AS firstAt, MAX(at) AS lastAt FROM metrics WHERE at<=?')
-    .get(now)!;
-  const columns = ['cpu', 'memory', 'temperature'] as const;
-  const aggregateSql = columns
-    .map(
-      (c) =>
-        `COUNT(${c}) AS ${c}Count, MIN(${c}) AS ${c}Min, AVG(${c}) AS ${c}Mean, MAX(${c}) AS ${c}Max`,
-    )
-    .join(',');
-  const aggregateQuery = db.prepare(
-    `SELECT COUNT(*) AS n, ${aggregateSql} FROM metrics WHERE at>=? AND at<?`,
-  );
-  const bucketQuery = db.prepare(
-    'SELECT AVG(cpu) AS cpu, AVG(memory) AS memory, AVG(temperature) AS temperature FROM metrics WHERE at>=? AND at<?',
-  );
-  const firstAt = total.firstAt === null ? null : Number(total.firstAt);
+  // The primary key makes the first timestamp an index lookup. The archive's count and last
+  // timestamp come from the 'all' window's buckets, which cover every row at or before now.
+  const first = db.prepare('SELECT MIN(at) AS firstAt FROM metrics WHERE at<=?').get(now)!;
+  const firstAt = first.firstAt === null ? null : Number(first.firstAt);
+  const to = now + 1;
+  const windows = DASHBOARD_WINDOWS.map(({ key, minutes }) => {
+    const from = minutes ? Math.max(0, now - minutes * 60_000) : (firstAt ?? now);
+    return { key, minutes, from, stats: rangeStats(db, from, to, PUBLIC_BUCKETS) };
+  });
+  const all = windows.find((window) => window.minutes === 0)!.stats;
   return {
     generatedAt: now,
     firstAt,
-    lastAt: total.lastAt === null ? null : Number(total.lastAt),
-    totalSamples: Number(total.n),
+    lastAt: all.lastAt,
+    totalSamples: all.count,
     availability: queryAvailability(db, now),
-    windows: DASHBOARD_WINDOWS.map(({ key, minutes }) => {
-      const from = minutes ? Math.max(0, now - minutes * 60_000) : (firstAt ?? now);
-      const to = now + 1;
-      const row = aggregateQuery.get(from, to)!;
-      const metric = (c: (typeof columns)[number]): PublicAggregate | null =>
-        Number(row[`${c}Count`])
-          ? {
-              count: Number(row[`${c}Count`]),
-              min: Number(row[`${c}Min`]),
-              mean: roundMetric(Number(row[`${c}Mean`]))!,
-              max: Number(row[`${c}Max`]),
-            }
-          : null;
-      return {
-        key,
-        from,
-        to,
-        count: Number(row.n),
-        cpu: metric('cpu'),
-        memory: metric('memory'),
-        temperature: metric('temperature'),
-        points: Array.from({ length: PUBLIC_BUCKETS }, (_, i) => {
-          const start = Math.ceil(from + ((to - from) * i) / PUBLIC_BUCKETS);
-          const end = Math.ceil(from + ((to - from) * (i + 1)) / PUBLIC_BUCKETS);
-          const bucket = bucketQuery.get(start, end)!;
-          const value = (c: (typeof columns)[number]) =>
-            bucket[c] === null ? null : roundMetric(Number(bucket[c]));
-          return {
-            at: Math.floor((start + end) / 2),
-            cpu: value('cpu'),
-            memory: value('memory'),
-            temperature: value('temperature'),
-          };
-        }),
-      };
-    }),
+    windows: windows.map(({ key, from, stats }) => ({
+      key,
+      from,
+      to,
+      count: stats.count,
+      cpu: publicAggregate(stats.cpu),
+      memory: publicAggregate(stats.memory),
+      temperature: publicAggregate(stats.temperature),
+      points: stats.buckets.map((bucket) => {
+        const value = (c: MetricColumn) => roundMetric(bucketMean(bucket[c]));
+        return {
+          at: Math.floor((bucket.start + bucket.end) / 2),
+          cpu: value('cpu'),
+          memory: value('memory'),
+          temperature: value('temperature'),
+        };
+      }),
+    })),
   };
 }

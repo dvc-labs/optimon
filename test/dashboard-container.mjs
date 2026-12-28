@@ -1,11 +1,29 @@
 // Run inside the public-only image with --network none, read-only FS and test certs.
 import assert from 'node:assert/strict';
-import { access, readFile } from 'node:fs/promises';
+import { access, lstat, readdir, readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { request } from 'node:https';
 import { loadDashboardConfig } from './dist/dashboard-config.js';
 import { createDashboard } from './dist/dashboard-server.js';
 import { parsePublicData } from './dist/dashboard-data.js';
+// Code and dependencies must be root-owned and not writable by the app user, even if the root
+// filesystem were mounted read-write. Symbolic links carry no permissions of their own.
+async function assertRootOwnedCode(root, skip = []) {
+  const pending = [root];
+  let checked = 0;
+  while (pending.length) {
+    const path = pending.pop();
+    if (skip.includes(path)) continue;
+    const info = await lstat(path);
+    const writable =
+      !info.isSymbolicLink() &&
+      ((info.gid === process.getgid() && info.mode & 0o020) || info.mode & 0o002);
+    assert.ok(info.uid === 0 && !writable, `${path} must be root-owned and read-only for the app`);
+    checked++;
+    if (info.isDirectory()) for (const name of await readdir(path)) pending.push(`${path}/${name}`);
+  }
+  return checked;
+}
 assert.equal(process.getuid(), 1000);
 for (const path of [
   '/app/data',
@@ -15,6 +33,16 @@ for (const path of [
   '/app/scripts/preview.mjs',
 ])
   await assert.rejects(access(path), { code: 'ENOENT' });
+for (const path of [
+  '/usr/local/bin/npm',
+  '/usr/local/bin/npx',
+  '/usr/local/bin/corepack',
+  '/usr/local/lib/node_modules/npm',
+])
+  await assert.rejects(access(path), { code: 'ENOENT' }, `${path} is not needed at run time`);
+// public-data and tls are mounted in; public-data stays node-owned in the image so a new shared
+// volume remains writable for the bot.
+assert.ok((await assertRootOwnedCode('/app', ['/app/public-data', '/app/tls'])) > 10);
 assert.equal(process.env.DISCORD_TOKEN, undefined);
 assert.equal(process.env.ADMIN_ID, undefined);
 const config = loadDashboardConfig();

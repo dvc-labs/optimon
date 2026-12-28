@@ -77,7 +77,10 @@ cache of up to **15 seconds** and do not add extra history samples. History stor
 **every background sample**, committed immediately and restored after restarts.
 History queries run in a read-only worker with a **60-second result cache**; the
 bot keeps no separate RAM history. A **10-second query deadline** retires a stuck
-worker and permits a replacement on the next request. Queries show min/average/peak readings and
+worker and permits a replacement on the next request. The public history export has
+its own **15-second budget**: when it runs out, only the export fails, and Discord
+queries waiting behind it run again on a replacement worker with fresh deadlines.
+Queries show min/average/peak readings and
 24 time buckets. Gaps stay visible; graphs use a fixed 0–100 scale and temperatures
 above 100 °C saturate the graph while their exact values remain in the summary.
 These are periodic samples, not continuous measurements or interval averages.
@@ -88,9 +91,20 @@ login and command-registration failures retry in-process with delays of 1, 2, 4,
 discord.js. Unfinished setup keeps waiting across gateway disconnects and resumes
 even when the recovered session emits no new `ClientReady` event. Each failed initial login is retried with a fresh client, since the SDK destroys failed clients. Reports and alerts are sent only while Discord is ready. Setup failures
 do not stop monitoring. Disconnect/resume events use redacted structured logs.
-`/diagnostics` separates live/history export success times and failure counts. A
-failed first history read or file write retries on the next sample; the five-minute
-history interval starts only after successful publication.
+`/diagnostics` separates live/history export success times and failure counts. The
+history export runs in the background, so the next sample, alerts and the external
+heartbeat never wait for it. A failed history read or file write retries after one
+minute, then backs off to 2, 4, 8 and at most 15 minutes; the five-minute history
+interval starts only after successful publication. These intervals and the hourly
+audit cleanup count elapsed time, so a wall-clock correction cannot postpone them.
+
+Thermal and disk alerts are also delivered in the background, one per alert type at
+a time, each with a **50-second deadline**. A slow or rate-limited Discord request
+cannot delay sampling, the heartbeat or the health check. An alert that expires or
+fails is not confirmed and retries on a later sample; the expired request is
+cancelled, so it is not delivered late as well. Scheduled reports, the startup notice
+and `/snapshot` use the same deadline. On shutdown the bot waits at most **5 seconds**
+for work in progress, then closes the archive cleanly before it disconnects from Discord.
 
 ### Monitoring gaps and availability
 

@@ -19,6 +19,7 @@ function deferred() {
 
 async function fixture(t, overrides = {}) {
   let now = Date.now();
+  let elapsed = 0;
   let temperature = 31;
   const events = [];
   const sent = [];
@@ -68,8 +69,14 @@ async function fixture(t, overrides = {}) {
     reporter,
     collect,
     now: () => now,
+    monotonic: () => elapsed,
     schedule: (task, interval, onError) => {
-      const job = { task, interval, onError, stopped: false };
+      // A scheduled run, then one macrotask so alerts it started in the background can settle.
+      const run = async () => {
+        await task();
+        await new Promise((resolve) => setImmediate(resolve));
+      };
+      const job = { task: run, interval, onError, stopped: false };
       jobs.push(job);
       return () => {
         job.stopped = true;
@@ -122,6 +129,11 @@ async function fixture(t, overrides = {}) {
     interaction,
     advance: () => {
       now += 60_000;
+      elapsed += 60_000;
+    },
+    // A wall-clock correction: elapsed time does not move.
+    step: (ms) => {
+      now += ms;
     },
     temperature: (value) => {
       temperature = value;
@@ -140,7 +152,7 @@ test('Discord unavailable at boot never blocks durable samples, public exports o
   const f = await fixture(t, {
     options: {
       publisher: {
-        publish: async (value) => {
+        publishLive: async (value) => {
           published.push(value);
         },
       },
@@ -627,7 +639,7 @@ test('public exporting receives host readings, and export failure does not stop 
   const f = await fixture(t, {
     options: {
       publisher: {
-        publish: async (value) => {
+        publishLive: async (value) => {
           published.push(value);
           throw new Error('export failed');
         },
@@ -644,7 +656,7 @@ test('public exporting receives host readings, and export failure does not stop 
   assert.equal(published.length, 2);
 });
 
-test('a slow public export never delays the heartbeat or Discord activity on a running monitor', async (t) => {
+test('a slow public history export never delays the next sample, the heartbeat or Discord activity', async (t) => {
   let pings = 0;
   const heartbeat = new ExternalHeartbeat('https://example.invalid/fixture', async () => {
     pings++;
@@ -652,14 +664,18 @@ test('a slow public export never delays the heartbeat or Discord activity on a r
   });
   const entered = deferred();
   const release = deferred();
-  let slow = false;
+  let exports = 0;
+  let live = 0;
   const f = await fixture(t, {
     config: { HEARTBEAT_URL: 'https://example.invalid/fixture' },
     options: {
       heartbeat,
       publisher: {
-        publish: async () => {
-          if (slow) {
+        publishLive: async () => {
+          live++;
+        },
+        publishHistory: async () => {
+          if (++exports === 2) {
             entered.resolve();
             await release.promise;
           }
@@ -668,16 +684,184 @@ test('a slow public export never delays the heartbeat or Discord activity on a r
     },
   });
   await boot(f);
-  slow = true;
   f.advance();
-  const sampling = f.runtime.sample();
-  try {
-    await entered.promise;
-    for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(pings, 2, 'heartbeat must not wait for the archive query behind the export');
-    assert.ok(f.events.includes('activity'));
-  } finally {
-    release.resolve();
+  await f.runtime.sample();
+  await entered.promise;
+  for (let i = 0; i < 2; i++) {
+    f.advance();
+    await f.runtime.sample();
   }
-  await sampling;
+  assert.equal(live, 4, 'every sample still writes the live projection');
+  assert.equal(exports, 2, 'one history export at a time; a stuck one is not stacked');
+  assert.equal(pings, 4, 'the heartbeat does not wait for the archive query behind the export');
+  assert.ok(f.events.includes('activity'));
+  assert.equal(f.runtime.healthy, true);
+  release.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  f.advance();
+  await f.runtime.sample();
+  assert.equal(exports, 3, 'the next sample may start a new export once the slow one settles');
+});
+
+test('a failed history export is logged without failing the sample', async (t) => {
+  const f = await fixture(t, {
+    options: {
+      publisher: {
+        publishLive: async () => {},
+        publishHistory: async () => {
+          throw Object.assign(new Error('private archive path'), { name: 'ArchiveQueryTimeout' });
+        },
+      },
+    },
+  });
+  await boot(f);
+  await new Promise((resolve) => setImmediate(resolve));
+  const failure = f.logs.find((entry) => entry.event === 'dashboard_export_failed');
+  assert.equal(failure.export, 'history');
+  assert.equal(failure.name, 'ArchiveQueryTimeout');
+  assert.ok(!JSON.stringify(f.logs).includes('private archive path'));
+  assert.equal(f.runtime.healthy, true);
+});
+
+function hangingSend(f, match) {
+  const attempts = [];
+  const send = f.reporter.send;
+  f.reporter.send = async (embed, options = {}) => {
+    if (!match(embed.toJSON().title)) return send(embed, options);
+    const attempt = { title: embed.toJSON().title, signal: options.signal, release: deferred() };
+    attempts.push(attempt);
+    // Like a request sleeping through a 429: it ignores the abort until it is released.
+    await attempt.release.promise;
+    f.events.push('send-done');
+  };
+  return attempts;
+}
+
+test('sampling, the heartbeat and health continue while a Discord alert send hangs', async (t) => {
+  let pings = 0;
+  const heartbeat = new ExternalHeartbeat('https://example.invalid/fixture', async () => {
+    pings++;
+    return new Response(null, { status: 200 });
+  });
+  const f = await fixture(t, {
+    config: { HEARTBEAT_URL: 'https://example.invalid/fixture' },
+    options: { heartbeat, deliveryTimeoutMs: 40 },
+  });
+  f.temperature(82);
+  await boot(f);
+  const attempts = hangingSend(f, (title) => title.includes('temperature'));
+  for (let i = 0; i < 3; i++) {
+    f.advance();
+    await f.jobs[0].task();
+  }
+  assert.equal(attempts.length, 1, 'a pending alert is not sent again by the next samples');
+  assert.equal(f.telemetry.status().metricCount, 4);
+  assert.equal(pings, 4);
+  assert.equal(f.runtime.healthy, true);
+  assert.equal(f.runtime.thermal.active, false);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(attempts[0].signal.aborted, true, 'the deadline aborts the request');
+  assert.equal(attempts[0].signal.reason.name, 'DeadlineExceeded');
+  assert.equal(f.runtime.reports.thermalFailures, 1);
+  const failure = f.logs.find((entry) => entry.event === 'thermal_notification_failed');
+  assert.equal(failure.name, 'DeadlineExceeded');
+  assert.equal(failure.state, 'hot');
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(attempts.length, 2, 'an expired alert retries on a later sample');
+  attempts[1].release.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.runtime.thermal.active, true);
+  assert.ok(f.logs.some((entry) => entry.event === 'thermal_notification_sent'));
+  attempts[0].release.resolve();
+});
+
+test('hot and recovered stay in order while the hot alert is still being delivered', async (t) => {
+  const f = await fixture(t);
+  f.temperature(82);
+  await boot(f);
+  const attempts = hangingSend(f, (title) => /temperature/i.test(title));
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(attempts.length, 1);
+  f.temperature(60);
+  for (let i = 0; i < 2; i++) {
+    f.advance();
+    await f.jobs[0].task();
+  }
+  assert.equal(attempts.length, 1, 'recovered cannot overtake an unconfirmed hot alert');
+  attempts[0].release.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.runtime.thermal.active, true);
+  for (let i = 0; i < 2; i++) {
+    f.advance();
+    await f.jobs[0].task();
+  }
+  assert.equal(attempts.length, 2);
+  assert.match(attempts[1].title, /recovered/i);
+  attempts[1].release.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.runtime.thermal.active, false);
+});
+
+test('shutdown flushes and closes storage before slow tasks, then aborts them', async (t) => {
+  const f = await fixture(t, { options: { shutdownGraceMs: 20 } });
+  await boot(f);
+  const attempts = hangingSend(f, () => true);
+  f.archive.close = async () => {
+    f.events.push('reader-close');
+  };
+  const flush = f.telemetry.flush.bind(f.telemetry);
+  f.telemetry.flush = () => {
+    f.events.push('flush');
+    flush();
+  };
+  const close = f.telemetry.close.bind(f.telemetry);
+  f.telemetry.close = () => {
+    f.events.push('close');
+    close();
+  };
+  const report = f.jobs[1].task();
+  const failures = f.runtime.reports.failures;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(attempts.length, 1);
+  const started = Date.now();
+  await f.runtime.stop();
+  assert.ok(Date.now() - started < 2000, 'a hung send cannot hold shutdown open');
+  assert.deepEqual(f.events.slice(-4), ['reader-close', 'flush', 'close', 'destroy']);
+  assert.equal(f.events.includes('send-done'), false);
+  assert.equal(attempts[0].signal.aborted, true, 'remaining sends are aborted at shutdown');
+  assert.ok(f.logs.some((entry) => entry.event === 'shutdown_tasks_abandoned' && entry.tasks >= 1));
+  await report;
+  assert.equal(
+    f.runtime.reports.failures,
+    failures,
+    'a send cancelled by shutdown is not a failure',
+  );
+  attempts[0].release.resolve();
+});
+
+test('audit cleanup follows elapsed time, so a wall-clock step back does not postpone it', async (t) => {
+  const f = await fixture(t);
+  const prune = f.telemetry.pruneCommands.bind(f.telemetry);
+  let attempts = 0;
+  f.telemetry.pruneCommands = (...args) => {
+    attempts++;
+    return prune(...args);
+  };
+  await boot(f);
+  assert.equal(attempts, 1);
+  f.step(-2 * 3600_000);
+  for (let i = 0; i < 59; i++) {
+    f.advance();
+    await f.jobs[0].task();
+  }
+  assert.equal(attempts, 1);
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(attempts, 2, 'the hourly prune runs an hour of elapsed time later');
+  f.step(3 * 3600_000);
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(attempts, 2, 'a step forward does not make it run early either');
 });

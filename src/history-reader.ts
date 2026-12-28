@@ -2,6 +2,7 @@ import { Worker } from 'node:worker_threads';
 import type { PublicHistory } from './dashboard-data.js';
 import type { MonitoringAvailability } from './availability.js';
 import {
+  EXPORT_TIMEOUT_MS,
   HISTORY_WINDOWS,
   QUERY_CACHE_MS,
   QUERY_TIMEOUT_MS,
@@ -9,11 +10,20 @@ import {
 } from './history.js';
 import type { HistoryComparison, HistoryReader, QueryKind, QueryResult } from './history-query.js';
 
+interface QueryMessage {
+  id: number;
+  kind: QueryKind;
+  minutes: number;
+  now: number;
+}
 interface Pending {
   key: string;
+  message: QueryMessage;
   requestedAt: number;
   promise: Promise<QueryResult>;
-  timer: NodeJS.Timeout;
+  timer: NodeJS.Timeout | null;
+  // The worker this request was posted to; a re-post after a retirement must not duplicate it.
+  sentTo: Worker | null;
   resolve(value: QueryResult): void;
   reject(error: Error): void;
 }
@@ -21,7 +31,11 @@ function namedError(name: string): Error {
   return Object.assign(new Error(name), { name });
 }
 
-/** One lazy read-only worker; twelve command queries plus one coalesced public export. */
+/**
+ * One lazy read-only worker; twelve command queries plus one coalesced public export. The export
+ * has its own budget: when it runs out, only the export fails, and users' queries queued behind it
+ * run again on a replacement worker with fresh deadlines.
+ */
 export class ArchiveReader implements HistoryReader {
   private worker: Worker | null = null;
   private stopping = false;
@@ -68,28 +82,75 @@ export class ArchiveReader implements HistoryReader {
       reject = no;
     });
     const id = ++this.sequence;
-    const timer = setTimeout(() => {
-      if (this.pending.has(id)) this.fail(namedError('ArchiveQueryTimeout'));
-    }, QUERY_TIMEOUT_MS);
-    this.pending.set(id, { key, requestedAt: now, promise, resolve, reject, timer });
-    this.post(id, { id, kind, minutes, now });
+    const message = { id, kind, minutes, now };
+    // A query queued behind the export starts its own deadline when the export settles.
+    const waiting = kind !== 'dashboard' && this.exporting();
+    const request: Pending = {
+      key,
+      message,
+      requestedAt: now,
+      promise,
+      resolve,
+      reject,
+      timer: null,
+      sentTo: null,
+    };
+    this.pending.set(id, request);
+    if (!waiting) this.arm(id, request);
+    this.post(id);
     return promise.then((value) => structuredClone(value));
   }
-  private post(
-    id: number,
-    request: { id: number; kind: QueryKind; minutes: number; now: number },
-  ): void {
-    if (this.stopping || !this.pending.has(id)) return;
+  private exporting(): boolean {
+    for (const request of this.pending.values())
+      if (request.message.kind === 'dashboard') return true;
+    return false;
+  }
+  private arm(id: number, request: Pending): void {
+    if (request.timer) clearTimeout(request.timer);
+    request.timer = setTimeout(
+      () => this.expire(id),
+      request.message.kind === 'dashboard' ? EXPORT_TIMEOUT_MS : QUERY_TIMEOUT_MS,
+    );
+  }
+  /** After the export settles, every remaining query was queued behind it: restart its deadline. */
+  private rearmQueries(): void {
+    for (const [id, request] of this.pending)
+      if (request.message.kind !== 'dashboard') this.arm(id, request);
+  }
+  private expire(id: number): void {
+    const request = this.pending.get(id);
+    if (!request) return;
+    if (request.message.kind !== 'dashboard') {
+      this.fail(namedError('ArchiveQueryTimeout'));
+      return;
+    }
+    // The worker is still busy with the export and cannot be interrupted. Fail only the export,
+    // retire the worker and run the queries that were waiting behind it on a replacement.
+    if (request.timer) clearTimeout(request.timer);
+    this.pending.delete(id);
+    request.reject(namedError('ArchiveQueryTimeout'));
+    const worker = this.worker;
+    this.worker = null;
+    if (worker) this.retire(worker);
+    this.rearmQueries();
+    for (const queued of this.pending.keys()) this.post(queued);
+  }
+  private post(id: number): void {
+    const request = this.pending.get(id);
+    if (this.stopping || !request) return;
     if (this.retiring) {
       this.retiring
-        .then(() => this.post(id, request))
+        .then(() => this.post(id))
         .catch(() => {
           if (this.pending.has(id)) this.fail(namedError('ArchiveReaderUnavailable'));
         });
       return;
     }
     try {
-      this.getWorker().postMessage(request);
+      const worker = this.getWorker();
+      if (request.sentTo === worker) return;
+      worker.postMessage(request.message);
+      request.sentTo = worker;
     } catch {
       this.fail(namedError('ArchiveReaderUnavailable'));
     }
@@ -119,12 +180,13 @@ export class ArchiveReader implements HistoryReader {
         if (this.worker !== worker) return;
         const request = this.pending.get(message.id);
         if (!request) return;
-        clearTimeout(request.timer);
+        if (request.timer) clearTimeout(request.timer);
         this.pending.delete(message.id);
         if (message.result) {
           this.cache.set(request.key, { at: request.requestedAt, result: message.result });
           request.resolve(message.result);
         } else request.reject(Object.assign(namedError('ArchiveQueryFailed'), message.error));
+        if (request.message.kind === 'dashboard') this.rearmQueries();
       },
     );
     worker.on('error', () => {
@@ -140,7 +202,7 @@ export class ArchiveReader implements HistoryReader {
     this.worker = null;
     this.cache.clear();
     for (const request of this.pending.values()) {
-      clearTimeout(request.timer);
+      if (request.timer) clearTimeout(request.timer);
       request.reject(error);
     }
     this.pending.clear();
@@ -152,7 +214,7 @@ export class ArchiveReader implements HistoryReader {
     const worker = this.worker;
     this.worker = null;
     for (const request of this.pending.values()) {
-      clearTimeout(request.timer);
+      if (request.timer) clearTimeout(request.timer);
       request.reject(namedError('ArchiveReaderClosed'));
     }
     this.pending.clear();

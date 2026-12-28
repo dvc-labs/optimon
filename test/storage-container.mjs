@@ -1,6 +1,6 @@
 // CI runs this script through stdin inside /app in two replacement containers.
 import assert from 'node:assert/strict';
-import { stat, writeFile } from 'node:fs/promises';
+import { access, lstat, readdir, stat, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { backupDatabase } from './dist/backup.js';
@@ -8,7 +8,29 @@ import { ArchiveReader } from './dist/history-reader.js';
 import { TelemetryStore } from './dist/telemetry.js';
 
 assert.notEqual(process.getuid(), 0, 'the image must keep its non-root user');
+assert.ok((await assertRootOwnedCode('/app', ['/app/data', '/app/public-data'])) > 100);
+for (const path of ['/app/data', '/app/public-data'])
+  assert.equal((await stat(path)).uid, process.getuid(), `${path} is the app user's data path`);
+await access('/usr/local/bin/npm'); // The bot keeps npm for `npm run backup`.
 await assert.rejects(writeFile('/app/package.json', 'must not be writable'), { code: 'EROFS' });
+// Code and dependencies must be root-owned and not writable by the app user, even if the root
+// filesystem were mounted read-write. Symbolic links carry no permissions of their own.
+async function assertRootOwnedCode(root, skip = []) {
+  const pending = [root];
+  let checked = 0;
+  while (pending.length) {
+    const path = pending.pop();
+    if (skip.includes(path)) continue;
+    const info = await lstat(path);
+    const writable =
+      !info.isSymbolicLink() &&
+      ((info.gid === process.getgid() && info.mode & 0o020) || info.mode & 0o002);
+    assert.ok(info.uid === 0 && !writable, `${path} must be root-owned and read-only for the app`);
+    checked++;
+    if (info.isDirectory()) for (const name of await readdir(path)) pending.push(`${path}/${name}`);
+  }
+  return checked;
+}
 const path = '/app/data/optiplex.sqlite';
 const legacy = '/app/data/history.json';
 const now = Date.now();

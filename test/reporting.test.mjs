@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
+import { REST } from 'discord.js';
 import { aboutEmbed, statsEmbed, FOOTER } from '../dist/embeds.js';
 import { loadConfig } from '../dist/config.js';
 import { isHealthy } from '../dist/health.js';
@@ -48,14 +49,18 @@ test('about, startup and stats share branding and distinguish host and process u
   );
 });
 
+const reportChannel = (overrides = {}) => ({
+  id: config.channelId,
+  guildId: config.guildId,
+  isSendable: () => true,
+  isDMBased: () => false,
+  ...overrides,
+});
 test('bot delivery rejects missing, mismatched, DM and unsendable channels before posting metrics', async () => {
   let sends = 0;
-  const channel = {
-    id: config.channelId,
-    guildId: config.guildId,
-    isSendable: () => true,
-    isDMBased: () => false,
-    send: async () => {
+  const channel = reportChannel();
+  const rest = {
+    post: async () => {
       sends++;
     },
   };
@@ -66,7 +71,7 @@ test('bot delivery rejects missing, mismatched, DM and unsendable channels befor
     { ...channel, isDMBased: () => true },
     { ...channel, isSendable: () => false },
   ]) {
-    const reporter = new BotReporter({ channels: { fetch: async () => invalid } }, config);
+    const reporter = new BotReporter({ channels: { fetch: async () => invalid }, rest }, config);
     await assert.rejects(reporter.send(statsEmbed(snapshot, config)), {
       name: 'ReportChannelMismatch',
     });
@@ -77,21 +82,17 @@ test('bot delivery rejects missing, mismatched, DM and unsendable channels befor
 test('startup and scheduled snapshots use the bot channel and disable mentions', async () => {
   const payloads = [];
   const fetchedIds = [];
-  const channel = {
-    id: config.channelId,
-    guildId: config.guildId,
-    isSendable: () => true,
-    isDMBased: () => false,
-    send: async (payload) => {
-      payloads.push(payload);
-    },
-  };
   const reporter = new BotReporter(
     {
       channels: {
         fetch: async (id) => {
           fetchedIds.push(id);
-          return channel;
+          return reportChannel();
+        },
+      },
+      rest: {
+        post: async (route, request) => {
+          payloads.push({ route, ...request });
         },
       },
     },
@@ -102,9 +103,10 @@ test('startup and scheduled snapshots use the bot channel and disable mentions',
   assert.deepEqual(fetchedIds, [config.channelId, config.channelId]);
   assert.equal(payloads.length, 2);
   for (const payload of payloads) {
-    assert.deepEqual(payload.allowedMentions, { parse: [] });
-    assert.equal(payload.embeds.length, 1);
-    assert.equal(payload.embeds[0].toJSON().footer.text, FOOTER);
+    assert.equal(payload.route, `/channels/${config.channelId}/messages`);
+    assert.deepEqual(payload.body.allowed_mentions, { parse: [] });
+    assert.equal(payload.body.embeds.length, 1);
+    assert.equal(payload.body.embeds[0].footer.text, FOOTER);
   }
 });
 
@@ -112,16 +114,11 @@ test('bot delivery propagates permission failures so the scheduler can log and r
   const failure = Object.assign(new Error('Missing permissions'), { code: 50013 });
   const reporter = new BotReporter(
     {
-      channels: {
-        fetch: async () => ({
-          id: config.channelId,
-          guildId: config.guildId,
-          isSendable: () => true,
-          isDMBased: () => false,
-          send: async () => {
-            throw failure;
-          },
-        }),
+      channels: { fetch: async () => reportChannel() },
+      rest: {
+        post: async () => {
+          throw failure;
+        },
       },
     },
     config,
@@ -132,16 +129,11 @@ test('bot delivery propagates permission failures so the scheduler can log and r
 test('reporting resolves the current Discord client after an initial-login replacement', async () => {
   const sent = [];
   const make = (number) => ({
-    channels: {
-      fetch: async () => ({
-        id: config.channelId,
-        guildId: config.guildId,
-        isSendable: () => true,
-        isDMBased: () => false,
-        send: async () => {
-          sent.push(number);
-        },
-      }),
+    channels: { fetch: async () => reportChannel() },
+    rest: {
+      post: async () => {
+        sent.push(number);
+      },
     },
   });
   let client = make(1);
@@ -149,6 +141,82 @@ test('reporting resolves the current Discord client after an initial-login repla
   client = make(2);
   await reporter.send(statsEmbed(snapshot, config));
   assert.deepEqual(sent, [2]);
+});
+
+// A real discord.js REST manager whose transport is faked: no network, no real token.
+function rateLimitedRest() {
+  const delivered = [];
+  let limited = true;
+  const makeRequest = async (url, init) => {
+    init.signal?.throwIfAborted();
+    if (limited) {
+      limited = false;
+      // Discord asks the client to wait; the REST queue sleeps through it and ignores aborts.
+      return new Response(
+        JSON.stringify({ message: 'You are being rate limited.', retry_after: 0.3, global: false }),
+        {
+          status: 429,
+          headers: {
+            'content-type': 'application/json',
+            'retry-after': '0.3',
+            'x-ratelimit-limit': '5',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset-after': '0.3',
+          },
+        },
+      );
+    }
+    delivered.push(JSON.parse(init.body).embeds[0].title);
+    return new Response(JSON.stringify({ id: '1' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  const rest = new REST({ retries: 2, timeout: 15_000, offset: 0, makeRequest }).setToken(
+    'fixture-token-never-send',
+  );
+  return { rest, delivered };
+}
+
+test('an aborted delivery is never posted late, even while queued behind a rate limit', async () => {
+  const { rest, delivered } = rateLimitedRest();
+  const reporter = new BotReporter(
+    { channels: { fetch: async () => reportChannel() }, rest },
+    config,
+  );
+  const embed = (title) => aboutEmbed(config).setTitle(title);
+  // The first post meets a 429 and holds the channel route while it waits.
+  const report = reporter.send(embed('report'));
+  await delay(50);
+  const deadline = new AbortController();
+  const alert = reporter.send(embed('alert'), { signal: deadline.signal });
+  await delay(20);
+  deadline.abort(Object.assign(new Error('Deadline exceeded.'), { name: 'DeadlineExceeded' }));
+  const aborted = Date.now();
+  await assert.rejects(alert, { name: 'DeadlineExceeded' });
+  assert.ok(Date.now() - aborted < 150, 'a queued request leaves the queue at once');
+  await report;
+  assert.deepEqual(delivered, ['report'], 'the expired alert was not delivered after the wait');
+  await assert.rejects(reporter.send(embed('late'), { signal: AbortSignal.abort() }), {
+    name: 'AbortError',
+  });
+  assert.deepEqual(delivered, ['report']);
+});
+
+test('an abort during a rate-limit wait drops the request instead of sending it afterwards', async () => {
+  const { rest, delivered } = rateLimitedRest();
+  const reporter = new BotReporter(
+    { channels: { fetch: async () => reportChannel() }, rest },
+    config,
+  );
+  const deadline = new AbortController();
+  const alert = reporter.send(aboutEmbed(config).setTitle('alert'), { signal: deadline.signal });
+  await delay(50);
+  deadline.abort();
+  await assert.rejects(alert, { name: 'AbortError' });
+  assert.deepEqual(delivered, []);
+  await reporter.send(aboutEmbed(config).setTitle('next'));
+  assert.deepEqual(delivered, ['next'], 'later posts still go through');
 });
 
 test('report scheduling waits a full interval, never overlaps and stops cleanly', async () => {

@@ -1,4 +1,4 @@
-import { MessageFlags, type ChatInputCommandInteraction } from 'discord.js';
+import { MessageFlags, type ChatInputCommandInteraction, type EmbedBuilder } from 'discord.js';
 import type { Config } from './config.js';
 import type { SnapshotPublisher } from './dashboard-publisher.js';
 import { handleCommand, isKnownCommand, type CommandContext } from './commands.js';
@@ -6,16 +6,33 @@ import { Cooldown, ReportControls } from './controls.js';
 import { baseEmbed, statsEmbed, thermalEmbed, diskEmbed } from './embeds.js';
 import type { StartupContext } from './availability.js';
 import type { ConnectionStatus } from './discord-connection.js';
+import { withDeadline } from './deadline.js';
 import { ExternalHeartbeat } from './heartbeat.js';
 import { pointFromSnapshot } from './history.js';
 import type { HistoryReader } from './history-query.js';
 import { log, safeError } from './log.js';
 import { hottestTemperature, type Snapshot } from './metrics.js';
-import { DiskWatch, MetricsCache, SAMPLE_INTERVAL_MS, ThermalWatch } from './monitoring.js';
+import {
+  DiskWatch,
+  MetricsCache,
+  SAMPLE_INTERVAL_MS,
+  ThermalWatch,
+  type ThermalEvent,
+} from './monitoring.js';
 import type { BotReporter } from './reporter.js';
 import { scheduleReports } from './scheduler.js';
 import type { CommandOutcome, TelemetryStore } from './telemetry.js';
 import { VERSION } from './version.js';
+
+/**
+ * Every bot-initiated channel post gets this deadline, shorter than the sample interval. A send that
+ * outlives it (a REST timeout chain or a long 429 wait) is aborted and an alert retries on a later
+ * sample; the sampler itself never waits for Discord.
+ */
+export const DELIVERY_TIMEOUT_MS = 50_000;
+/** Shutdown waits this long for in-flight work, then closes storage and Discord regardless. */
+export const SHUTDOWN_GRACE_MS = 5000;
+type AlertKind = 'thermal' | 'disk';
 
 export interface RuntimeGateway {
   applicationId(): string;
@@ -37,6 +54,10 @@ interface RuntimeOptions {
   schedule?: typeof scheduleReports;
   logger?: typeof log;
   now?: () => number;
+  /** Elapsed-time clock for intervals; a wall-clock step back must not postpone them. */
+  monotonic?: () => number;
+  deliveryTimeoutMs?: number;
+  shutdownGraceMs?: number;
 }
 
 export class MonitorRuntime {
@@ -58,8 +79,15 @@ export class MonitorRuntime {
   private startup: Promise<void> | null = null;
   private discordStartup: Promise<void> | null = null;
   private shutdown: Promise<void> | null = null;
-  private nextAuditCleanup = 0;
+  private nextAuditCleanup: number | null = null;
   private readonly now: () => number;
+  private readonly monotonic: () => number;
+  private readonly deliveryTimeoutMs: number;
+  private readonly shutdownGraceMs: number;
+  // Aborted at shutdown: pending Discord sends stop instead of holding the process open.
+  private readonly halt = new AbortController();
+  private readonly alerts = new Map<AlertKind, Promise<void>>();
+  private historyExport: Promise<void> | null = null;
   private stopSamples: (() => void) | null = null;
   private stopReports: (() => void) | null = null;
 
@@ -72,6 +100,9 @@ export class MonitorRuntime {
     this.heartbeat = options.heartbeat ?? new ExternalHeartbeat(config.heartbeatUrl);
     const now = options.now ?? Date.now;
     this.now = now;
+    this.monotonic = options.monotonic ?? (() => performance.now());
+    this.deliveryTimeoutMs = options.deliveryTimeoutMs ?? DELIVERY_TIMEOUT_MS;
+    this.shutdownGraceMs = options.shutdownGraceMs ?? SHUTDOWN_GRACE_MS;
     this.previousAt = options.telemetry.lastMetricAt(now());
     this.cache = new MetricsCache(async () => {
       const snapshot = await options.collect();
@@ -83,7 +114,8 @@ export class MonitorRuntime {
       config,
       cache: this.cache,
       reports: this.reports,
-      reporter: options.reporter,
+      // /snapshot posts through the same deadline and shutdown abort as reports and alerts.
+      reporter: { send: (embed) => this.deliver(embed) },
       cooldown: new Cooldown(10_000),
       manualCooldown: new Cooldown(60_000, 1),
       gatewayPing: () => options.gateway.ping(),
@@ -195,9 +227,10 @@ export class MonitorRuntime {
           value:
             'Corrupt data was preserved separately and monitoring resumed. The owner can check diagnostics and backups.',
         });
-      await this.options.reporter.send(embed);
+      await this.deliver(embed);
       this.reports.lastReportAt = Date.now();
     } catch (error) {
+      if (this.halt.signal.aborted) return;
       this.reports.failures++;
       this.logger('startup_notification_failed', safeError(error));
     }
@@ -222,54 +255,65 @@ export class MonitorRuntime {
     } catch (error) {
       this.logger('metric_archive_write_failed', safeError(error));
     }
-    // Start the public export now so the page stays fresh, but never make thermal alerts or the
-    // external heartbeat wait for a slow archive query. It is awaited (and cannot reject) below.
-    const exported = this.exportPublic(snapshot);
-    if (this.now() >= this.nextAuditCleanup) {
+    // Start the live projection now and await it last. The history export and Discord alerts run
+    // in the background: a slow archive query or a rate-limited send cannot delay the next sample,
+    // the external heartbeat or the health record.
+    const live = this.exportLive(snapshot);
+    this.exportHistory();
+    if (this.nextAuditCleanup === null || this.monotonic() >= this.nextAuditCleanup) {
       try {
         const removed = this.options.telemetry.pruneCommands(
           this.config.auditRetentionDays,
           this.now(),
         );
         if (removed) this.logger('audit_records_expired', { records: removed });
-        this.nextAuditCleanup = this.now() + 3600_000;
+        this.nextAuditCleanup = this.monotonic() + 3600_000;
       } catch (error) {
-        this.nextAuditCleanup = this.now() + 15 * 60_000;
+        this.nextAuditCleanup = this.monotonic() + 15 * 60_000;
         this.logger('audit_retention_failed', safeError(error));
       }
     }
     this.updateActivity(snapshot);
-    if (this.config.thermalAlerts) {
-      const event = this.thermal.observe(snapshot);
-      if (event && this.ready) {
-        try {
-          await this.options.reporter.send(thermalEmbed(event, snapshot));
-          this.thermal.confirm(event);
-          this.logger('thermal_notification_sent', { state: event });
-        } catch (error) {
-          this.reports.failures++;
-          this.reports.thermalFailures++;
-          this.logger('thermal_notification_failed', { state: event, ...safeError(error) });
-        }
-      }
-    }
-    if (this.config.diskAlerts) {
-      const event = this.disk.observe(snapshot);
-      if (event && this.ready) {
-        try {
-          await this.options.reporter.send(diskEmbed(event, snapshot));
-          this.disk.confirm(event);
-          this.logger('disk_notification_sent', { state: event });
-        } catch (error) {
-          this.reports.failures++;
-          this.reports.diskFailures++;
-          this.logger('disk_notification_failed', { state: event, ...safeError(error) });
-        }
-      }
-    }
+    if (this.config.thermalAlerts) this.alert('thermal', this.thermal.observe(snapshot), snapshot);
+    if (this.config.diskAlerts) this.alert('disk', this.disk.observe(snapshot), snapshot);
     await this.pingHeartbeat(snapshot);
-    await exported;
+    await live;
     this.lastSampleAt = snapshot.capturedAt.getTime();
+  }
+
+  private deliver(embed: EmbedBuilder): Promise<void> {
+    return withDeadline(
+      (signal) => this.options.reporter.send(embed, { signal }),
+      this.deliveryTimeoutMs,
+      this.halt.signal,
+    );
+  }
+
+  private alert(kind: AlertKind, event: ThermalEvent | null, snapshot: Snapshot): void {
+    // One delivery per watch at a time. While it is pending, the next sample observes the same
+    // transition again, and a second send would duplicate it. hot/recovered stay in order because
+    // a watch only reports 'recovered' after 'hot' was confirmed, and vice versa.
+    if (!event || !this.ready || this.alerts.has(kind)) return;
+    const embed = kind === 'thermal' ? thermalEmbed(event, snapshot) : diskEmbed(event, snapshot);
+    const delivery = this.track(this.deliverAlert(kind, event, embed)).finally(() => {
+      this.alerts.delete(kind);
+    });
+    this.alerts.set(kind, delivery);
+  }
+
+  private async deliverAlert(kind: AlertKind, event: ThermalEvent, embed: EmbedBuilder) {
+    try {
+      await this.deliver(embed);
+      // Commit only after Discord accepted it; a failed or expired send retries on a later sample.
+      (kind === 'thermal' ? this.thermal : this.disk).confirm(event);
+      this.logger(`${kind}_notification_sent`, { state: event });
+    } catch (error) {
+      if (this.halt.signal.aborted) return;
+      this.reports.failures++;
+      if (kind === 'thermal') this.reports.thermalFailures++;
+      else this.reports.diskFailures++;
+      this.logger(`${kind}_notification_failed`, { state: event, ...safeError(error) });
+    }
   }
 
   private updateActivity(snapshot: Snapshot): void {
@@ -302,13 +346,26 @@ export class MonitorRuntime {
     }
   }
 
-  private async exportPublic(snapshot: Snapshot): Promise<void> {
+  private async exportLive(snapshot: Snapshot): Promise<void> {
     if (!this.options.publisher) return;
     try {
-      await this.options.publisher.publish(snapshot);
+      await this.options.publisher.publishLive(snapshot);
     } catch (error) {
-      this.logger('dashboard_export_failed', safeError(error));
+      this.logger('dashboard_export_failed', { export: 'live', ...safeError(error) });
     }
+  }
+
+  private exportHistory(): void {
+    const publisher = this.options.publisher;
+    if (!publisher?.publishHistory || this.historyExport) return;
+    this.historyExport = this.track(
+      publisher.publishHistory().catch((error: unknown) => {
+        if (!this.stopping)
+          this.logger('dashboard_export_failed', { export: 'history', ...safeError(error) });
+      }),
+    ).finally(() => {
+      this.historyExport = null;
+    });
   }
 
   postScheduled(): Promise<void> {
@@ -321,10 +378,11 @@ export class MonitorRuntime {
     try {
       const snapshot = await this.cache.getSnapshot();
       if (!this.ready || this.reports.isPaused()) return;
-      await this.options.reporter.send(statsEmbed(snapshot, this.config));
+      await this.deliver(statsEmbed(snapshot, this.config));
       this.reports.lastReportAt = Date.now();
       this.logger('stats_report_sent');
     } catch (error) {
+      if (this.halt.signal.aborted) return;
       this.reports.failures++;
       this.logger('stats_report_failed', safeError(error));
     }
@@ -405,7 +463,12 @@ export class MonitorRuntime {
     this.stopReports?.();
     this.heartbeat.stop();
     this.shutdown = (async () => {
-      while (this.tasks.size) await Promise.allSettled([...this.tasks]);
+      // Give in-flight work a short chance to finish, but never let a hung Discord send or a slow
+      // archive query keep storage open until the process is killed. Storage closes before the
+      // gateway; destroying the client aborts remaining REST work, and late audit writes log.
+      const abandoned = await this.drain(this.shutdownGraceMs);
+      if (abandoned) this.logger('shutdown_tasks_abandoned', { tasks: abandoned });
+      this.halt.abort();
       try {
         await this.options.archive.close();
       } catch (error) {
@@ -424,5 +487,21 @@ export class MonitorRuntime {
       await this.options.gateway.destroy();
     })();
     return this.shutdown;
+  }
+
+  private async drain(ms: number): Promise<number> {
+    let timer: NodeJS.Timeout | undefined;
+    const expired = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+    });
+    const settled = (async () => {
+      while (this.tasks.size) await Promise.allSettled([...this.tasks]);
+    })();
+    try {
+      await Promise.race([settled, expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+    return this.tasks.size;
   }
 }

@@ -342,6 +342,18 @@ and check again when visible. No history is deleted by this test.
   from `/api/live`. To detect that case, check `status.state` and `ageSeconds`, or
   use the existing external bot heartbeat. A status-code-only root check is not
   a monitor for the home server.
+- The home origin sends an `ETag` on the dashboard HTML, and the Worker passes it on.
+  Cloudflare zone features that rewrite HTML at the edge, such as Email Address
+  Obfuscation or Automatic HTTPS Rewrites, drop that validator from `200` HTML
+  responses, so each visit downloads the page (about 16 KB) again instead of getting a
+  `304`. Other assets and `/api/history` keep their validators. To restore the `304`,
+  turn the rewriting feature off for this hostname with a Configuration Rule; nothing
+  in the repository needs to change. Check with
+  `curl -sI https://dashboard.davevancauwenberghe.be/ | grep -i etag`.
+- `/api/metrics` is the full snapshot (live readings plus history) that predates
+  `/api/live` and `/api/history`. The page no longer polls it, but the Worker and the
+  fallback still answer it, so external scripts keep working. Prefer `/api/live`
+  with `/api/history`, which revalidates with an `ETag`.
 - To undo failover, remove only the `dashboard.davevancauwenberghe.be/*` Worker route.
   The existing CNAME then continues directly to the original home tunnel. The VPS
   fallback resource and its dedicated DNS record can be removed afterwards.

@@ -6,6 +6,8 @@ export const PUBLIC_FILE_LIMIT = 256 * 1024;
 export const PUBLIC_STALE_MS = 180_000;
 export const PUBLIC_HISTORY_MS = 300_000;
 export const PUBLIC_BUCKETS = 96;
+/** CPU sensor labels allowed in the public export. The writer filters and the reader validates with it. */
+export const TEMPERATURE_LABEL = /^(Package id \d+|Core \d+|temp\d+)$/;
 export const DASHBOARD_WINDOWS = [
   { key: '1h', minutes: 60 },
   { key: '6h', minutes: 360 },
@@ -245,7 +247,7 @@ export function parsePublicData(value: unknown): PublicData {
       load: live.load === null ? null : (live.load as unknown[]).map((n) => numeric(n)),
       temperatures: live.temperatures.map((raw) => {
         const t = object(raw);
-        if (typeof t.label !== 'string' || !/^(Package id \d+|Core \d+|temp\d+)$/.test(t.label))
+        if (typeof t.label !== 'string' || !TEMPERATURE_LABEL.test(t.label))
           throw new Error('InvalidPublicData');
         return { label: t.label, celsius: numeric(t.celsius, -30, 150) };
       }),
