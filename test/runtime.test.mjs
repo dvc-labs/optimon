@@ -69,7 +69,12 @@ async function fixture(t, overrides = {}) {
     collect,
     now: () => now,
     schedule: (task, interval, onError) => {
-      const job = { task, interval, onError, stopped: false };
+      // A scheduled run, then one macrotask so alerts it started in the background can settle.
+      const run = async () => {
+        await task();
+        await new Promise((resolve) => setImmediate(resolve));
+      };
+      const job = { task: run, interval, onError, stopped: false };
       jobs.push(job);
       return () => {
         job.stopped = true;
@@ -709,4 +714,85 @@ test('a failed history export is logged without failing the sample', async (t) =
   assert.equal(failure.name, 'ArchiveQueryTimeout');
   assert.ok(!JSON.stringify(f.logs).includes('private archive path'));
   assert.equal(f.runtime.healthy, true);
+});
+
+function hangingSend(f, match) {
+  const attempts = [];
+  const send = f.reporter.send;
+  f.reporter.send = async (embed, options = {}) => {
+    if (!match(embed.toJSON().title)) return send(embed, options);
+    const attempt = { title: embed.toJSON().title, signal: options.signal, release: deferred() };
+    attempts.push(attempt);
+    // Like a request sleeping through a 429: it ignores the abort until it is released.
+    await attempt.release.promise;
+    f.events.push('send-done');
+  };
+  return attempts;
+}
+
+test('sampling, the heartbeat and health continue while a Discord alert send hangs', async (t) => {
+  let pings = 0;
+  const heartbeat = new ExternalHeartbeat('https://example.invalid/fixture', async () => {
+    pings++;
+    return new Response(null, { status: 200 });
+  });
+  const f = await fixture(t, {
+    config: { HEARTBEAT_URL: 'https://example.invalid/fixture' },
+    options: { heartbeat, deliveryTimeoutMs: 40 },
+  });
+  f.temperature(82);
+  await boot(f);
+  const attempts = hangingSend(f, (title) => title.includes('temperature'));
+  for (let i = 0; i < 3; i++) {
+    f.advance();
+    await f.jobs[0].task();
+  }
+  assert.equal(attempts.length, 1, 'a pending alert is not sent again by the next samples');
+  assert.equal(f.telemetry.status().metricCount, 4);
+  assert.equal(pings, 4);
+  assert.equal(f.runtime.healthy, true);
+  assert.equal(f.runtime.thermal.active, false);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(attempts[0].signal.aborted, true, 'the deadline aborts the request');
+  assert.equal(attempts[0].signal.reason.name, 'DeadlineExceeded');
+  assert.equal(f.runtime.reports.thermalFailures, 1);
+  const failure = f.logs.find((entry) => entry.event === 'thermal_notification_failed');
+  assert.equal(failure.name, 'DeadlineExceeded');
+  assert.equal(failure.state, 'hot');
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(attempts.length, 2, 'an expired alert retries on a later sample');
+  attempts[1].release.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.runtime.thermal.active, true);
+  assert.ok(f.logs.some((entry) => entry.event === 'thermal_notification_sent'));
+  attempts[0].release.resolve();
+});
+
+test('hot and recovered stay in order while the hot alert is still being delivered', async (t) => {
+  const f = await fixture(t);
+  f.temperature(82);
+  await boot(f);
+  const attempts = hangingSend(f, (title) => /temperature/i.test(title));
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(attempts.length, 1);
+  f.temperature(60);
+  for (let i = 0; i < 2; i++) {
+    f.advance();
+    await f.jobs[0].task();
+  }
+  assert.equal(attempts.length, 1, 'recovered cannot overtake an unconfirmed hot alert');
+  attempts[0].release.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.runtime.thermal.active, true);
+  for (let i = 0; i < 2; i++) {
+    f.advance();
+    await f.jobs[0].task();
+  }
+  assert.equal(attempts.length, 2);
+  assert.match(attempts[1].title, /recovered/i);
+  attempts[1].release.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.runtime.thermal.active, false);
 });
