@@ -790,7 +790,9 @@ test('the initial page shows dashes without bars, and the skip link targets some
   assert.match(html, /<h3 id="cpu-detail-title">CPU detail<\/h3>/);
   assert.match(html, /<h3 id="memory-detail-title">Memory detail<\/h3>/);
   assert.match(html, /8&nbsp;GB of DDR4/);
-  assert.match(html, /256&nbsp;GB SATA SSD/);
+  assert.match(html, /256&nbsp;GB\s+SATA SSD/);
+  // The model number does not break at its hyphen in a narrow column.
+  assert.match(html, /<span class="nowrap">i5-8400T<\/span>/);
   assert.match(html, /<dialog[^>]*>\s*<div class="dialog-body">/);
   assert.match(html, /class="status-chip" id="status-chip" data-state="loading"/);
   assert.doesNotMatch(html, /aria-live[^>]*status-chip|status-chip[^>]*aria-live/);
@@ -924,4 +926,42 @@ test('the page has no separate trends section; the three rows with history carry
   for (const row of ['row-load', 'row-swap', 'row-disk']) assert.doesNotMatch(rows[row], /spark/);
   // The strict CSP allows no inline styles or scripts.
   assert.doesNotMatch(html, /\sstyle=|<style|<script(?![^>]*\ssrc=)/);
+});
+
+test('wide screens get a wider page, a sparkline column, full bars and a three-column lower part', async () => {
+  const css = await readFile(new URL('../web/dashboard.css', import.meta.url), 'utf8');
+  const wide = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const blocks = [...css.matchAll(/@media \(min-width: 80rem\) \{([\s\S]*?)\n\}/g)].map(
+      ([, body]) => body,
+    );
+    for (const body of blocks) {
+      const match = body.match(new RegExp(`\\n  ${escaped} \\{([^}]*)\\}`));
+      if (match) return match[1];
+    }
+    return '';
+  };
+  assert.match(css, /--column: 68rem;/);
+  assert.match(css, /--measure: 40rem;/);
+  assert.match(wide(':root'), /--column: 90rem;/);
+  assert.match(
+    wide('.reading'),
+    /grid-template-columns: 10rem 13rem minmax\(0, 1fr\) minmax\(0, 1fr\);\s*grid-template-areas: 'label value context spark';/,
+  );
+  assert.match(wide('.spark'), /grid-area: spark;/);
+  assert.match(wide('.lower-sections'), /grid-template-columns: minmax\(0, 1\.4fr\)/);
+  assert.match(css, /'availability notes sensors'\s*'availability hardware sensors'/);
+  const progress = css.match(/\nprogress \{([^}]*)\}/)[1];
+  assert.match(progress, /width: 100%;/);
+  assert.doesNotMatch(progress, /max-width/, 'a bar fills its context column');
+  // Rows without a history use the free column for words; their bars keep the common width.
+  assert.match(wide('.reading:not(:has(.spark)) .context'), /grid-column: 3 \/ -1;/);
+  assert.match(wide('.reading:not(:has(.spark)) progress'), /width: calc\(50% - 0\.75rem\);/);
+  // Phones keep the sparkline under the context line, across the row.
+  assert.match(css, /\n\.spark \{\s*grid-column: 1 \/ -1;/);
+  assert.doesNotMatch(css, /\.trend/);
+  assert.match(css, /\.reading\[data-state='hot'\] \.spark-line \{\s*stroke: var\(--warn\);/);
+  const forced = css.slice(css.indexOf('@media (forced-colors: active)'));
+  assert.match(forced, /\.spark-line,[\s\S]*?\.spark-warn \{\s*stroke: CanvasText;/);
+  assert.match(forced, /\.spark-area,[^{]*\{\s*fill: none;/);
 });

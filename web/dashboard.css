@@ -41,6 +41,13 @@
     --gutter: 2rem;
   }
 }
+/* Wide screens (1280px at the default text size) get a wider page; running text keeps its
+   measure. */
+@media (min-width: 80rem) {
+  :root {
+    --column: 90rem;
+  }
+}
 
 *,
 *::before,
@@ -83,6 +90,9 @@ dt {
 }
 [hidden] {
   display: none !important;
+}
+.nowrap {
+  white-space: nowrap;
 }
 .sr-only {
   position: absolute;
@@ -307,7 +317,6 @@ body:is(
 progress {
   display: block;
   width: 100%;
-  max-width: 24rem;
   height: 4px;
   border: 0;
   border-radius: 0;
@@ -333,7 +342,8 @@ progress::-moz-progress-bar {
 .reading[data-state='hot'] .value {
   color: var(--warn);
 }
-/* The last hour of a reading, under its context line. */
+/* The last hour of a reading, under its context line until the screen is wide enough to give it
+   a column of its own. */
 .spark {
   grid-column: 1 / -1;
   min-width: 0;
@@ -398,6 +408,28 @@ progress::-moz-progress-bar {
   .spark {
     grid-column: 3;
     margin-top: 0.75rem;
+  }
+}
+@media (min-width: 80rem) {
+  .reading {
+    grid-template-columns: 10rem 13rem minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: 'label value context spark';
+    align-items: center;
+  }
+  .spark {
+    grid-area: spark;
+    margin-top: 0;
+  }
+  .spark svg {
+    height: 2.5rem;
+  }
+  /* Rows without a history (load, swap, disk) let their words run on into the free column; the
+     bar keeps the width of the bars above it. */
+  .reading:not(:has(.spark)) .context {
+    grid-column: 3 / -1;
+  }
+  .reading:not(:has(.spark)) progress {
+    width: calc(50% - 0.75rem);
   }
 }
 
@@ -494,6 +526,11 @@ h3 {
 @media (min-width: 640px) {
   .chart {
     height: 22rem;
+  }
+}
+@media (min-width: 80rem) {
+  .chart {
+    height: 24rem;
   }
 }
 @media (max-height: 500px) {
@@ -650,6 +687,30 @@ thead th {
   .lower {
     grid-template-columns: 1fr 1fr;
     gap: 4rem;
+  }
+}
+/* Wide screens: availability, what gaps mean with the hardware under it, and the sensors, side by
+   side. The availability figures get the widest column. */
+@media (min-width: 80rem) {
+  .lower-sections {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    grid-template-areas:
+      'availability notes sensors'
+      'availability hardware sensors';
+    gap: 3rem;
+  }
+  .lower-sections .availability {
+    grid-area: availability;
+  }
+  .lower-sections .gap-notes {
+    grid-area: notes;
+  }
+  .lower-sections #temperature-readings {
+    grid-area: sensors;
+  }
+  .lower-sections .hardware {
+    grid-area: hardware;
   }
 }
 .lower h2,

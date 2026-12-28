@@ -296,8 +296,8 @@
           </div>
         </details>
       </section>
-      <div class="lower">
-        <section aria-labelledby="availability-title">
+      <div class="lower lower-sections">
+        <section class="availability" aria-labelledby="availability-title">
           <h2 id="availability-title">Monitoring availability</h2>
           <p class="fine">
             Estimated coverage of elapsed time since this archive began, allowing 90 seconds after
@@ -329,7 +329,7 @@
             </ul>
           </details>
         </section>
-        <section aria-labelledby="coverage-notes-title">
+        <section class="gap-notes" aria-labelledby="coverage-notes-title">
           <h2 id="coverage-notes-title">What gaps mean</h2>
           <p>
             A gap may be a stopped monitor, a failed archive write, a reboot or a powered-off host.
@@ -340,8 +340,6 @@
             its last export; they are not an always-on outage observer.
           </p>
         </section>
-      </div>
-      <div class="lower">
         <section id="temperature-readings" aria-labelledby="sensors-title">
           <h2 id="sensors-title">Temperatures</h2>
           <table class="sensors">
@@ -362,11 +360,12 @@
           </table>
           <p class="fine" id="sensor-note"></p>
         </section>
-        <section aria-labelledby="hardware-title">
+        <section class="hardware" aria-labelledby="hardware-title">
           <h2 id="hardware-title">Hardware</h2>
           <p>
-            A Dell OptiPlex 3060 Micro with an Intel Core i5-8400T (6&nbsp;cores), 8&nbsp;GB of DDR4
-            and a 256&nbsp;GB SATA SSD, running Ubuntu Server.
+            A Dell OptiPlex 3060 Micro with an Intel Core
+            <span class="nowrap">i5-8400T</span> (6&nbsp;cores), 8&nbsp;GB of DDR4 and a 256&nbsp;GB
+            SATA SSD, running Ubuntu Server.
           </p>
           <p class="fine" id="monitor-note">
             A small monitor on the machine itself reads it once a minute.
