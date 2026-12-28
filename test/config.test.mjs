@@ -17,20 +17,23 @@ test('bot reports default to sixty minutes with only the bot token and public ID
   assert.equal(config.procPath, '/host-metrics/proc');
 });
 
-test('application IDs stay exact strings and the client ID alias cannot conflict', () => {
+test('application IDs stay exact strings and the retired CLIENT_ID alias is ignored', () => {
   assert.equal(
-    loadConfig({ ...env, APPLICATION_ID: '', CLIENT_ID: env.APPLICATION_ID }).applicationId,
+    loadConfig({ ...env, CLIENT_ID: '444444444444444444' }).applicationId,
     env.APPLICATION_ID,
   );
-  assert.throws(() => loadConfig({ ...env, CLIENT_ID: '444444444444444444' }), /must match/);
   assert.throws(
     () => loadConfig({ ...env, APPLICATION_ID: '1.111111111111111e+17' }),
     /Discord ID/,
   );
 });
 
-test('a missing application ID names APPLICATION_ID, the documented key, not its alias', () => {
-  for (const blank of [{}, { APPLICATION_ID: '' }, { APPLICATION_ID: ' ', CLIENT_ID: ' ' }]) {
+test('a missing application ID names APPLICATION_ID, even when an old CLIENT_ID is still set', () => {
+  for (const blank of [
+    {},
+    { APPLICATION_ID: '' },
+    { APPLICATION_ID: ' ', CLIENT_ID: env.APPLICATION_ID },
+  ]) {
     const values = { ...env, ...blank };
     if (!('APPLICATION_ID' in blank)) delete values.APPLICATION_ID;
     assert.throws(
@@ -43,13 +46,10 @@ test('a missing application ID names APPLICATION_ID, the documented key, not its
   }
 });
 
-test('missing secrets and invalid report intervals fail clearly without exposing values', () => {
+test('missing secrets fail clearly, and a leftover report interval cannot change the fixed hour', () => {
   assert.throws(() => loadConfig({ ...env, DISCORD_TOKEN: '' }), /Missing DISCORD_TOKEN/);
-  for (const value of ['0', '-1', '1.5', 'NaN', '1441']) {
-    assert.throws(
-      () => loadConfig({ ...env, STATS_INTERVAL_MINUTES: value }),
-      /STATS_INTERVAL_MINUTES/,
-    );
+  for (const value of ['30', '0', '1441', 'NaN']) {
+    assert.equal(loadConfig({ ...env, STATS_INTERVAL_MINUTES: value }).intervalMinutes, 60);
   }
 });
 
