@@ -126,6 +126,120 @@ function title(call) {
   return call[1].embeds[0].toJSON().title;
 }
 
+test('a command that arrives before setup finishes gets a private "still starting" reply', async (t) => {
+  const f = await fixture(t);
+  const gate = deferred();
+  const entered = deferred();
+  f.gateway.register = async () => {
+    entered.resolve();
+    await gate.promise;
+  };
+  await f.runtime.start();
+  const setup = f.runtime.discordReady();
+  await entered.promise;
+  assert.equal(f.runtime.ready, false);
+  const early = f.interaction('stats');
+  assert.equal(await f.runtime.dispatch(early), true, 'answered, not dropped');
+  assert.equal(early.calls.length, 1);
+  const [method, payload] = early.calls[0];
+  assert.equal(method, 'reply');
+  assert.equal(payload.flags, MessageFlags.Ephemeral);
+  assert.deepEqual(payload.allowedMentions, { parse: [] });
+  const embed = payload.embeds[0].toJSON();
+  assert.equal(embed.title, 'Still starting');
+  assert.equal(embed.color, STATUS_COLORS.muted);
+  assert.match(embed.description, /Try again in a minute/);
+  assert.ok(f.logs.some((entry) => entry.event === 'interaction_before_ready'));
+  assert.equal(f.telemetry.status().commandCount, 0, 'nothing ran, so nothing is audited');
+  const retired = f.interaction('optiplex');
+  assert.equal(await f.runtime.dispatch(retired), true);
+  assert.equal(title(retired.calls[0]), 'Still starting');
+  assert.equal(await f.runtime.dispatch(f.interaction('another-bot-command')), false);
+  gate.resolve();
+  await setup;
+  const later = f.interaction('stats');
+  await f.runtime.dispatch(later);
+  assert.deepEqual(
+    later.calls.map(([name]) => name),
+    ['defer', 'edit'],
+  );
+});
+
+test('an application ID mismatch keeps answering, and shutdown stops answering', async (t) => {
+  const f = await fixture(t);
+  f.gateway.applicationId = () => '999999999999999999';
+  await f.runtime.start();
+  await assert.rejects(f.runtime.discordReady(), { name: 'ApplicationIdMismatch' });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const request = f.interaction('help');
+    assert.equal(await f.runtime.dispatch(request), true);
+    assert.equal(title(request.calls[0]), 'Still starting');
+  }
+  const failing = f.interaction('stats');
+  failing.reply = async () => {
+    throw new Error('private-fixture-detail');
+  };
+  assert.equal(await f.runtime.dispatch(failing), true);
+  assert.ok(f.logs.some((entry) => entry.event === 'interaction_response_failed'));
+  assert.ok(!JSON.stringify(f.logs).includes('private-fixture-detail'));
+  const stopping = f.runtime.stop();
+  assert.equal(await f.runtime.dispatch(f.interaction('stats')), false);
+  await stopping;
+});
+
+test('a failed public command removes its public reply and explains the failure privately', async (t) => {
+  const f = await fixture(t);
+  await f.runtime.start();
+  await f.runtime.discordReady();
+  f.archive.summary = async () => {
+    throw Object.assign(new Error('private-fixture-detail'), { name: 'ArchiveQueryTimeout' });
+  };
+  const request = f.interaction('history');
+  await f.runtime.dispatch(request);
+  assert.deepEqual(
+    request.calls.map(([name]) => name),
+    ['defer', 'delete', 'followUp'],
+  );
+  const followUp = request.calls[2][1];
+  assert.equal(followUp.flags, MessageFlags.Ephemeral);
+  assert.deepEqual(followUp.allowedMentions, { parse: [] });
+  const embed = followUp.embeds[0].toJSON();
+  assert.equal(embed.title, 'Command failed');
+  assert.equal(embed.color, STATUS_COLORS.error);
+  assert.match(embed.description, /History is busy/);
+  assert.ok(!JSON.stringify(embed).includes('private-fixture-detail'));
+  assert.equal(f.telemetry.recentCommands()[0].outcome, 'failed');
+  // If the public reply cannot be removed, it is edited into the short failure note instead.
+  const stuck = f.interaction('compare');
+  f.archive.compare = f.archive.summary;
+  stuck.deleteReply = async () => {
+    throw new Error('Unknown Message');
+  };
+  await f.runtime.dispatch(stuck);
+  assert.deepEqual(
+    stuck.calls.map(([name]) => name),
+    ['defer', 'edit'],
+  );
+  assert.equal(title(stuck.calls[1]), 'Command failed');
+});
+
+test('a failed owner command edits its private reply', async (t) => {
+  const f = await fixture(t);
+  await f.runtime.start();
+  await f.runtime.discordReady();
+  f.reporter.send = async () => {
+    throw Object.assign(new Error('Missing Permissions'), { name: 'DiscordAPIError', code: 50013 });
+  };
+  const request = f.interaction('snapshot');
+  await f.runtime.dispatch(request);
+  assert.deepEqual(
+    request.calls.map(([name]) => name),
+    ['defer', 'edit'],
+  );
+  assert.match(request.calls[1][1].embeds[0].toJSON().description, /lacks a permission/);
+  assert.equal(f.runtime.reports.status().failures.manual, 1);
+});
+
 test('a failed startup notice counts once, as a startup failure', async (t) => {
   const f = await fixture(t);
   f.reporter.send = async () => {

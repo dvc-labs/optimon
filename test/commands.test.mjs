@@ -353,6 +353,11 @@ test('about, help, history and Discord ping work without host readings', async (
     await handleCommand(request, context);
     assert.deepEqual(events, ['defer', 'edit']);
     assert.deepEqual(request.calls[1][1].allowedMentions, { parse: [] });
+    // Answers that concern only the asker stay out of the channel.
+    assert.deepEqual(
+      request.calls[0][1],
+      ['about', 'help', 'ping'].includes(command) ? { flags: MessageFlags.Ephemeral } : {},
+    );
   }
 });
 
@@ -414,17 +419,24 @@ test('the global manual-post cooldown prevents channel spam without disabling th
   assert.equal(context.reports.isPaused(), false);
 });
 
-test('per-user command cooldowns do not block other users', async () => {
+test('command cooldowns apply per person and per command', async () => {
   const { context, interaction, events } = harness();
-  await handleCommand(interaction('help'), context);
+  await handleCommand(interaction('stats'), context);
   const repeated = interaction('stats');
   await handleCommand(repeated, context);
   assert.equal(repeated.calls[0][0], 'reply');
   assert.equal(repeated.calls[0][1].flags, MessageFlags.Ephemeral);
+  const cooldown = repeated.calls[0][1].embeds[0].toJSON();
+  assert.equal(cooldown.title, 'Cooldown');
+  assert.equal(cooldown.color, STATUS_COLORS.muted);
+  assert.match(cooldown.description, /Try again in 10 seconds\.$/);
   const other = interaction('stats');
   other.user.id = '555555555555555555';
   await handleCommand(other, context);
   assert.equal(other.calls[0][0], 'defer');
+  const help = interaction('help');
+  await handleCommand(help, context);
+  assert.equal(help.calls[0][0], 'defer', '/help after /stats is not a repeat');
   assert.equal(events.filter((event) => event === 'read').length, 1);
 });
 
@@ -444,6 +456,22 @@ test('resume says so when nothing was paused, and pause names what keeps running
   await handleCommand(resume, context);
   assert.equal(resume.calls[1][1].embeds[0].toJSON().title, 'Scheduled reports resumed');
   assert.equal(context.reports.isPaused(), false);
+});
+
+test('retired command names get a private pointer to the new commands', async () => {
+  for (const name of ['optiplex', 'optiplex-admin']) {
+    const { context, interaction, events } = harness();
+    const outcomes = [];
+    context.auditOutcome = (value) => outcomes.push(value);
+    const request = interaction(name);
+    assert.equal(await handleCommand(request, context), true);
+    assert.deepEqual(events, ['reply']);
+    assert.equal(request.calls[0][1].flags, MessageFlags.Ephemeral);
+    const embed = request.calls[0][1].embeds[0].toJSON();
+    assert.equal(embed.title, 'Command replaced');
+    assert.match(embed.description, /`\/stats`/);
+    assert.deepEqual(outcomes, ['denied']);
+  }
 });
 
 test('a failed forced post records a failure without claiming success', async () => {

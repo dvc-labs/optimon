@@ -1,11 +1,17 @@
 import { MessageFlags, type ChatInputCommandInteraction, type EmbedBuilder } from 'discord.js';
 import type { Config } from './config.js';
 import type { SnapshotPublisher } from './dashboard-publisher.js';
-import { handleCommand, isKnownCommand, type CommandContext } from './commands.js';
+import {
+  handleCommand,
+  isKnownCommand,
+  isRetiredCommand,
+  type CommandContext,
+} from './commands.js';
 import { Cooldown, ReportControls, type PostKind } from './controls.js';
 import {
   diskEmbed,
   failureEmbed,
+  notReadyEmbed,
   statsEmbed,
   storageRecoveryField,
   thermalEmbed,
@@ -403,8 +409,52 @@ export class MonitorRuntime {
   }
 
   dispatch(interaction: ChatInputCommandInteraction): Promise<boolean> {
-    if (!this.ready || !isKnownCommand(interaction.commandName)) return Promise.resolve(false);
+    const name = interaction.commandName;
+    if (this.stopping || (!isKnownCommand(name) && !isRetiredCommand(name)))
+      return Promise.resolve(false);
+    // Between ClientReady and finished registration (or forever after an application ID
+    // mismatch), answer instead of leaving Discord to say "The application did not respond".
+    if (!this.ready) return this.track(this.notReady(interaction));
     return this.track(this.dispatchInternal(interaction));
+  }
+
+  private async notReady(interaction: ChatInputCommandInteraction): Promise<boolean> {
+    this.logger('interaction_before_ready', { command: interaction.commandName });
+    try {
+      await interaction.reply({
+        embeds: [notReadyEmbed()],
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+    } catch (error) {
+      this.logger('interaction_response_failed', safeError(error));
+    }
+    return true;
+  }
+
+  /** Failures are private: a public "thinking…" reply is removed instead of left in the channel. */
+  private async replyFailure(
+    interaction: ChatInputCommandInteraction,
+    error: unknown,
+  ): Promise<void> {
+    const payload = { embeds: [failureEmbed(error)], allowedMentions: { parse: [] as [] } };
+    if (!interaction.deferred) {
+      if (!interaction.replied)
+        await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (interaction.ephemeral) {
+      await interaction.editReply(payload);
+      return;
+    }
+    try {
+      await interaction.deleteReply();
+    } catch (deleteError) {
+      this.logger('interaction_response_failed', safeError(deleteError));
+      await interaction.editReply(payload);
+      return;
+    }
+    await interaction.followUp({ ...payload, flags: MessageFlags.Ephemeral });
   }
 
   private async dispatchInternal(interaction: ChatInputCommandInteraction): Promise<boolean> {
@@ -437,14 +487,8 @@ export class MonitorRuntime {
     } catch (error) {
       outcome = 'failed';
       this.logger('interaction_failed', safeError(error));
-      const payload = {
-        embeds: [failureEmbed()],
-        allowedMentions: { parse: [] as [] },
-      };
       try {
-        if (interaction.deferred) await interaction.editReply(payload);
-        else if (!interaction.replied)
-          await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+        await this.replyFailure(interaction, error);
       } catch (replyError) {
         this.logger('interaction_response_failed', safeError(replyError));
       }

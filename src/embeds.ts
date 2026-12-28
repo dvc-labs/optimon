@@ -338,7 +338,7 @@ export function storageRecoveryField(): { name: string; value: string } {
 
 export function helpEmbed(config: Config): EmbedBuilder {
   const embed = baseEmbed('Command guide')
-    .setDescription(`**${config.hostName}**, with opinions and telemetry.`)
+    .setDescription(`**${config.hostName}**, with opinions and telemetry. This guide is private.`)
     .addFields(
       {
         name: 'Live readings',
@@ -380,6 +380,7 @@ export function helpEmbed(config: Config): EmbedBuilder {
     value: [
       'One background reading about every minute; commands share a snapshot cached for up to 15 seconds.',
       'Metric history stays on disk. History queries use a worker and a 60-second result cache.',
+      'Each command has a 10-second cooldown per person. Replies to `/help`, `/about` and `/ping` are private.',
       `${keepsRunning(config)} during a report pause. Sampling also continues while Discord is disconnected.`,
     ].join('\n'),
   });
@@ -807,8 +808,20 @@ export function cooldownEmbed(remainingMs: number, snapshot = false): EmbedBuild
         `One manual snapshot per minute. ${wait}`,
       )
     : baseEmbed('Cooldown', undefined, STATUS_COLORS.muted).setDescription(
-        `Commands have a 10-second cooldown per person. ${wait}`,
+        `Each command has a 10-second cooldown per person. ${wait}`,
       );
+}
+
+export function notReadyEmbed(): EmbedBuilder {
+  return baseEmbed('Still starting', undefined, STATUS_COLORS.muted).setDescription(
+    'Optimon is connected but still setting up its commands. Try again in a minute. If this keeps happening, the owner can check the bot logs.',
+  );
+}
+
+export function replacedEmbed(): EmbedBuilder {
+  return baseEmbed('Command replaced', undefined, STATUS_COLORS.muted).setDescription(
+    'This command was replaced by standalone commands such as `/stats`, `/history` and `/help`. Reopen the command picker to refresh the list.',
+  );
 }
 
 export function pausedEmbed(until: number, config: Config): EmbedBuilder {
@@ -832,8 +845,20 @@ export function snapshotPostedEmbed(config: Config): EmbedBuilder {
   return baseEmbed('Snapshot posted').setDescription(`Sent to <#${config.channelId}>.`);
 }
 
-export function failureEmbed(): EmbedBuilder {
-  return baseEmbed('Command failed', undefined, STATUS_COLORS.error).setDescription(
-    'Something went wrong. Try again later; the owner can check the bot logs.',
-  );
+/** Known failures get a hint; anything else stays generic so no internal detail leaks. */
+export function failureEmbed(error: unknown): EmbedBuilder {
+  const name = error instanceof Error ? error.name : '';
+  const code = (error as { code?: unknown } | null)?.code;
+  let detail: string;
+  if (name === 'ArchiveQueryTimeout') detail = 'History is busy right now. Try again in a minute.';
+  else if (['ArchiveReaderUnavailable', 'ArchiveQueryFailed', 'ArchiveReaderClosed'].includes(name))
+    detail =
+      'History could not be read right now. Try again in a minute; the owner can check the bot logs.';
+  else if (name === 'ReportChannelMismatch')
+    detail = 'The report channel is not set up for this server. The owner can check `CHANNEL_ID`.';
+  else if (code === 50001 || code === 50013)
+    detail =
+      'Optimon lacks a permission in the report channel. The owner can check `/diagnostics`.';
+  else detail = 'Something went wrong. Try again later; the owner can check the bot logs.';
+  return baseEmbed('Command failed', undefined, STATUS_COLORS.error).setDescription(detail);
 }

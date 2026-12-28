@@ -109,10 +109,17 @@ async function fixture(t, overrides = {}) {
       },
       async deferReply(payload) {
         this.deferred = true;
+        this.ephemeral = Boolean((payload?.flags ?? 0) & MessageFlags.Ephemeral);
         calls.push(['defer', payload]);
       },
       async editReply(payload) {
         calls.push(['edit', payload]);
+      },
+      async deleteReply() {
+        calls.push(['delete']);
+      },
+      async followUp(payload) {
+        calls.push(['followUp', payload]);
       },
     };
   }
@@ -487,7 +494,7 @@ test('recognized guild slash commands are durably audited for success, denial, c
   await boot(f);
   const success = f.interaction('about');
   await f.runtime.dispatch(success);
-  const cooldown = f.interaction('stats');
+  const cooldown = f.interaction('about');
   await f.runtime.dispatch(cooldown);
   const denied = f.interaction('audit');
   denied.user.id = '555555555555555555';
@@ -554,7 +561,9 @@ test('application mismatch and failed registration leave sampling running and se
   await mismatch.jobs[0].task();
   assert.equal(mismatch.sent.length, 0, 'an unverified application may not send alerts');
   assert.equal(mismatch.events.includes('activity'), false);
-  assert.equal(await mismatch.runtime.dispatch(mismatch.interaction('stats')), false);
+  const early = mismatch.interaction('stats');
+  assert.equal(await mismatch.runtime.dispatch(early), true, 'answered as still starting');
+  assert.equal(early.calls[0][1].embeds[0].toJSON().title, 'Still starting');
   const failed = await fixture(t);
   failed.gateway.register = async () => {
     throw new Error('fixture registration failure');

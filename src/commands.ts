@@ -21,6 +21,7 @@ import {
   outagesEmbed,
   pausedEmbed,
   pingEmbed,
+  replacedEmbed,
   resumedEmbed,
   snapshotPostedEmbed,
   statsEmbed,
@@ -62,8 +63,13 @@ const ownerNames = new Set<string>(OWNER_COMMANDS.map(([name]) => name));
 const commandNames = new Set<string>([...PUBLIC_COMMANDS, ...OWNER_COMMANDS].map(([name]) => name));
 /** Retired slash-command groups; stale pickers may still send them for a while. */
 const legacyNames = new Set(['optiplex', 'optiplex-admin']);
+/** Public commands whose answers concern only the person who asked. */
+const privateNames = new Set<string>(['help', 'about', 'ping']);
 export function isKnownCommand(name: string): boolean {
   return commandNames.has(name);
+}
+export function isRetiredCommand(name: string): boolean {
+  return legacyNames.has(name);
 }
 
 /** Owner commands are left out entirely when no owner is configured. */
@@ -180,7 +186,8 @@ export async function handleCommand(
 ): Promise<boolean> {
   const { config, cache, reports, reporter } = context;
   const name = interaction.commandName;
-  if (!commandNames.has(name)) return false;
+  const retired = legacyNames.has(name);
+  if (!commandNames.has(name) && !retired) return false;
   async function deny(embed: EmbedBuilder, outcome: CommandOutcome = 'denied'): Promise<boolean> {
     context.auditOutcome?.(outcome);
     await interaction.reply({
@@ -191,14 +198,18 @@ export async function handleCommand(
     return true;
   }
   if (interaction.guildId !== config.guildId) return deny(deniedEmbed('guild'));
+  if (retired) return deny(replacedEmbed());
   const admin = ownerNames.has(name);
   // User-ID authorization is mandatory even if Discord grants Administrator or a command override.
   if (admin && (!config.adminId || interaction.user.id !== config.adminId))
     return deny(deniedEmbed(config.adminId ? 'owner' : 'owner-disabled'));
-  const wait = context.cooldown.take(interaction.user.id);
+  // Per person and per command: /help followed by /stats is fine, /stats twice in a row is not.
+  const wait = context.cooldown.take(`${interaction.user.id}:${name}`);
   if (wait) return deny(cooldownEmbed(wait), 'cooldown');
   const started = performance.now();
-  await interaction.deferReply(admin ? { flags: MessageFlags.Ephemeral } : {});
+  await interaction.deferReply(
+    admin || privateNames.has(name) ? { flags: MessageFlags.Ephemeral } : {},
+  );
   const acknowledgementMs = performance.now() - started;
   const edit = async (embed: EmbedBuilder, outcome: CommandOutcome = 'ok'): Promise<boolean> => {
     context.auditOutcome?.(outcome);

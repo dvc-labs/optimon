@@ -25,6 +25,10 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 
 ## Commands
 
+Each command has a 10-second cooldown per person. `/about`, `/ping` and `/help` reply
+privately; the other public commands answer in the channel. If a command fails, the
+public reply is removed and the reason is sent privately.
+
 | Command | What it does |
 | --- | --- |
 | `/about` | About Optimon: version, features and the report schedule. |

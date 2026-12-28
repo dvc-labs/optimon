@@ -11,9 +11,11 @@ import {
   failureEmbed,
   helpEmbed,
   historyEmbed,
+  notReadyEmbed,
   outagesEmbed,
   pausedEmbed,
   pingEmbed,
+  replacedEmbed,
   resumedEmbed,
   snapshotPostedEmbed,
   statsEmbed,
@@ -109,6 +111,8 @@ test('every embed has the shared footer, a timestamp and Discord-valid field len
     ownerOff: deniedEmbed('owner-disabled'),
     cooldown: cooldownEmbed(1000),
     snapshotCooldown: cooldownEmbed(59_000, true),
+    notReady: notReadyEmbed(),
+    replaced: replacedEmbed(),
     paused: pausedEmbed(at + 3600_000, cfg),
     resumed: resumedEmbed(cfg, true),
     notPaused: resumedEmbed(cfg, false),
@@ -672,6 +676,7 @@ test('about and help follow the configuration: host name, cadence, pause end and
     assert.ok(text.includes(`\`/${command}\``), `/help lists /${command}`);
   assert.match(field(owner, 'Live readings'), /load, temperatures, disk and per-CPU detail/);
   assert.ok(owner.fields.some((item) => item.name === 'Owner only · private replies'));
+  assert.match(field(owner, 'How monitoring works'), /10-second cooldown per person/);
   assert.match(
     field(owner, 'How monitoring works'),
     /Sampling and thermal alerts continue during a report pause/,
@@ -787,11 +792,13 @@ test('a full audit page shows mentions and readable outcomes, never command argu
   assert.equal(field(auditEmbed([]).toJSON(), 'Records'), 'None yet');
 });
 
-test('refusals and waits are grey and failures are red', () => {
+test('refusals and waits are grey, failures are red and known failures get a hint', () => {
   for (const embed of [
     deniedEmbed('guild'),
     deniedEmbed('owner'),
     cooldownEmbed(1),
+    notReadyEmbed(),
+    replacedEmbed(),
     resumedEmbed(config(), false),
   ])
     assert.equal(embed.toJSON().color, STATUS_COLORS.muted);
@@ -802,6 +809,16 @@ test('refusals and waits are grey and failures are red', () => {
     /One manual snapshot per minute\. Try again in 59 seconds\./,
   );
   assert.equal(failureEmbed(new Error('x')).toJSON().color, STATUS_COLORS.error);
+  const hint = (error) => failureEmbed(error).toJSON().description;
+  const named = (name, extra = {}) =>
+    Object.assign(new Error('private-fixture-detail'), { name, ...extra });
+  assert.match(hint(named('ArchiveQueryTimeout')), /History is busy/);
+  assert.match(hint(named('ArchiveReaderUnavailable')), /History could not be read/);
+  assert.match(hint(named('ReportChannelMismatch')), /CHANNEL_ID/);
+  assert.match(hint(named('DiscordAPIError', { code: 50013 })), /lacks a permission/);
+  assert.match(hint(named('TypeError')), /Something went wrong/);
+  assert.match(hint('not an error'), /Something went wrong/);
+  assert.ok(!hint(named('ArchiveQueryTimeout')).includes('private-fixture-detail'));
   assert.equal(deniedEmbed('owner-disabled').toJSON().title, 'Owner only');
   assert.match(deniedEmbed('owner-disabled').toJSON().description, /ADMIN_ID/);
 });
