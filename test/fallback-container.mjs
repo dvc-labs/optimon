@@ -1,10 +1,28 @@
 // Run in the VPS-only image: no network, writable filesystem, private volume or credentials.
 import assert from 'node:assert/strict';
-import { access } from 'node:fs/promises';
+import { access, lstat, readdir } from 'node:fs/promises';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createFallback, loadFallbackConfig } from './dist/fallback-server.js';
 
+// Code and dependencies must be root-owned and not writable by the app user, even if the root
+// filesystem were mounted read-write. Symbolic links carry no permissions of their own.
+async function assertRootOwnedCode(root, skip = []) {
+  const pending = [root];
+  let checked = 0;
+  while (pending.length) {
+    const path = pending.pop();
+    if (skip.includes(path)) continue;
+    const info = await lstat(path);
+    const writable =
+      !info.isSymbolicLink() &&
+      ((info.gid === process.getgid() && info.mode & 0o020) || info.mode & 0o002);
+    assert.ok(info.uid === 0 && !writable, `${path} must be root-owned and read-only for the app`);
+    checked++;
+    if (info.isDirectory()) for (const name of await readdir(path)) pending.push(`${path}/${name}`);
+  }
+  return checked;
+}
 assert.equal(process.getuid(), 1000);
 for (const path of [
   '/app/data',
@@ -17,6 +35,14 @@ for (const path of [
   '/app/deploy',
 ])
   await assert.rejects(access(path), { code: 'ENOENT' });
+for (const path of [
+  '/usr/local/bin/npm',
+  '/usr/local/bin/npx',
+  '/usr/local/bin/corepack',
+  '/usr/local/lib/node_modules/npm',
+])
+  await assert.rejects(access(path), { code: 'ENOENT' }, `${path} is not needed at run time`);
+assert.ok((await assertRootOwnedCode('/app')) > 10);
 assert.equal(process.env.DISCORD_TOKEN, undefined);
 assert.equal(process.env.ADMIN_ID, undefined);
 const server = await createFallback(loadFallbackConfig({ FALLBACK_PORT: '0' }));
