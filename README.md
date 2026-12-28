@@ -50,7 +50,8 @@ all three public IDs are required explicitly; the Compose file has no personal I
 | Variable | Purpose |
 | --- | --- |
 | `DISCORD_TOKEN` | Required bot token from Developer Portal → Bot. Secret. |
-| `APPLICATION_ID` | Required application ID. `CLIENT_ID` may be a matching alias. |
+| `APPLICATION_ID` | Required application ID. |
+| `CLIENT_ID` | Optional alias for `APPLICATION_ID`. If both are set, they must match; Compose still requires `APPLICATION_ID`. |
 | `GUILD_ID` | Discord server ID for command registration and report delivery. |
 | `CHANNEL_ID` | Reporting channel ID within that server. |
 | `ADMIN_ID` | Optional **Discord user ID** allowed to use owner controls; blank disables them. |
@@ -61,6 +62,13 @@ all three public IDs are required explicitly; the Compose file has no personal I
 | `HEARTBEAT_URL` | Optional secret HTTPS ping URL; blank disables external monitoring. |
 | `DASHBOARD_PUBLIC_URL` | HTTPS dashboard origin; required by both home Compose services, and used for `/about` and `/help` links. Optional only when running the bot outside Compose. |
 | `DISK_ALERTS_ENABLED` | `true` by default; alerts operate only when disk metrics are mounted/readable. |
+| `DASHBOARD_TLS_HOST_PATH` | Host directory with the dashboard's origin certificate, private key and CA (`origin.pem`, `origin.key`, `origin-ca.pem`), mounted read-only; defaults to `/etc/optiplex-dashboard/tls`. Keep it outside the repository. |
+| `CORETEMP_HOST_PATH` | Host `hwmon` directory of the Intel `coretemp` sensor, mounted read-only; defaults to `/sys/devices/platform/coretemp.0/hwmon`. |
+| `DISK_HOST_PATH` | Only for `compose.disk.yaml`: the empty host directory on the root filesystem used for disk capacity; defaults to `/var/lib/optimon-disk`. See [disk alerts](#optional-root-filesystem-space-and-disk-alerts). |
+
+Compose reads `DASHBOARD_PUBLIC_URL` and the three host paths while building as well as
+while starting the services, so in Coolify enable both **Available at Buildtime** and
+**Available at Runtime** for each of them that you set.
 
 ## Sampling and alerts
 

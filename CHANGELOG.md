@@ -28,6 +28,8 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   sampling, history, alerts and the dashboard are unaffected ([#17]).
 - SECURITY.md names private vulnerability reporting and a contact address instead of
   an unspecified private route.
+- The README documents `CLIENT_ID`, `DASHBOARD_TLS_HOST_PATH`, `CORETEMP_HOST_PATH` and
+  `DISK_HOST_PATH`, and `.env.example` lists `CORETEMP_HOST_PATH`.
 - Tests use obvious fake Discord IDs and documentation IP addresses, and a test keeps
   real ones out of the repository.
 - Routine Dependabot updates for the Node 24 image, TypeScript, `@types/node`, oxlint,
