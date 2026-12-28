@@ -6,6 +6,7 @@ import { parse } from 'yaml';
 const read = (name) => readFile(new URL(`../${name}`, import.meta.url), 'utf8');
 const workflowText = await read('.github/workflows/ci.yml');
 const workflow = parse(workflowText);
+const pkg = JSON.parse(await read('package.json'));
 const verify = workflow.jobs.verify;
 
 test('CI uses a read-only token and never runs untrusted pull request code with secrets', () => {
@@ -19,10 +20,14 @@ test('CI uses a read-only token and never runs untrusted pull request code with 
       assert.ok(!JSON.stringify(job.permissions).includes('write'), `${name} asks for write`);
 });
 
-test('every action is GitHub-owned and pinned to a full commit SHA', () => {
+test('every action is GitHub-owned, pinned to a full commit SHA and labelled with its release', () => {
   const uses = [...workflowText.matchAll(/^\s*(?:-\s+)?uses:\s*(\S+)(.*)$/gm)];
   assert.ok(uses.length >= 2);
-  for (const [, ref] of uses) assert.match(ref, /^(actions|github)\/[\w.-]+@[0-9a-f]{40}$/);
+  for (const [, ref, comment] of uses) {
+    assert.match(ref, /^(actions|github)\/[\w.-]+@[0-9a-f]{40}$/);
+    // The exact release, so a reviewer and zizmor can compare it with the pinned commit.
+    assert.match(comment, /^ # v\d+\.\d+\.\d+$/, `${ref} needs its exact release as a comment`);
+  }
 });
 
 test('CI runs for pull requests, main, a weekly schedule and on demand', () => {
@@ -45,6 +50,18 @@ test('only pull request runs cancel a superseded run', () => {
   );
   // A scheduled or manual run on main must not replace a queued push run, which would skip its deploy.
   assert.equal(workflow.concurrency.group, 'ci-${{ github.event_name }}-${{ github.ref }}');
+});
+
+test('CI runs the Node major from .nvmrc, which the image and engines share', async () => {
+  const setup = verify.steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+  assert.equal(setup.with['node-version-file'], '.nvmrc');
+  assert.equal(Object.hasOwn(setup.with, 'node-version'), false);
+  const major = (await read('.nvmrc')).trim();
+  assert.match(major, /^\d+$/);
+  const images = [...(await read('Dockerfile')).matchAll(/^FROM node:(\d+)\.\d+\.\d+-/gm)];
+  assert.ok(images.length >= 1);
+  for (const [, imageMajor] of images) assert.equal(imageMajor, major);
+  assert.match(pkg.engines.node, new RegExp(`^>=${major}\\.\\d+\\.\\d+ <${Number(major) + 1}$`));
 });
 
 test('runtime advisories block CI, development advisories only warn', () => {
