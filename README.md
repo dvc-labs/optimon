@@ -15,7 +15,7 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 - Live CPU (including per-core, I/O wait and steal), RAM breakdown, **swap**, uptime, load and Intel CPU temperatures.
 - **All CPU/RAM/temperature sample history retained on disk**, comparisons, Discord latency checks and a playful server mood.
 - A live Discord activity showing temperature, CPU and RAM use.
-- Sustained-temperature warnings and recovery notices in the reporting channel.
+- Sustained temperature and memory warnings, with recovery notices, in the reporting channel.
 - Optional owner controls with private replies. All embeds share the release footer.
 - Responsive dashboard with live readings, last-hour CPU/RAM/temperature sparklines, 1h–365d/all-time charts and social previews.
 - The public container reads only a metrics export, with no Discord secrets or private database.
@@ -211,7 +211,7 @@ minute, then backs off to 2, 4, 8 and at most 15 minutes; the five-minute histor
 interval starts only after successful publication. These intervals and the hourly
 audit cleanup count elapsed time, so a wall-clock correction cannot postpone them.
 
-Thermal and disk alerts are also delivered in the background, one per alert type at
+Thermal, memory and disk alerts are also delivered in the background, one per alert type at
 a time, each with a **50-second deadline**. A slow or rate-limited Discord request
 cannot delay sampling, the heartbeat or the health check. An alert that expires or
 fails is not confirmed and retries on a later sample; the expired request is
@@ -297,14 +297,29 @@ mount reports unavailable and cannot trigger a false recovery.
 Two consecutive background samples at **90%** or above trigger a disk warning;
 two at **85%** or below trigger recovery. Missing samples, duplicates or long gaps
 cannot establish a transition. Failed sends are retried on subsequent samples.
-Pausing reports leaves disk/thermal alerts active; `DISK_ALERTS_ENABLED=false`
+Pausing reports leaves disk, memory and thermal alerts active; `DISK_ALERTS_ENABLED=false`
 disables disk notices. CI exercises a real read-only empty-directory bind under
 the non-root runtime restrictions. Verify the filesystem choice on optiplex;
 CI cannot establish where a particular host directory resides.
 
+### Memory alerts
+
+Memory in use is total memory minus `MemAvailable`, the figure `/stats` and the dashboard
+show, so cache the kernel can reclaim does not count. Three consecutive background samples at
+**90%** or above trigger a memory warning; three at **80%** or below trigger recovery. Three
+samples, not two, because image builds on the same host cause short spikes. Missing
+readings, duplicates or long gaps cannot establish a transition, and an unreadable
+`/proc/meminfo` is no evidence of recovery. Failed sends are retried on later samples.
+
+Memory alerts have no setting and need no new mount: they read the `/proc/meminfo` bind
+the monitor already uses. The notice shows memory, swap and unreclaimable kernel slab.
+Optimon has no Docker socket, by design, so it cannot name the container that uses the
+memory. The watch state lives in the bot process: a restart while memory is still high
+announces the warning once more.
+
 ### Alert messages and mentions
 
-Thermal and disk alerts have titles that start with **Warning** or **Recovered**, and carry
+Thermal, memory and disk alerts have titles that start with **Warning** or **Recovered**, and carry
 one line of plain text, such as `Warning: optiplex CPU at 82.0 °C on CPU package, at or
 above the 80.0 °C warning level for two readings in a row.` Push notifications, search and
 reply previews therefore say what happened. By default they mention nobody. Set the
@@ -346,7 +361,7 @@ monitor hosted **outside optiplex and your home network**. Configure a one-minut
 expected interval and a grace period of about three minutes, plus notifications in
 that service. The bot sends a bounded HTTPS GET after each usable background
 sample while connected to Discord; no metrics are sent. Redirects are refused.
-Pausing reports keeps these pings and thermal alerts running. Treat this as a
+Pausing reports keeps these pings and thermal and memory alerts running. Treat this as a
 **bot + sampling + Discord availability check**: a Discord outage also stops pings.
 Docker restarts an exited process; marking a running container unhealthy does not
 restart it. There is no automatic hung-process watchdog. An independent

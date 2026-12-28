@@ -1,5 +1,5 @@
 /** Every kind of post Optimon makes in the report channel (not slash-command replies). */
-export const POST_KINDS = ['scheduled', 'startup', 'manual', 'thermal', 'disk'] as const;
+export const POST_KINDS = ['scheduled', 'startup', 'manual', 'thermal', 'disk', 'memory'] as const;
 export type PostKind = (typeof POST_KINDS)[number];
 export type PostFailures = Record<PostKind, number>;
 
@@ -19,6 +19,7 @@ export class ReportControls {
     manual: 0,
     thermal: 0,
     disk: 0,
+    memory: 0,
   };
 
   recordFailure(kind: PostKind): void {

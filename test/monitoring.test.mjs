@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { DiskWatch } from '../dist/monitoring.js';
+import { DiskWatch, MEMORY_SAMPLES, MemoryWatch } from '../dist/monitoring.js';
 import assert from 'node:assert/strict';
 import { MetricsCache, SNAPSHOT_CACHE_MS, ThermalWatch } from '../dist/monitoring.js';
 import { Cooldown, ReportControls } from '../dist/controls.js';
@@ -32,6 +32,47 @@ test('disk alerts require sustained samples, hysteresis and confirmed delivery',
   watch.confirm('recovered');
   assert.equal(observe(95), null);
   assert.equal(observe(96, 180_000), null, 'a long gap cannot establish a sustained transition');
+});
+
+test('memory alerts need three readings in a row at 90%, recover only at 80% and retry until confirmed', () => {
+  assert.equal(MEMORY_SAMPLES, 3);
+  const watch = new MemoryWatch();
+  let at = Date.now();
+  const observe = (percent, delta = 60_000) => {
+    at += delta;
+    return watch.observe(
+      snapshot({
+        capturedAt: new Date(at),
+        memory:
+          percent === null
+            ? null
+            : { total: 100, used: percent, available: 100 - percent, percent },
+      }),
+    );
+  };
+  assert.equal(observe(91), null);
+  assert.equal(observe(95), null);
+  assert.equal(observe(89.9), null, 'a reading below the warning level breaks the streak');
+  assert.equal(observe(90), null);
+  assert.equal(observe(null), null, 'an unreadable meminfo breaks the streak');
+  assert.equal(observe(90), null);
+  assert.equal(observe(92), null);
+  assert.equal(observe(92, 151_000), null, 'a gap of over 150 seconds starts a new streak');
+  assert.equal(observe(92), null);
+  assert.equal(observe(93), 'hot');
+  assert.equal(observe(93), 'hot', 'failed delivery leaves the transition eligible');
+  watch.confirm('hot');
+  assert.equal(watch.active, true);
+  assert.equal(observe(95), null, 'a confirmed warning does not repeat');
+  assert.equal(observe(85), null, 'between the levels is neither warning nor recovery');
+  assert.equal(observe(80), null);
+  assert.equal(observe(null), null, 'missing memory is no evidence of recovery');
+  assert.equal(observe(70), null);
+  assert.equal(observe(70), null);
+  assert.equal(observe(70), 'recovered');
+  watch.confirm('recovered');
+  assert.equal(watch.active, false);
+  assert.equal(observe(70), null);
 });
 
 test('concurrent metrics requests share a read and expire at the cache boundary', async () => {
@@ -168,14 +209,14 @@ test('report pauses are temporary, bounded and independent of report counters', 
   assert.deepEqual(status, {
     pausedUntil: null,
     lastReportAt: 500,
-    failures: { scheduled: 2, startup: 0, manual: 0, thermal: 1, disk: 0 },
+    failures: { scheduled: 2, startup: 0, manual: 0, thermal: 1, disk: 0, memory: 0 },
   });
   status.failures.scheduled = 99;
   assert.equal(reports.failures.scheduled, 2, 'status() returns a copy');
   assert.deepEqual(new ReportControls().status(), {
     pausedUntil: null,
     lastReportAt: null,
-    failures: { scheduled: 0, startup: 0, manual: 0, thermal: 0, disk: 0 },
+    failures: { scheduled: 0, startup: 0, manual: 0, thermal: 0, disk: 0, memory: 0 },
   });
 });
 

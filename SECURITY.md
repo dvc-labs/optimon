@@ -107,8 +107,8 @@ In WAL mode, those scrubbed pages reach the main file when checkpointed. This do
 not retroactively scrub leftovers from earlier deletes. Older WAL frames, backup
 copies and filesystem snapshots can retain prior IDs; retention is not a claim of
 secure erasure from SSD media or every historical copy.
-Command cooldowns, reporting pauses, thermal
-state and process counters remain temporary process state.
+Command cooldowns, reporting pauses, thermal,
+memory and disk alert state and process counters remain temporary process state.
 Dependencies and bot code must still be trusted: read-only mounts and containers
 do not make arbitrary code safe. Missing readings are shown as unavailable.
 

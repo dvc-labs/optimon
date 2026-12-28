@@ -290,6 +290,57 @@ test('disk delivery failures retry and alerts continue during a scheduled-report
   assert.equal(f.sent.at(-1).title, 'Recovered · Disk space');
 });
 
+test('memory alerts need no setting, retry failed delivery and continue during a report pause', async (t) => {
+  let percent = 93;
+  const f = await fixture(t, {
+    config: { THERMAL_ALERTS_ENABLED: 'false', DISK_ALERTS_ENABLED: 'false' },
+    options: {
+      collect: async () =>
+        snapshot({
+          capturedAt: new Date(f.now()),
+          memory: { total: 100, used: percent, available: 100 - percent, percent },
+        }),
+    },
+  });
+  await boot(f);
+  f.runtime.reports.pause(60);
+  const send = f.reporter.send;
+  let reject = true;
+  const texts = [];
+  f.reporter.send = async (embed, options) => {
+    if (reject) throw new Error('private failure');
+    texts.push(options?.alert);
+    await send(embed);
+  };
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(f.runtime.memory.active, false, 'two readings are not yet sustained');
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(f.runtime.memory.active, false);
+  assert.equal(f.runtime.reports.failures.memory, 1);
+  assert.ok(f.logs.some((entry) => entry.event === 'memory_notification_failed'));
+  assert.ok(!JSON.stringify(f.logs).includes('private failure'));
+  reject = false;
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(f.runtime.memory.active, true);
+  assert.equal(f.sent.at(-1).title, 'Warning · Memory');
+  assert.deepEqual(texts.at(-1), {
+    text: 'Warning: optiplex memory 93.0% used, at or above the 90.0% warning level for three readings in a row.',
+    mention: true,
+  });
+  percent = 60;
+  for (let i = 0; i < 3; i++) {
+    f.advance();
+    await f.jobs[0].task();
+  }
+  assert.equal(f.runtime.memory.active, false);
+  assert.equal(f.sent.at(-1).title, 'Recovered · Memory');
+  assert.equal(texts.at(-1).mention, false, 'recoveries mention nobody');
+  assert.ok(f.logs.some((entry) => entry.event === 'memory_notification_sent'));
+});
+
 test('sampling starts before Discord setup; ready wiring registers and posts only once', async (t) => {
   const f = await fixture(t);
   await Promise.all([f.runtime.start(), f.runtime.start()]);
@@ -363,7 +414,7 @@ test('thermal send failures have dedicated logs and diagnostic counters and retr
   const fields = diagnostics.calls[1][1].embeds[0].toJSON().fields;
   assert.match(
     fields.find((field) => field.name === 'Reports and alerts').value,
-    /Channel post failures: scheduled 0 · startup 0 · manual 0 · thermal 2 · disk 0/,
+    /Channel post failures: scheduled 0 · startup 0 · manual 0 · thermal 2 · disk 0 · memory 0/,
   );
   await f.jobs[1].task();
   assert.equal(f.sent.at(-1).title, 'Host snapshot');

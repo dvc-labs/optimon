@@ -12,6 +12,7 @@ import {
   alertText,
   diskEmbed,
   failureEmbed,
+  memoryEmbed,
   notReadyEmbed,
   statsEmbed,
   storageRecoveryField,
@@ -29,6 +30,7 @@ import { log, safeError } from './log.js';
 import { hottestTemperature, type Snapshot } from './metrics.js';
 import {
   DiskWatch,
+  MemoryWatch,
   MetricsCache,
   SAMPLE_INTERVAL_MS,
   ThermalWatch,
@@ -47,7 +49,7 @@ import { VERSION } from './version.js';
 export const DELIVERY_TIMEOUT_MS = 50_000;
 /** Shutdown waits this long for in-flight work, then closes storage and Discord regardless. */
 export const SHUTDOWN_GRACE_MS = 5000;
-type AlertKind = 'thermal' | 'disk';
+type AlertKind = 'thermal' | 'disk' | 'memory';
 
 export interface RuntimeGateway {
   applicationId(): string;
@@ -79,6 +81,7 @@ export class MonitorRuntime {
   readonly reports = new ReportControls();
   readonly thermal = new ThermalWatch();
   readonly disk = new DiskWatch();
+  readonly memory = new MemoryWatch();
   readonly cache: MetricsCache;
   private readonly context: CommandContext;
   private readonly heartbeat: ExternalHeartbeat;
@@ -332,6 +335,8 @@ export class MonitorRuntime {
     this.updateActivity(snapshot);
     if (this.config.thermalAlerts) this.alert('thermal', this.thermal.observe(snapshot), snapshot);
     if (this.config.diskAlerts) this.alert('disk', this.disk.observe(snapshot), snapshot);
+    // Memory alerts need no setting: they read the meminfo the monitor reads anyway.
+    this.alert('memory', this.memory.observe(snapshot), snapshot);
     await this.pingHeartbeat(snapshot);
     await live;
     this.lastSampleAt = snapshot.capturedAt.getTime();
@@ -350,10 +355,11 @@ export class MonitorRuntime {
     // transition again, and a second send would duplicate it. hot/recovered stay in order because
     // a watch only reports 'recovered' after 'hot' was confirmed, and vice versa.
     if (!event || !this.ready || this.alerts.has(kind)) return;
-    const embed =
-      kind === 'thermal'
-        ? thermalEmbed(event, snapshot, this.config)
-        : diskEmbed(event, snapshot, this.config);
+    const embed = { thermal: thermalEmbed, disk: diskEmbed, memory: memoryEmbed }[kind](
+      event,
+      snapshot,
+      this.config,
+    );
     // Warnings may mention the alert role; recoveries mention nobody.
     const message = {
       text: alertText(kind, event, snapshot, this.config),
@@ -374,7 +380,7 @@ export class MonitorRuntime {
     try {
       await this.deliver(embed, message);
       // Commit only after Discord accepted it; a failed or expired send retries on a later sample.
-      (kind === 'thermal' ? this.thermal : this.disk).confirm(event);
+      this[kind].confirm(event);
       this.logger(`${kind}_notification_sent`, { state: event });
     } catch (error) {
       if (this.halt.signal.aborted) return;

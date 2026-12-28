@@ -42,6 +42,11 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   the Apple touch icon of the dashboard and the fallback page. The social card shows the
   logo beside the word optimon, and both pages describe it in `og:image:alt`. Their
   sources are `scripts/icon.html` and `scripts/og-card.html`.
+- Memory alerts in the report channel: three background readings in a row at 90% or more
+  memory in use post a warning, and three at 80% or below a recovery. Memory in use comes
+  from `MemAvailable`, as on the dashboard. The notice shows memory, swap and
+  unreclaimable kernel slab, and needs no setting or new mount. `/stats` turns amber and
+  says why at 90%, and `/diagnostics` shows the levels and counts failed memory posts.
 
 ### Changed
 
@@ -78,6 +83,7 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
 - The history chart counts a gap from 3.5 minutes without readings, as the
   availability summary does, instead of 2.5 minutes. Gap hatching has at least 3:1
   contrast, and arrow keys in the chart say when a step jumps over a gap.
+- The memory line of `/vibe` starts at the 90% of the memory alert instead of 85%.
 - The temperature bar on the dashboard spans 0–100 °C instead of ending at the warning
   level, and a small orange mark shows the warning level on it. The bar is labelled with
   its range and gives the temperature as its value text instead of a share of the

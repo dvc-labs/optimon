@@ -22,6 +22,10 @@ import {
   THERMAL_RECOVER_C,
   DISK_WARN_PERCENT,
   DISK_RECOVER_PERCENT,
+  MEMORY_WARN_PERCENT,
+  MEMORY_RECOVER_PERCENT,
+  MEMORY_SAMPLES,
+  memoryWarnings,
   type ThermalEvent,
 } from './monitoring.js';
 import {
@@ -102,18 +106,36 @@ function hottestText(sensor: Temperature | null): string {
     ? `${formatTemperature(sensor.celsius)} · ${shortSensorName(sensor.label)}`
     : STATES.notReported;
 }
+/** "1.0 GiB of 8.0 GiB used · 7.0 GiB available", optionally with the percentage after "used". */
+function memoryLine(memory: Snapshot['memory'], withPercent = false): string {
+  if (!memory) return STATES.notReported;
+  const share = withPercent ? ` (${formatPercent(memory.percent)})` : '';
+  return `${formatSize(memory.used)} of ${formatSize(memory.total)} used${share} · ${formatSize(memory.available)} available`;
+}
+function swapLine(swap: Snapshot['swap']): string {
+  if (!swap) return STATES.notReported;
+  return swap.total === 0
+    ? `${STATES.off} (no swap space)`
+    : `${formatSize(swap.used)} of ${formatSize(swap.total)} used (${formatPercent(swap.percent)})`;
+}
+/** "three readings in a row" or "three background readings in a row": a sustained alert's streak. */
+function inARow(samples: number, kind = ''): string {
+  const count = samples === 2 ? 'two' : samples === 3 ? 'three' : formatCount(samples);
+  return `${count} ${kind ? `${kind} ` : ''}readings in a row`;
+}
+const MEMORY_STREAK = inARow(MEMORY_SAMPLES);
 /** What keeps running during a report pause, from the configuration. */
 function continuing(config: Config): string[] {
   return [
     config.thermalAlerts ? 'thermal alerts' : null,
+    'memory alerts',
     config.diskAlerts && config.diskPath ? 'disk alerts' : null,
     config.heartbeatUrl ? 'the external heartbeat' : null,
   ].filter((value) => value !== null);
 }
-/** "Sampling and thermal alerts continue", or "Sampling continues" when nothing else runs. */
+/** "Sampling, thermal alerts and memory alerts continue". Memory alerts always run. */
 function keepsRunning(config: Config): string {
-  const kept = continuing(config);
-  return `${list.format(['Sampling', ...kept])} ${kept.length ? 'continue' : 'continues'}`;
+  return `${list.format(['Sampling', ...continuing(config)])} continue`;
 }
 function schedule(config: Config, pausedUntil: number | null | undefined): string {
   return pausedUntil
@@ -249,6 +271,7 @@ export function statsEmbed(
   const { memory, swap, disk } = snapshot;
   const hottest = hottestSensor(snapshot);
   const hot = hottest !== null && hottest.celsius >= THERMAL_WARN_C;
+  const short = memoryWarnings(snapshot);
   const description = [
     startup
       ? `Connected to Discord and monitoring **${config.hostName}**. ${startupDescription(context)}`
@@ -257,13 +280,16 @@ export function statsEmbed(
     hot
       ? `**${formatTemperature(hottest.celsius)} on ${sensorName(hottest.label)}**: at or above the ${formatTemperature(THERMAL_WARN_C)} warning level. A channel alert is posted once two readings in a row reach it.`
       : null,
+    short.length && memory
+      ? `**${formatPercent(memory.percent)} of memory in use**: at or above the ${formatPercent(MEMORY_WARN_PERCENT)} warning level. A channel alert is posted once ${MEMORY_STREAK} reach it.`
+      : null,
   ]
     .filter((value) => value !== null)
     .join('\n');
   const embed = baseEmbed(
     startup ? startupTitle(context) : 'Host snapshot',
     snapshot.capturedAt,
-    hot ? STATUS_COLORS.warn : STATUS_COLORS.brand,
+    hot || short.length ? STATUS_COLORS.warn : STATUS_COLORS.brand,
   )
     .setDescription(description)
     .addFields(
@@ -284,18 +310,8 @@ export function statsEmbed(
       {
         name: `${LABELS.memory} and ${LABELS.swap.toLowerCase()}`,
         value: [
-          `${LABELS.memory}: ${
-            memory
-              ? `${formatSize(memory.used)} of ${formatSize(memory.total)} used · ${formatSize(memory.available)} available`
-              : STATES.notReported
-          }`,
-          `${LABELS.swap}: ${
-            !swap
-              ? STATES.notReported
-              : swap.total === 0
-                ? `${STATES.off} (no swap space)`
-                : `${formatSize(swap.used)} of ${formatSize(swap.total)} used (${formatPercent(swap.percent)})`
-          }`,
+          `${LABELS.memory}: ${memoryLine(memory)}`,
+          `${LABELS.swap}: ${swapLine(swap)}`,
         ].join('\n'),
       },
     );
@@ -539,7 +555,7 @@ export function vibeEmbed(snapshot: Snapshot, config: Config): EmbedBuilder {
   let mood: string;
   if (temperature !== null && temperature >= THERMAL_WARN_C)
     mood = `Toasty. I am ${config.hostName}, not an air fryer. Some airflow would be lovely.`;
-  else if (snapshot.memory && snapshot.memory.percent >= 85)
+  else if (memoryWarnings(snapshot).length)
     mood = 'Someone has been collecting containers again. The memory would like a word.';
   else if (snapshot.cpuPercent !== null && snapshot.cpuPercent >= 70)
     mood = 'Finally, some work. These cores were beginning to feel decorative.';
@@ -641,6 +657,7 @@ export function diagnosticsEmbed(
           `Report channel: ${channelText(data.channel)}`,
           `Thermal alerts: ${config.thermalAlerts ? `On · ${formatTemperature(THERMAL_WARN_C)} warning / ${formatTemperature(THERMAL_RECOVER_C)} recovery` : STATES.off}`,
           `Disk alerts: ${!config.diskAlerts ? STATES.off : !config.diskPath ? 'Inactive (no disk mount)' : `On · ${formatPercent(DISK_WARN_PERCENT)} warning / ${formatPercent(DISK_RECOVER_PERCENT)} recovery`}`,
+          `Memory alerts: On · ${formatPercent(MEMORY_WARN_PERCENT)} used warning / ${formatPercent(MEMORY_RECOVER_PERCENT)} recovery, ${MEMORY_STREAK}`,
           `Alert mentions: ${config.alertRoleId ? `<@&${config.alertRoleId}> on warnings` : STATES.off}`,
         ].join('\n'),
       },
@@ -802,9 +819,40 @@ export function diskEmbed(event: ThermalEvent, snapshot: Snapshot, config: Confi
     );
 }
 
+export function memoryEmbed(event: ThermalEvent, snapshot: Snapshot, config: Config): EmbedBuilder {
+  const slab = snapshot.memoryBreakdown?.unreclaimableSlab ?? null;
+  return baseEmbed(
+    event === 'hot' ? 'Warning · Memory' : 'Recovered · Memory',
+    snapshot.capturedAt,
+    event === 'hot' ? STATUS_COLORS.warn : STATUS_COLORS.ok,
+  )
+    .setDescription(
+      event === 'hot'
+        ? `Memory use on **${config.hostName}** reached at least **${formatPercent(MEMORY_WARN_PERCENT)}** in ${inARow(MEMORY_SAMPLES, 'background')}.`
+        : `Memory use on **${config.hostName}** stayed at or below **${formatPercent(MEMORY_RECOVER_PERCENT)}** in ${inARow(MEMORY_SAMPLES, 'background')}.`,
+    )
+    .addFields(
+      {
+        name: `${LABELS.memory} and ${LABELS.swap.toLowerCase()}`,
+        value: [
+          `${LABELS.memory}: ${memoryLine(snapshot.memory, true)}`,
+          `${LABELS.swap}: ${swapLine(snapshot.swap)}`,
+          `Unreclaimable kernel slab: ${slab === null ? STATES.notReported : formatSize(slab)}`,
+        ].join('\n'),
+      },
+      {
+        name: 'Scope',
+        value:
+          'Used memory is total memory minus MemAvailable, so cache the kernel can reclaim does not count. ' +
+          'Optimon has no access to Docker, by design, so it cannot name the container that uses it.',
+      },
+      { name: 'About this alert', value: alertNote(config) },
+    );
+}
+
 /** The plain-text line that goes with an alert, for push notifications, search and previews. */
 export function alertText(
-  kind: 'thermal' | 'disk',
+  kind: 'thermal' | 'disk' | 'memory',
   event: ThermalEvent,
   snapshot: Snapshot,
   config: Config,
@@ -818,6 +866,14 @@ export function alertText(
     return event === 'hot'
       ? `Warning: ${host} CPU at ${reading}, at or above the ${formatTemperature(THERMAL_WARN_C)} warning level for two readings in a row.`
       : `Recovered: ${host} CPU back at ${reading}, at or below ${formatTemperature(THERMAL_RECOVER_C)}.`;
+  }
+  if (kind === 'memory') {
+    const used = snapshot.memory
+      ? formatPercent(snapshot.memory.percent)
+      : STATES.notReported.toLowerCase();
+    return event === 'hot'
+      ? `Warning: ${host} memory ${used} used, at or above the ${formatPercent(MEMORY_WARN_PERCENT)} warning level for ${MEMORY_STREAK}.`
+      : `Recovered: ${host} memory back at ${used} used, at or below ${formatPercent(MEMORY_RECOVER_PERCENT)}.`;
   }
   const used = snapshot.disk
     ? formatPercent(snapshot.disk.percent)
