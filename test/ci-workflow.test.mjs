@@ -472,6 +472,9 @@ test('the webhook step calls Coolify over HTTPS only, with bounded retries and n
   assert.equal(accepted.calls.length, 1);
   const args = accepted.calls[0].split('\n');
   const after = (flag) => args[args.indexOf(flag) + 1];
+  // Coolify 4.7 and later answer a GET on /api/v1/deploy with 405, so the step must POST.
+  assert.equal(after('--request'), 'POST');
+  assert.equal(after('--data'), '');
   assert.equal(after('--proto'), '=https');
   assert.equal(after('--output'), '/dev/null');
   assert.ok(Number(after('--max-time')) <= 30);
@@ -485,6 +488,7 @@ test('the webhook step calls Coolify over HTTPS only, with bounded retries and n
   for (const [answer, message] of [
     [{ code: 401 }, /refused the token \(HTTP 401\).*COOLIFY_TOKEN/],
     [{ code: 404 }, /no resource for the URL \(HTTP 404\).*COOLIFY_DEPLOY_URL/],
+    [{ code: 405 }, /does not accept this request at the URL \(HTTP 405\).*\/api\/v1\/deploy/],
     [{ code: 500 }, /answered HTTP 500/],
     [{ exit: 6 }, /could not be reached: the host name did not resolve/],
     [{ exit: 28 }, /could not be reached: the request timed out/],

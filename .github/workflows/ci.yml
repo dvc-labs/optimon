@@ -299,8 +299,11 @@ jobs:
           echo "triggered-at-ms=$(date +%s%3N)" >> "$GITHUB_OUTPUT"
           # The header comes from a file descriptor, so the token is not a visible process argument.
           # Retries cover only failures where Coolify cannot have queued the deploy yet, or 5xx/429.
+          # Coolify 4.7 and later accept only POST on /api/v1/deploy and answer a GET with 405.
+          # The empty body sends Content-Length: 0; uuid and force stay in the URL's query.
           rc=0
           status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --request POST --data '' \
             --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 30 \
             --retry 2 --retry-delay 10 --retry-max-time 90 --retry-connrefused \
             --header @<(printf 'Authorization: Bearer %s\n' "$COOLIFY_TOKEN") \
@@ -324,6 +327,10 @@ jobs:
               ;;
             404)
               echo '::error title=Deploy webhook refused::Coolify found no resource for the URL (HTTP 404). Check COOLIFY_DEPLOY_URL.'
+              exit 1
+              ;;
+            405)
+              echo '::error title=Deploy webhook refused::Coolify does not accept this request at the URL (HTTP 405). COOLIFY_DEPLOY_URL must be the /api/v1/deploy URL from the Webhooks page.'
               exit 1
               ;;
             *)
