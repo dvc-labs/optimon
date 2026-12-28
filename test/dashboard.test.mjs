@@ -458,6 +458,66 @@ test('HTTPS and the healthcheck verify the origin certificate hostname and trust
   const [code] = await once(child, 'exit');
   assert.equal(code, 0);
 });
+test('the healthcheck verifies an IP-literal public URL against the certificate IP SAN', async (t) => {
+  // Since Node 25 an IP address as TLS ServerName throws (DEP0123), so the probe must not send
+  // the IP as SNI, yet it still has to reject a certificate that does not name that address.
+  const f = await fixture(t);
+  await f.publisher.publish(f.sample());
+  const cert = join(f.directory, 'ip-cert.pem'),
+    key = join(f.directory, 'ip-key.pem');
+  const generated = spawnSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-keyout',
+      key,
+      '-out',
+      cert,
+      '-days',
+      '1',
+      '-subj',
+      '/CN=optimon-ip-test',
+      '-addext',
+      'subjectAltName=IP:192.0.2.10,IP:2001:db8::10',
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(generated.status, 0, generated.stderr);
+  const { server } = await serve(t, f, {
+    tls: { cert, key, ca: cert },
+    publicUrl: 'https://192.0.2.10',
+  });
+  const probe = async (publicUrl) => {
+    const child = spawn(process.execPath, ['dist/dashboard-healthcheck.js'], {
+      cwd: resolve('.'),
+      env: {
+        PATH: process.env.PATH,
+        DASHBOARD_PUBLIC_URL: publicUrl,
+        DASHBOARD_PORT: String(server.address().port),
+        PUBLIC_DATA_PATH: f.dataPath,
+        DASHBOARD_TLS_CERT: cert,
+        DASHBOARD_TLS_KEY: key,
+        DASHBOARD_TLS_CA: cert,
+      },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+    const [code] = await once(child, 'close');
+    return { code, stderr };
+  };
+  for (const url of ['https://192.0.2.10', 'https://[2001:db8::10]']) {
+    const { code, stderr } = await probe(url);
+    assert.equal(code, 0, `${url}: ${stderr}`);
+    assert.ok(!stderr.includes('DEP0123'), `${url}: ${stderr}`);
+  }
+  for (const url of ['https://192.0.2.11', 'https://[2001:db8::11]', 'https://dashboard.test'])
+    assert.equal((await probe(url)).code, 1, url);
+});
 test('the live endpoint stays small and history is fetched separately with a validator', async (t) => {
   const f = await fixture(t);
   const { url } = await serve(t, f);

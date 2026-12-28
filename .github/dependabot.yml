@@ -13,7 +13,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    # Keep receiving Node 24 minor/patch updates; review runtime majors manually.
+    # Keep receiving Node 26 minor/patch updates; review runtime majors manually.
     ignore:
       - dependency-name: node
         update-types: ['version-update:semver-major']
