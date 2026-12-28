@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest a command, reading, chart or deployment option.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every reading on the public dashboard is a deliberate privacy decision, so say why a new one should be public. For security issues, use [private vulnerability reporting](https://github.com/dvc-labs/optimon/security/advisories/new) instead.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: How should it work? Name the Discord command, dashboard view or setting it affects.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other approaches or workarounds you considered.

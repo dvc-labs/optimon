@@ -1,0 +1,64 @@
+name: Bug report
+description: The Discord bot, the dashboard or the fallback does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security vulnerabilities do not belong here.** Report them privately through [private vulnerability reporting](https://github.com/dvc-labs/optimon/security/advisories/new), as [SECURITY.md](https://github.com/dvc-labs/optimon/blob/main/SECURITY.md) describes.
+
+        This issue is public. Never paste bot tokens, heartbeat or webhook URLs, `.env` contents, real Discord IDs, IP addresses or host names.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Discord bot (commands, reports or alerts)
+        - Public dashboard
+        - VPS fallback or Cloudflare Worker
+        - Deployment (Docker, Compose or Coolify)
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: From `/about`, the dashboard footer or `package.json`, or the commit you run.
+      placeholder: 0.3.2
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `/stats` in the reporting channel
+        2. ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Remove tokens, URLs, IDs, addresses and file paths first.
+      render: text
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before you submit
+      options:
+        - label: This is not a security vulnerability.
+          required: true
+        - label: The issue contains no secrets, real Discord IDs, IP addresses or host names.
+          required: true

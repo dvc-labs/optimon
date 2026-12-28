@@ -15,6 +15,9 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
 - Terms of Service and Privacy Policy for the Discord bot and the public dashboard
   ([#23]).
 - This changelog and a release procedure ([RELEASING.md](RELEASING.md)).
+- Issue forms for bugs and feature requests that send security reports to private
+  vulnerability reporting and privacy requests to the Privacy Policy, and a pull
+  request template.
 
 ### Changed
 
