@@ -32,6 +32,34 @@ function stepNamed(job, name) {
   return step;
 }
 
+// Docker's .dockerignore rules, for a denylist and an allowlist alike: the last matching line
+// wins, `!` re-includes, a line also covers everything below a matching directory, `**/` spans
+// any number of directories and `*` and `?` stay within one.
+const wildcards = new Map([
+  ['**/', '(?:.*/)?'],
+  ['**', '.*'],
+  ['*', '[^/]*'],
+  ['?', '[^/]'],
+]);
+function dockerIgnores(rules, path) {
+  let ignored = false;
+  for (const line of rules.split('\n').map((text) => text.trim())) {
+    if (!line || line.startsWith('#')) continue;
+    const include = line.startsWith('!');
+    const glob = line.slice(include ? 1 : 0).replace(/^\/+|\/+$/g, '');
+    const source = glob
+      .split(/(\*\*\/|\*\*|\*|\?)/)
+      .map((part) => wildcards.get(part) ?? part.replace(/[.+^${}()|[\]\\]/g, '\\$&'))
+      .join('');
+    const pattern = new RegExp(`^${source}$`);
+    const parts = path.split('/');
+    if (parts.some((_, index) => pattern.test(parts.slice(0, index + 1).join('/')))) {
+      ignored = !include;
+    }
+  }
+  return ignored;
+}
+
 test('CI uses a read-only token and never runs untrusted pull request code with secrets', () => {
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   assert.equal(Object.hasOwn(workflow.on, 'pull_request_target'), false);
@@ -121,8 +149,19 @@ test('wrangler is locked on its own in deploy/, never in the root package the im
     assert.match(entry.resolved, /^https:\/\/registry\.npmjs\.org\//, path);
     assert.match(entry.integrity, /^sha512-/, path);
   }
-  // deploy/, with its node_modules, never reaches a Docker build context.
-  assert.ok((await read('.dockerignore')).split('\n').includes('deploy'));
+  // deploy/, with its node_modules, never reaches a Docker build context, while what the
+  // Dockerfile copies still does.
+  const dockerignore = await read('.dockerignore');
+  for (const path of [
+    'deploy',
+    'deploy/package.json',
+    'deploy/package-lock.json',
+    'deploy/worker.mjs',
+    'deploy/node_modules/wrangler/package.json',
+  ])
+    assert.ok(dockerIgnores(dockerignore, path), `${path} reaches the Docker build context`);
+  for (const path of ['package.json', 'package-lock.json', 'tsconfig.json', 'src/index.ts'])
+    assert.ok(!dockerIgnores(dockerignore, path), `${path} is missing from the build context`);
 });
 
 test('CI bundles the Worker with the wrangler locked in deploy/, never a downloaded one', () => {
