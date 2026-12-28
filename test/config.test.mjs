@@ -17,6 +17,16 @@ test('bot reports default to sixty minutes with only the bot token and public ID
   assert.equal(config.procPath, '/host-metrics/proc');
 });
 
+test('the CPU tree has no setting: the Compose bind, or the host itself when /proc is the host', () => {
+  assert.equal(loadConfig(env).cpuPath, '/host-metrics/cpu');
+  // A variable of that name does not exist; setting one changes nothing.
+  assert.equal(loadConfig({ ...env, HOST_CPU_PATH: '/elsewhere' }).cpuPath, '/host-metrics/cpu');
+  // A bot started on the host itself reads the host's own tree, as it reads its own /proc.
+  assert.equal(loadConfig({ ...env, HOST_PROC_PATH: '/proc' }).cpuPath, '/sys/devices/system/cpu');
+  assert.equal(loadConfig({ ...env, HOST_PROC_PATH: '/proc/' }).cpuPath, '/sys/devices/system/cpu');
+  assert.equal(loadConfig({ ...env, HOST_PROC_PATH: '/srv/proc' }).cpuPath, '/host-metrics/cpu');
+});
+
 test('application IDs stay exact strings and the retired CLIENT_ID alias is ignored', () => {
   assert.equal(
     loadConfig({ ...env, CLIENT_ID: '444444444444444444' }).applicationId,

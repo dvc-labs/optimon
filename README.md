@@ -12,10 +12,10 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 [Terms of Service](docs/TERMS_OF_SERVICE.md) · [Privacy Policy](docs/PRIVACY_POLICY.md)
 
 - One contextual startup embed, then host snapshots every **60 minutes**.
-- Live CPU (including per-core, I/O wait and steal), RAM breakdown, **swap**, uptime, load, Intel CPU temperatures and CPU, memory and I/O **pressure stall**.
+- Live CPU (including per-core, I/O wait and steal), CPU clock and **thermal throttling**, RAM breakdown, **swap**, uptime, load, Intel CPU temperatures and CPU, memory and I/O **pressure stall**.
 - **All CPU/RAM/temperature and memory stall sample history retained on disk**, comparisons, Discord latency checks and a playful server mood.
 - A live Discord activity showing temperature, CPU and RAM use.
-- Sustained temperature and memory warnings, with recovery notices, in the reporting channel. Memory warnings also catch work stalled on memory.
+- Sustained temperature and memory warnings, and a warning as soon as the CPU throttles, with recovery notices, in the reporting channel. Memory warnings also catch work stalled on memory.
 - Optional owner controls with private replies. All embeds share the release footer.
 - Responsive dashboard with live readings, last-hour CPU/RAM/temperature/memory stall sparklines, 1h–365d/all-time charts and social previews.
 - The public container reads only a metrics export, with no Discord secrets or private database.
@@ -71,10 +71,10 @@ all three public IDs are required explicitly; the Compose file has no personal I
 | `GUILD_ID` | Discord server ID for command registration and report delivery. |
 | `CHANNEL_ID` | Reporting channel ID within that server. |
 | `ADMIN_ID` | Optional **Discord user ID** allowed to use owner controls; blank disables them. |
-| `ALERT_ROLE_ID` | Optional **Discord role ID** that thermal and disk warnings mention; blank mentions nobody. See [alert messages and mentions](#alert-messages-and-mentions). |
+| `ALERT_ROLE_ID` | Optional **Discord role ID** that warnings mention; blank mentions nobody. See [alert messages and mentions](#alert-messages-and-mentions). |
 | `AUDIT_RETENTION_DAYS` | Command records expire after `90` days; `0` keeps them indefinitely. |
 | `HOST_NAME` | Display name; defaults to `optiplex`. |
-| `THERMAL_ALERTS_ENABLED` | `true` by default; set `false` to disable thermal notices. |
+| `THERMAL_ALERTS_ENABLED` | `true` by default; set `false` to disable thermal notices: temperature and throttle warnings alike. |
 | `HEARTBEAT_URL` | Optional secret HTTPS ping URL; blank disables external monitoring. |
 | `DASHBOARD_PUBLIC_URL` | HTTPS dashboard origin; required by both home Compose services, and used for `/about` and `/help` links. Optional only when running the bot outside Compose. |
 | `DISK_ALERTS_ENABLED` | `true` by default; alerts operate only when disk metrics are mounted/readable. |
@@ -213,8 +213,8 @@ minute, then backs off to 2, 4, 8 and at most 15 minutes; the five-minute histor
 interval starts only after successful publication. These intervals and the hourly
 audit cleanup count elapsed time, so a wall-clock correction cannot postpone them.
 
-Thermal, memory and disk alerts are also delivered in the background, one per alert type at
-a time, each with a **50-second deadline**. A slow or rate-limited Discord request
+Thermal, throttle, memory and disk alerts are also delivered in the background, one per alert
+type at a time, each with a **50-second deadline**. A slow or rate-limited Discord request
 cannot delay sampling, the heartbeat or the health check. An alert that expires or
 fails is not confirmed and retries on a later sample; the expired request is
 cancelled, so it is not delivered late as well. Scheduled reports, the startup notice
@@ -263,6 +263,51 @@ CPU is derived from the load and CPU readings. Per-core export is bounded at
 Memory categories overlap and must not be added as independent slices. These
 details are live-only; the durable archive keeps CPU busy, memory percentage,
 hottest CPU temperature and memory stall.
+
+### CPU clock and thermal throttling
+
+A read-only bind of the host's `/sys/devices/system/cpu` directory, at `/host-metrics/cpu`,
+supplies the CPU clock, the CPU topology and the kernel's thermal throttle counters. The tree
+holds more than that (CPU vulnerability reports, microcode, idle states), so the collector opens
+only an allowlist of files for each online `cpuN`, at most 128: `cpufreq/scaling_cur_freq`,
+`cpufreq/cpuinfo_min_freq` and `cpufreq/cpuinfo_max_freq`; `topology/core_id` and
+`topology/physical_package_id`; `thermal_throttle/core_throttle_count`,
+`package_throttle_count` and their `_total_time_ms`; and `online`, to skip offline CPUs. All
+of them are readable without privileges. The path has no setting: Compose binds it, and a bot
+started on the host itself with `HOST_PROC_PATH=/proc` reads `/sys/devices/system/cpu`
+directly.
+
+- **Clock.** `scaling_cur_freq` is the kernel's estimate of each CPU's recent clock. With
+  `intel_pstate` it moves with the load from moment to moment, so it is shown as a recent
+  estimate, never as a boost figure. `/stats` and the dashboard show the average across CPUs,
+  each CPU's clock and the hardware range (`cpuinfo_min_freq` to `cpuinfo_max_freq`).
+- **Topology.** `core_id` tells which physical core a logical CPU belongs to. The dashboard
+  uses it to put each CPU beside the temperature of its own core (coretemp's `Core N`), where
+  exactly one sensor matches on a single-package machine. A logical CPU number is not a core
+  number: hyper-threads share a core, and core ids can have gaps.
+- **Throttling.** The kernel counts thermal throttle events and the time spent throttled since
+  boot, per core and per package. Hyper-threads of a core report the same events, so each core
+  counts once, and each package once. Package events can also come from the board (PROCHOT),
+  not only from heat. `/stats` and the dashboard show the counts since boot and the events of
+  the last hour, which the bot counts itself between readings: after a restart that count
+  reaches back only to the restart.
+
+A virtual machine or another CPU often lacks `cpufreq` or `thermal_throttle`; what is missing
+is reported as not reported, never as zero. The image has an empty `/host-metrics/cpu`
+placeholder for the read-only root filesystem, and an empty tree is not taken for a reading.
+These readings are live-only: the archive is unchanged.
+
+### Throttle alerts
+
+A rising throttle counter means the CPU has already slowed itself down to stay within its
+thermal limits, so the first new event between two readings posts a warning at once, with no
+streak to wait for. Optimon cannot read the fan speed, so the notice says to check the
+airflow. The warning does not repeat while the CPU keeps throttling; after **30 minutes**
+without a new event a recovery follows. One episode therefore posts one warning and one
+recovery, however often the CPU throttles within it. Events from before the bot started,
+counters that restart at a reboot and CPUs that come or go never count as new events. Failed
+sends are retried on later samples. `THERMAL_ALERTS_ENABLED=false` turns throttle warnings off
+together with the temperature warnings; the counts on `/stats` and the dashboard remain.
 
 ### Pressure stall
 
@@ -336,7 +381,7 @@ mount reports unavailable and cannot trigger a false recovery.
 Two consecutive background samples at **90%** or above trigger a disk warning;
 two at **85%** or below trigger recovery. Missing samples, duplicates or long gaps
 cannot establish a transition. Failed sends are retried on subsequent samples.
-Pausing reports leaves disk, memory and thermal alerts active; `DISK_ALERTS_ENABLED=false`
+Pausing reports leaves disk, memory, thermal and throttle alerts active; `DISK_ALERTS_ENABLED=false`
 disables disk notices. CI exercises a real read-only empty-directory bind under
 the non-root runtime restrictions. Verify the filesystem choice on optiplex;
 CI cannot establish where a particular host directory resides.
@@ -360,12 +405,12 @@ announces the warning once more.
 
 ### Alert messages and mentions
 
-Thermal, memory and disk alerts have titles that start with **Warning** or **Recovered**, and carry
-one line of plain text, such as `Warning: optiplex CPU at 82.0 °C on CPU package, at or
-above the 80.0 °C warning level for two readings in a row.` Push notifications, search and
-reply previews therefore say what happened. By default they mention nobody. Set the
-optional `ALERT_ROLE_ID` to a role's ID (with Developer Mode on, right-click the role and
-choose Copy Role ID) to have warnings mention that role. Recoveries, startup notices and
+Thermal, throttle, memory and disk alerts have titles that start with **Warning** or
+**Recovered**, and carry one line of plain text, such as `Warning: optiplex CPU at 82.0 °C on
+CPU package, at or above the 80.0 °C warning level for two readings in a row.` Push
+notifications, search and reply previews therefore say what happened. By default they
+mention nobody. Set the optional `ALERT_ROLE_ID` to a role's ID (with Developer Mode on,
+right-click the role and choose Copy Role ID) to have warnings mention that role. Recoveries, startup notices and
 scheduled reports never mention anyone, and no other mention is allowed. The role must
 allow anyone to @mention it, or the bot needs **Mention @everyone, @here and All Roles** in
 the report channel; `/diagnostics` says when neither is true. The server's @everyone role
@@ -425,7 +470,8 @@ The images use Debian 13 (trixie), whose [LTS window](https://wiki.debian.org/LT
 to 30 June 2030; Debian 12 (bookworm) LTS ends on 30 June 2028, before Node 26 does.
 
 Local starts need readable host metric paths: set `HOST_PROC_PATH=/proc` and
-`TEMP_SENSOR_PATH=/sys/devices/platform/coretemp.0/hwmon` on a Linux host. In Docker,
+`TEMP_SENSOR_PATH=/sys/devices/platform/coretemp.0/hwmon` on a Linux host; the CPU clock and
+throttle counters then come from `/sys/devices/system/cpu`. In Docker,
 `compose.yaml` supplies selected read-only counters; `CORETEMP_HOST_PATH` can override
 the host sensor source. Keep the parent `hwmon` directory mounted so changing
 `hwmonN` numbering is handled. Tests use fixtures and mocked Discord delivery;

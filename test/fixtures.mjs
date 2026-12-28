@@ -39,7 +39,40 @@ export function snapshot(overrides = {}) {
     temperatures: [{ label: 'Package id 0', celsius: 31 }],
     unavailable: [],
     pressure: pressure(),
+    cpuClock: cpuClock(),
+    throttle: throttle(),
     ...overrides,
+  };
+}
+
+/** The CPU tree: one MHz figure per logical CPU, on one package with a core id each. */
+export function cpuClock(mhz = [2573], { minMhz = 800, maxMhz = 3300, coreIds } = {}) {
+  const clocks = mhz.filter((value) => value !== null);
+  return {
+    perCpu: mhz.map((value, id) => ({ id, packageId: 0, coreId: coreIds?.[id] ?? id, mhz: value })),
+    averageMhz: clocks.length
+      ? Math.round(clocks.reduce((total, value) => total + value, 0) / clocks.length)
+      : null,
+    minMhz,
+    maxMhz,
+  };
+}
+
+/** Thermal throttle counters since boot, by core and package, with the monitor's recent count. */
+export function throttle({
+  core = 0,
+  pkg = 0,
+  coreMs = 0,
+  packageMs = 0,
+  recent = { coreEvents: 0, packageEvents: 0, minutes: 60 },
+} = {}) {
+  return {
+    coreEvents: core,
+    packageEvents: pkg,
+    coreMs,
+    packageMs,
+    counters: { 'core 0/0': core, ...(pkg === null ? {} : { 'package 0': pkg }) },
+    recent,
   };
 }
 

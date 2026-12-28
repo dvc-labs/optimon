@@ -127,8 +127,9 @@ jobs:
             --mount "type=bind,source=$optimon_disk_dir,target=/host-metrics/disk,readonly" \
             --env "DISK_EXPECTED=$optimon_disk_expected" -i optimon-ci \
             node --input-type=module < test/disk-container.mjs
-      # The same read-only /proc binds as compose.yaml. A runner kernel without pressure stall
-      # information has no /proc/pressure; the monitor must then report it as unavailable.
+      # The same read-only /proc and CPU sysfs binds as compose.yaml. A runner kernel without
+      # pressure stall information has no /proc/pressure, and a virtual machine usually has no CPU
+      # clock or thermal throttle counters; the monitor must then report them as unavailable.
       - name: Verify real monitor startup without Discord or internet connectivity
         run: |
           pressure_mounts=()
@@ -140,6 +141,15 @@ jobs:
             done
           fi
           echo "Pressure stall readable on this runner: $pressure_expected"
+          cpu_clock_expected=false
+          if [[ -r /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq ]]; then
+            cpu_clock_expected=true
+          fi
+          throttle_expected=false
+          if [[ -r /sys/devices/system/cpu/cpu0/thermal_throttle/core_throttle_count ]]; then
+            throttle_expected=true
+          fi
+          echo "CPU clock readable on this runner: $cpu_clock_expected; throttle counters: $throttle_expected"
           docker run --rm --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges:true --memory 256m --cpus 0.50 --pids-limit 64 \
             --tmpfs /tmp:rw,noexec,nosuid,size=16m,mode=1777 \
@@ -147,7 +157,9 @@ jobs:
             --mount type=bind,source=/proc/meminfo,target=/host-metrics/proc/meminfo,readonly \
             --mount type=bind,source=/proc/loadavg,target=/host-metrics/proc/loadavg,readonly \
             --mount type=bind,source=/proc/uptime,target=/host-metrics/proc/uptime,readonly \
+            --mount type=bind,source=/sys/devices/system/cpu,target=/host-metrics/cpu,readonly \
             "${pressure_mounts[@]}" --env "PRESSURE_EXPECTED=$pressure_expected" \
+            --env "CPU_CLOCK_EXPECTED=$cpu_clock_expected" --env "THROTTLE_EXPECTED=$throttle_expected" \
             -i optimon-ci node --input-type=module < test/startup-container.mjs
       - name: Smoke-test the runtime image without credentials
         run: |

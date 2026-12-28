@@ -63,6 +63,19 @@ export const formatTemperature = (celsius) => `${formatTenths(celsius)}${NBSP}°
 /** Load averages always carry two decimals. */
 export const formatLoad = (value) => hundredths.format(value);
 
+/** A CPU clock in whole MHz with separators: "2,573 MHz", "800 MHz". */
+export const formatFrequency = (mhz) => `${formatCount(mhz)}${NBSP}MHz`;
+
+/**
+ * A short duration, such as time spent throttled: whole milliseconds below a second ("350 ms"),
+ * seconds with one decimal below a minute ("1.4 s"), and the span format from there ("4 min").
+ */
+export function formatDuration(ms) {
+  if (ms < 999.5) return `${formatCount(ms)}${NBSP}ms`;
+  if (ms < 59_950) return `${formatTenths(ms / 1000)}${NBSP}s`;
+  return formatSpan(ms);
+}
+
 /** Whole MiB below 1024 MiB, otherwise GiB with one decimal. */
 export function formatBytes(bytes) {
   const mib = bytes / 1024 ** 2;
@@ -578,6 +591,95 @@ export function pressureRows(data) {
   });
 }
 
+// ---------------------------------------------------------------------------------------------
+// CPU clock and thermal throttling. Keep the wording in step with /stats in src/embeds.ts.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * One row per logical CPU, from /proc/stat (busy) and the CPU tree (clock and topology), in id
+ * order. A CPU gets the temperature of its physical core only where the topology says which core
+ * that is and exactly one "Core N" sensor matches: on a machine with more than one CPU package,
+ * every package has its own "Core 0", so nothing is matched there. A logical CPU number is not a
+ * core number: hyper-threads share a core, and core ids can have gaps.
+ */
+export function cpuRows(data) {
+  const now = data.live;
+  const clocks = new Map((now.cpuClock?.perCpu ?? []).map((cpu) => [cpu.id, cpu]));
+  const busy = new Map((now.cpuDetails?.perCore ?? []).map((core) => [core.id, core.percent]));
+  const packages = new Set((now.cpuClock?.perCpu ?? []).map((cpu) => cpu.packageId));
+  const onePackage = packages.size === 1 && !packages.has(null);
+  const sensors = new Map();
+  for (const sensor of now.temperatures)
+    sensors.set(sensor.label, sensors.has(sensor.label) ? null : sensor.celsius);
+  return [...new Set([...busy.keys(), ...clocks.keys()])]
+    .sort((a, b) => a - b)
+    .map((id) => {
+      const coreId = clocks.get(id)?.coreId ?? null;
+      const celsius =
+        onePackage && coreId !== null ? (sensors.get(`Core ${coreId}`) ?? null) : null;
+      return {
+        id,
+        percent: busy.get(id) ?? null,
+        mhz: clocks.get(id)?.mhz ?? null,
+        celsius,
+        hot: celsius !== null && celsius >= data.thermalWarnC,
+      };
+    });
+}
+
+/**
+ * "Clock 2,573 MHz on average, a recent estimate that moves with the load. Hardware range
+ * 800–3,300 MHz." The range does not break at its dash.
+ */
+export function clockSentence(data) {
+  const clock = data.live.cpuClock;
+  if (!clock || clock.averageMhz === null) return 'The CPU clock was not reported.';
+  const range =
+    clock.minMhz !== null && clock.maxMhz !== null
+      ? ` Hardware range ${formatCount(clock.minMhz)}–${WJ}${formatFrequency(clock.maxMhz)}.`
+      : '';
+  return `Clock ${formatFrequency(clock.averageMhz)} on average, a recent estimate that moves with the load.${range}`;
+}
+
+/** "2 core events and 1 package event", with the time spent throttled where it is known. */
+function throttleEvents(core, pkg, coreMs = null, packageMs = null) {
+  const part = (count, kind, ms) =>
+    `${plural(count, `${kind} event`)}${count && ms !== null ? ` (${formatDuration(ms)})` : ''}`;
+  const parts = [part(core, 'core', coreMs)];
+  if (pkg !== null) parts.push(part(pkg, 'package', packageMs));
+  return parts.join(' and ');
+}
+
+/** Throttle events the monitor counted lately; 0 when none, null when it cannot say yet. */
+export function recentThrottling(data) {
+  const recent = data.live.throttle?.recent;
+  if (!recent || recent.minutes < 1) return null;
+  return recent.coreEvents + (recent.packageEvents ?? 0);
+}
+
+/**
+ * Thermal throttling in words, since boot and over the last hour (or as long as the monitor has
+ * watched), and whether it is recent enough to flag.
+ */
+export function throttleSentence(data) {
+  const throttle = data.live.throttle;
+  if (!throttle) return { text: 'Thermal throttling was not reported.', hot: false };
+  if (!throttle.coreEvents && !throttle.packageEvents)
+    return { text: 'Thermal throttling: none since boot.', hot: false };
+  const boot = `${throttleEvents(throttle.coreEvents, throttle.packageEvents, throttle.coreMs, throttle.packageMs)} since boot`;
+  const recent = throttle.recent;
+  const count = recentThrottling(data);
+  if (count === null) return { text: `Thermal throttling: ${boot}.`, hot: false };
+  const span =
+    recent.minutes >= 60 ? 'the last hour' : `the last ${formatSpan(recent.minutes * MINUTE)}`;
+  return count
+    ? {
+        text: `Thermal throttling in ${span}: ${throttleEvents(recent.coreEvents, recent.packageEvents)}. Since boot: ${boot.replace(/ since boot$/, '')}.`,
+        hot: true,
+      }
+    : { text: `Thermal throttling: ${boot}; none in ${span}.`, hot: false };
+}
+
 /** Which current readings are past the same thresholds the verdicts use. */
 export function readingStates(data) {
   const reading = hottestReading(data);
@@ -588,6 +690,7 @@ export function readingStates(data) {
     memory: Boolean(now.memory && now.memory.percent >= MEMORY_SHORT_PERCENT),
     memoryStall: stall !== null && stall >= MEMORY_STALL_PERCENT,
     temperature: Boolean(reading && reading.celsius >= data.thermalWarnC),
+    throttled: Boolean(recentThrottling(data)),
   };
 }
 

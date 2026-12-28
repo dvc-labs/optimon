@@ -17,6 +17,7 @@ import {
   statsEmbed,
   storageRecoveryField,
   thermalEmbed,
+  throttleEmbed,
 } from './embeds.js';
 import { formatPercent, formatTemperature } from './format.js';
 import { LABELS } from './glossary.js';
@@ -34,6 +35,7 @@ import {
   MetricsCache,
   SAMPLE_INTERVAL_MS,
   ThermalWatch,
+  ThrottleWatch,
   type ThermalEvent,
 } from './monitoring.js';
 import type { AlertMessage, BotReporter, ChannelAccess } from './reporter.js';
@@ -49,7 +51,7 @@ import { VERSION } from './version.js';
 export const DELIVERY_TIMEOUT_MS = 50_000;
 /** Shutdown waits this long for in-flight work, then closes storage and Discord regardless. */
 export const SHUTDOWN_GRACE_MS = 5000;
-type AlertKind = 'thermal' | 'disk' | 'memory';
+type AlertKind = 'thermal' | 'disk' | 'memory' | 'throttle';
 
 export interface RuntimeGateway {
   applicationId(): string;
@@ -82,6 +84,7 @@ export class MonitorRuntime {
   readonly thermal = new ThermalWatch();
   readonly disk = new DiskWatch();
   readonly memory = new MemoryWatch();
+  readonly throttle = new ThrottleWatch();
   readonly cache: MetricsCache;
   private readonly context: CommandContext;
   private readonly heartbeat: ExternalHeartbeat;
@@ -127,7 +130,14 @@ export class MonitorRuntime {
       const snapshot = await options.collect();
       if (snapshot.unavailable.length)
         this.logger('metrics_unavailable', { readings: snapshot.unavailable });
-      return snapshot;
+      // Every reading, a command's too, moves the throttle baseline and gets the events of the
+      // last hour, so /stats, the dashboard and the alert agree.
+      return snapshot.throttle
+        ? {
+            ...snapshot,
+            throttle: { ...snapshot.throttle, recent: this.throttle.record(snapshot) },
+          }
+        : snapshot;
     }, now);
     this.context = {
       config,
@@ -333,7 +343,11 @@ export class MonitorRuntime {
       }
     }
     this.updateActivity(snapshot);
-    if (this.config.thermalAlerts) this.alert('thermal', this.thermal.observe(snapshot), snapshot);
+    if (this.config.thermalAlerts) {
+      this.alert('thermal', this.thermal.observe(snapshot), snapshot);
+      // Throttling is the CPU's own answer to heat, so the thermal setting covers it too.
+      this.alert('throttle', this.throttle.observe(snapshot), snapshot);
+    }
     if (this.config.diskAlerts) this.alert('disk', this.disk.observe(snapshot), snapshot);
     // Memory alerts need no setting: they read the meminfo the monitor reads anyway.
     this.alert('memory', this.memory.observe(snapshot), snapshot);
@@ -355,14 +369,18 @@ export class MonitorRuntime {
     // transition again, and a second send would duplicate it. hot/recovered stay in order because
     // a watch only reports 'recovered' after 'hot' was confirmed, and vice versa.
     if (!event || !this.ready || this.alerts.has(kind)) return;
-    const embed = { thermal: thermalEmbed, disk: diskEmbed, memory: memoryEmbed }[kind](
-      event,
-      snapshot,
-      this.config,
-    );
+    const episode = this.throttle.episode;
+    const embed =
+      kind === 'throttle'
+        ? throttleEmbed(event, snapshot, this.config, episode)
+        : { thermal: thermalEmbed, disk: diskEmbed, memory: memoryEmbed }[kind](
+            event,
+            snapshot,
+            this.config,
+          );
     // Warnings may mention the alert role; recoveries mention nobody.
     const message = {
-      text: alertText(kind, event, snapshot, this.config),
+      text: alertText(kind, event, snapshot, this.config, episode),
       mention: event === 'hot',
     };
     const delivery = this.track(this.deliverAlert(kind, event, embed, message)).finally(() => {

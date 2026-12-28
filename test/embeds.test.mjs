@@ -23,6 +23,7 @@ import {
   statsEmbed,
   storageRecoveryField,
   thermalEmbed,
+  throttleEmbed,
   uptimeEmbed,
   vibeEmbed,
   FOOTER,
@@ -35,21 +36,32 @@ import {
   MEMORY_WARN_PERCENT,
   THERMAL_WARN_C,
   THERMAL_RECOVER_C,
+  THROTTLE_QUIET_MINUTES,
 } from '../dist/monitoring.js';
 import { VERSION } from '../dist/version.js';
 import {
   config,
+  cpuClock,
   ownerId,
   pressure,
   snapshot,
   historySummary,
   telemetryStatus,
+  throttle,
 } from './fixtures.mjs';
 import { assertDiscordEmbed, field, plain } from './discord-limits.mjs';
 
 const DAY = 86400_000;
 const at = snapshot().capturedAt.getTime();
-const failures = { scheduled: 0, startup: 0, manual: 0, thermal: 0, disk: 0, memory: 0 };
+const failures = {
+  scheduled: 0,
+  startup: 0,
+  manual: 0,
+  thermal: 0,
+  disk: 0,
+  memory: 0,
+  throttle: 0,
+};
 const GIB = 1024 ** 3;
 /** Memory at a given share of 8 GiB in use. */
 function memoryAt(percent) {
@@ -138,6 +150,18 @@ test('every embed has the shared footer, a timestamp and Discord-valid field len
       snapshot({ memory: null, swap: null, memoryBreakdown: null }),
       cfg,
     ),
+    throttleHot: throttleEmbed(
+      'hot',
+      snapshot({ throttle: throttle({ core: 3, pkg: 1, coreMs: 1400, packageMs: 350 }) }),
+      cfg,
+      { startedAt: at - 120_000, lastAt: at, coreEvents: 3, packageEvents: 1 },
+    ),
+    throttleRecovered: throttleEmbed('recovered', data, cfg),
+    throttleUnreported: throttleEmbed(
+      'hot',
+      snapshot({ cpuClock: null, throttle: null, temperatures: [] }),
+      cfg,
+    ),
     diagnostics: diagnosticsEmbed(data, cfg, diagnostics()),
     deniedGuild: deniedEmbed('guild'),
     deniedOwner: deniedEmbed('owner'),
@@ -203,6 +227,26 @@ test('every embed stays within Discord limits in its largest form', () => {
       memory: [100, 100, 100],
       memoryFull: [100, 100, 100],
     }),
+    cpuClock: {
+      ...cpuClock(Array.from({ length: 128 }, () => 99999)),
+      perCpu: Array.from({ length: 128 }, (_, id) => ({
+        id: id + 4000,
+        packageId: 2 ** 31,
+        coreId: 2 ** 31,
+        mhz: 99999,
+      })),
+    },
+    throttle: throttle({
+      core: Number.MAX_SAFE_INTEGER,
+      pkg: Number.MAX_SAFE_INTEGER,
+      coreMs: Number.MAX_SAFE_INTEGER,
+      packageMs: Number.MAX_SAFE_INTEGER,
+      recent: {
+        coreEvents: Number.MAX_SAFE_INTEGER,
+        packageEvents: Number.MAX_SAFE_INTEGER,
+        minutes: 60,
+      },
+    }),
     unavailable: [
       'CPU usage',
       'Memory',
@@ -216,6 +260,8 @@ test('every embed stays within Discord limits in its largest form', () => {
       'CPU pressure',
       'Memory pressure',
       'I/O pressure',
+      'CPU clock',
+      'Thermal throttle counters',
     ],
   });
   const gaps = window(30, {
@@ -258,6 +304,7 @@ test('every embed stays within Discord limits in its largest form', () => {
     thermal: 999999,
     disk: 999999,
     memory: 999999,
+    throttle: 999999,
   };
   const embeds = {
     about: aboutEmbed(cfg, { pausedUntil: at + DAY, lastReportAt: at, failures: counters }),
@@ -273,6 +320,12 @@ test('every embed stays within Discord limits in its largest form', () => {
     thermal: thermalEmbed('hot', big, cfg),
     disk: diskEmbed('hot', big, cfg),
     memory: memoryEmbed('hot', big, cfg),
+    throttle: throttleEmbed('hot', big, cfg, {
+      startedAt: at,
+      lastAt: at,
+      coreEvents: Number.MAX_SAFE_INTEGER,
+      packageEvents: Number.MAX_SAFE_INTEGER,
+    }),
     diagnostics: diagnosticsEmbed(big, cfg, {
       ...diagnostics(),
       rss: 2 ** 40,
@@ -387,9 +440,14 @@ test('stats lead with short inline readings and name the hottest sensor that set
   );
   const detail = plain(field(result, 'CPU detail'));
   assert.match(detail, /^6 logical CPUs · I\/O wait 0\.5% · steal 0% · 1 runnable task\n```\n/);
+  // Busy and clock per logical CPU, beside the sensors; a dash where a CPU reported none.
   assert.match(
     detail,
-    /Busy +Temperature\nCPU 0 +3\.0% +Package 78\.0 °C\nCPU 1 +100% +Core 0 +76\.5 °C\nCPU 2 +– +Core 3 +81\.0 °C\n```$/,
+    /```\n +Busy +Clock +Temperature\nCPU 0 +3\.0% +2,573 MHz +Package +78\.0 °C\nCPU 1 +100% +– +Core 0 +76\.5 °C\nCPU 2 +– +– +Core 3 +81\.0 °C\n```$/,
+  );
+  assert.equal(
+    plain(field(result, 'CPU clock and thermal throttling')),
+    'Clock: 2,573 MHz on average, a recent estimate (hardware 800–3,300 MHz)\nThrottling: none since boot',
   );
   assert.ok(!result.fields.some((item) => item.name === 'Not reported'));
   // Pressure stall: one-minute averages, "all" only where it means something.
@@ -418,6 +476,65 @@ test('stats lead with short inline readings and name the hottest sensor that set
   assert.equal(field(partial, 'Not reported'), 'I/O pressure stall');
   const none = statsEmbed(snapshot({ pressure: null }), config()).toJSON();
   assert.ok(!none.fields.some((item) => item.name.startsWith('Pressure stall')));
+});
+
+test('stats give the CPU clock and thermal throttling since boot and lately, never a made-up zero', () => {
+  const name = 'CPU clock and thermal throttling';
+  const text = (overrides) =>
+    plain(field(statsEmbed(snapshot(overrides), config()).toJSON(), name));
+  const counted = { core: 3, pkg: 1, coreMs: 1400, packageMs: 350 };
+  assert.equal(
+    text({
+      throttle: throttle({ ...counted, recent: { coreEvents: 2, packageEvents: 0, minutes: 60 } }),
+    }),
+    'Clock: 2,573 MHz on average, a recent estimate (hardware 800–3,300 MHz)\n' +
+      'Throttling: 3 core events (1.4 s) and 1 package event (350 ms) since boot · **2 core events and 0 package events in the last hour**',
+  );
+  // A monitor that has run for 12 minutes cannot speak for the whole hour.
+  assert.match(
+    text({
+      throttle: throttle({ ...counted, recent: { coreEvents: 0, packageEvents: 0, minutes: 12 } }),
+    }),
+    /since boot · none in the last 12 min$/,
+  );
+  assert.match(
+    text({
+      throttle: throttle({ ...counted, recent: { coreEvents: 0, packageEvents: 0, minutes: 0 } }),
+    }),
+    /Throttling: 3 core events \(1\.4 s\) and 1 package event \(350 ms\) since boot$/,
+  );
+  // A CPU without package thermal status has no package counter: it is left out, not zero.
+  assert.match(
+    text({
+      throttle: throttle({ core: 3, pkg: null, coreMs: null, packageMs: null, recent: null }),
+    }),
+    /Throttling: 3 core events since boot$/,
+  );
+  assert.equal(
+    text({ cpuClock: cpuClock([null]), throttle: null }),
+    'Clock: Not reported\nThrottling: Not reported',
+  );
+  const hardware = text({ cpuClock: cpuClock([1200, 3300], { minMhz: null, maxMhz: null }) });
+  assert.match(hardware, /^Clock: 2,250 MHz on average, a recent estimate\n/);
+  // Without a clock the CPU table has no clock column; without the CPU tree there is no field.
+  const unclocked = statsEmbed(snapshot({ cpuClock: cpuClock([null]) }), config()).toJSON();
+  assert.doesNotMatch(field(unclocked, 'CPU detail'), /Clock/);
+  const none = statsEmbed(
+    snapshot({
+      cpuClock: null,
+      throttle: null,
+      unavailable: ['CPU clock', 'Thermal throttle counters'],
+    }),
+    config(),
+  ).toJSON();
+  assert.ok(!none.fields.some((item) => item.name === name));
+  assert.equal(field(none, 'Not reported'), 'CPU clock, Thermal throttle counters');
+  // The clock column follows the CPU tree's own ids, also where /proc/stat has none.
+  const extra = statsEmbed(
+    snapshot({ cpuClock: cpuClock([2573, 800]), cpuDetails: null }),
+    config(),
+  ).toJSON();
+  assert.match(plain(field(extra, 'CPU detail')), /CPU 0 +– +2,573 MHz[^\n]*\nCPU 1 +– +800 MHz/);
 });
 
 test('readings that round to 0 or 100 and sizes near 1 GiB print what the dashboard prints', () => {
@@ -449,8 +566,8 @@ test('readings that round to 0 or 100 and sizes near 1 GiB print what the dashbo
   );
   const detail = plain(field(result, 'CPU detail'));
   assert.match(detail, /I\/O wait 0% · steal 0%/);
-  assert.match(detail, /^CPU 0 +100% +Package 31\.0 °C$/m);
-  assert.match(detail, /^CPU 1 +99\.9%$/m);
+  assert.match(detail, /^CPU 0 +100% +2,573 MHz +Package 31\.0 °C$/m);
+  assert.match(detail, /^CPU 1 +99\.9% +–$/m);
   assert.equal(
     plain(field(vibeEmbed(edge, config()).toJSON(), 'The actual readings')),
     'CPU: 100%\nMemory: 0% used\nHottest CPU sensor: 31.0 °C · Package',
@@ -610,7 +727,15 @@ test('owner diagnostics group status into sections and count each failed channel
     reports: {
       pausedUntil: null,
       lastReportAt: null,
-      failures: { scheduled: 0, startup: 2, manual: 0, thermal: 1, disk: 3, memory: 4 },
+      failures: {
+        scheduled: 0,
+        startup: 2,
+        manual: 0,
+        thermal: 1,
+        disk: 3,
+        memory: 4,
+        throttle: 5,
+      },
     },
     historyStorage: telemetryStatus({ metricCount: 24969, firstAt: at - DAY }),
     dashboard: {
@@ -671,7 +796,20 @@ test('owner diagnostics group status into sections and count each failed channel
   const reports = plain(field(result, 'Reports and alerts'));
   assert.match(
     reports,
-    /Channel post failures: scheduled 0 · startup 2 · manual 0 · thermal 1 · disk 3 · memory 4/,
+    /Channel post failures: scheduled 0 · startup 2 · manual 0 · thermal 1 · disk 3 · memory 4 · throttle 5/,
+  );
+  assert.match(
+    reports,
+    /Throttle alerts: On · the first new throttle event warns; 30 minutes without one recovers/,
+  );
+  assert.match(
+    plain(
+      field(
+        diagnosticsEmbed(snapshot({ throttle: null }), config(), diagnostics()).toJSON(),
+        'Reports and alerts',
+      ),
+    ),
+    /Throttle alerts: Inactive \(throttle counters not reported\)/,
   );
   assert.match(reports, /Report channel: missing Embed Links/);
   assert.match(reports, /Scheduled reports: Every 60 minutes/);
@@ -714,8 +852,8 @@ test('owner diagnostics group status into sections and count each failed channel
   ).toJSON();
   assert.match(
     field(off, 'Reports and alerts'),
-    /Thermal alerts: Off\nDisk alerts: Off\nMemory alerts: On/,
-    'memory alerts have no setting',
+    /Thermal alerts: Off\nDisk alerts: Off\nThrottle alerts: Off\nMemory alerts: On/,
+    'memory alerts have no setting; throttle alerts follow the thermal setting',
   );
   assert.match(field(off, 'Reports and alerts'), /Report channel: not found as a text channel/);
 });
@@ -952,7 +1090,7 @@ test('about and help follow the configuration: host name, cadence, pause end and
     assert.ok(text.includes(`\`/${command}\``), `/help lists /${command}`);
   assert.match(
     field(owner, 'Live readings'),
-    /load, temperatures, pressure stall, disk and per-CPU detail/,
+    /load, temperatures, CPU clock and throttling, pressure stall, disk and per-CPU detail/,
   );
   assert.ok(owner.fields.some((item) => item.name === 'Owner only · private replies'));
   assert.match(field(owner, 'How monitoring works'), /10-second cooldown per person/);
@@ -1135,6 +1273,74 @@ test('alerts start with Warning or Recovered and carry a plain-text line for not
     'Not reported',
   );
   assert.match(field(both.toJSON(), 'Scope'), /pressure stall information/);
+});
+
+test('a throttle alert names the events of its episode, what to check and when it recovers', () => {
+  const cfg = config();
+  const throttled = snapshot({
+    temperatures: [{ label: 'Package id 0', celsius: 99 }],
+    throttle: throttle({
+      core: 5,
+      pkg: 2,
+      coreMs: 2140,
+      packageMs: 610,
+      recent: { coreEvents: 2, packageEvents: 1, minutes: 60 },
+    }),
+  });
+  const episode = { startedAt: at - 120_000, lastAt: at, coreEvents: 2, packageEvents: 1 };
+  const warning = throttleEmbed('hot', throttled, cfg, episode).toJSON();
+  assert.equal(warning.title, 'Warning · CPU throttling');
+  assert.equal(warning.color, STATUS_COLORS.warn);
+  assert.equal(
+    plain(warning.description),
+    `The CPU on **optiplex** slowed itself down to stay within its thermal limits: **2 core events and 1 package event** since <t:${(at - 120_000) / 1000}:t>.`,
+  );
+  assert.equal(plain(field(warning, 'Hottest CPU sensor')), '99.0 °C · Package');
+  assert.equal(plain(field(warning, 'CPU clock')), '2,573 MHz average');
+  assert.match(
+    plain(field(warning, 'Thermal throttling')),
+    /^5 core events \(2\.1 s\) and 2 package events \(610 ms\) since boot · \*\*2 core events and 1 package event in the last hour\*\*$/,
+  );
+  assert.match(field(warning, 'What to check'), /cannot read the fan speed, so check the airflow/);
+  assert.match(field(warning, 'What to check'), /PROCHOT/);
+  assert.match(
+    field(warning, 'About this alert'),
+    /One warning per episode, and a recovery after 30 minutes without new events\. No one is mentioned\./,
+  );
+  const recovered = throttleEmbed(
+    'recovered',
+    throttled,
+    config({ ALERT_ROLE_ID: '444444444444444444' }),
+  ).toJSON();
+  assert.equal(recovered.title, 'Recovered · CPU throttling');
+  assert.equal(recovered.color, STATUS_COLORS.ok);
+  assert.equal(
+    plain(recovered.description),
+    `No new thermal throttling on **optiplex** for **${THROTTLE_QUIET_MINUTES} minutes**.`,
+  );
+  assert.ok(!recovered.fields.some((item) => item.name === 'What to check'));
+  assert.match(field(recovered, 'About this alert'), /Warnings mention the alert role/);
+  assert.equal(
+    alertText('throttle', 'hot', throttled, cfg, episode),
+    'Warning: optiplex CPU throttled to stay within its thermal limits: 2 core events and 1 package event.',
+  );
+  // Without an episode (it cannot happen in the runtime) the last hour stands in.
+  assert.equal(
+    alertText('throttle', 'hot', throttled, cfg),
+    'Warning: optiplex CPU throttled to stay within its thermal limits: 2 core events and 1 package event.',
+  );
+  assert.equal(
+    alertText('throttle', 'recovered', throttled, cfg),
+    'Recovered: optiplex CPU has not throttled for 30 minutes.',
+  );
+  const unreported = throttleEmbed(
+    'hot',
+    snapshot({ cpuClock: null, throttle: null }),
+    cfg,
+  ).toJSON();
+  assert.equal(field(unreported, 'CPU clock'), 'Not reported');
+  assert.equal(field(unreported, 'Thermal throttling'), 'Not reported');
+  assert.match(unreported.description, /\*\*new events\*\*\.$/);
 });
 
 test('a full audit page shows mentions and readable outcomes, never command arguments', () => {

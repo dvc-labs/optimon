@@ -428,8 +428,9 @@ test('new live details preserve measured zero, unknown per-core values and optio
   assert.equal(ui.element('disk-unit').textContent, 'MiB');
   assert.match(ui.element('cpu-detail-note').textContent, /I\/O wait 0%.*Steal not reported/);
   const cores = ui.element('cpu-core-rows').children;
+  assert.equal(cores[0].children[0].textContent, 'CPU 0');
   assert.equal(cores[0].children[1].textContent, '0%');
-  assert.equal(cores[1].children[1].textContent, 'not reported');
+  assert.equal(cores[1].children[1].textContent, '–');
   assert.match(ui.element('process-note').textContent, /^0 runnable tasks/);
   assert.equal(ui.element('memory-detail-rows').children[0].children[1].textContent, '0\u00a0MiB');
   payload = reading(0, { disk: null });
@@ -469,6 +470,88 @@ test('pressure stall keeps a measured zero, shows a dash for what was not report
   await ui.poll();
   assert.deepEqual(rows(), []);
   assert.match(ui.element('pressure-note').textContent, /^Pressure stall was not reported\./);
+});
+
+test('the CPU detail gives each CPU its clock and its core temperature, and names recent throttling', async (t) => {
+  const throttle = (recent) => ({
+    coreEvents: 3,
+    packageEvents: 1,
+    coreMs: 1400,
+    packageMs: 350,
+    recent,
+  });
+  let payload = reading(0, {
+    cpuDetails: {
+      iowaitPercent: 0,
+      stealPercent: 0,
+      perCore: [
+        { id: 0, percent: 1 },
+        { id: 1, percent: 0 },
+        { id: 2, percent: 7.5 },
+      ],
+    },
+    // Hyper-threads 0 and 1 share core 0; cpu2 sits on core 4.
+    cpuClock: {
+      perCpu: [
+        { id: 0, packageId: 0, coreId: 0, mhz: 2573 },
+        { id: 1, packageId: 0, coreId: 0, mhz: 800 },
+        { id: 2, packageId: 0, coreId: 4, mhz: null },
+      ],
+      averageMhz: 1687,
+      minMhz: 800,
+      maxMhz: 3300,
+    },
+    throttle: throttle({ coreEvents: 0, packageEvents: 0, minutes: 60 }),
+    temperatures: [
+      { label: 'Package id 0', celsius: 40 },
+      { label: 'Core 0', celsius: 38 },
+      { label: 'Core 4', celsius: 82 },
+    ],
+  });
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload),
+  );
+  const rows = () =>
+    ui.element('cpu-core-rows').children.map((row) => row.children.map((cell) => cell.textContent));
+  assert.deepEqual(rows(), [
+    ['CPU 0', '1.0%', `2,573${NBSP}MHz`, `38.0${NBSP}°C`],
+    ['CPU 1', '0%', `800${NBSP}MHz`, `38.0${NBSP}°C`],
+    ['CPU 2', '7.5%', '–', `82.0${NBSP}°C`],
+  ]);
+  const hot = ui.element('cpu-core-rows').children[2];
+  assert.equal(hot.dataset.hot, 'true');
+  assert.equal(hot.children[3].children[0].textContent, ', above warning');
+  assert.equal(hot.children[0].scope, 'row');
+  assert.equal(
+    ui.element('cpu-clock-note').textContent,
+    `Clock 1,687${NBSP}MHz on average, a recent estimate that moves with the load. Hardware range 800–${WJ}3,300${NBSP}MHz.`,
+  );
+  assert.equal(
+    ui.element('cpu-throttle-note').textContent,
+    `Thermal throttling: 3 core events (1.4${NBSP}s) and 1 package event (350${NBSP}ms) since boot; none in the last hour.`,
+  );
+  assert.equal(ui.element('cpu-throttle-note').dataset.hot, 'false');
+  assert.equal(ui.element('row-cpu').dataset.state, 'ok');
+  assert.equal(ui.element('cpu-context').textContent, '6 logical CPUs');
+  // Throttling in the last hour: in words in the CPU row and the detail, and in colour.
+  payload = reading(0, { throttle: throttle({ coreEvents: 2, packageEvents: 0, minutes: 60 }) });
+  await ui.poll();
+  assert.equal(ui.element('row-cpu').dataset.state, 'hot');
+  assert.equal(ui.element('cpu-context').textContent, '6 logical CPUs · throttled lately');
+  assert.match(
+    ui.element('cpu-throttle-note').textContent,
+    /^Thermal throttling in the last hour: 2 core events and 0 package events\./,
+  );
+  assert.equal(ui.element('cpu-throttle-note').dataset.hot, 'true');
+  // An older export without the CPU tree or counters: no guessed core, and the page says so.
+  payload = reading(0, {
+    cpuDetails: { iowaitPercent: 0, stealPercent: 0, perCore: [{ id: 0, percent: 4 }] },
+  });
+  await ui.poll();
+  assert.deepEqual(rows(), [['CPU 0', '4.0%', '–', '–']]);
+  assert.equal(ui.element('cpu-clock-note').textContent, 'The CPU clock was not reported.');
+  assert.equal(ui.element('cpu-throttle-note').textContent, 'Thermal throttling was not reported.');
+  assert.equal(ui.element('row-cpu').dataset.state, 'ok');
 });
 
 test('stalled memory is named in words as well as colour', async (t) => {

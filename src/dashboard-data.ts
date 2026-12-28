@@ -1,5 +1,11 @@
 import type { MonitoringAvailability } from './availability.js';
-import type { CpuDetails, MemoryBreakdown, PressureAverages } from './metrics.js';
+import type {
+  CpuClock,
+  CpuDetails,
+  MemoryBreakdown,
+  PressureAverages,
+  ThrottleRecent,
+} from './metrics.js';
 /** The only data contract allowed across the public/private container boundary. */
 export const PUBLIC_SCHEMA = 1;
 export const PUBLIC_FILE_LIMIT = 256 * 1024;
@@ -62,6 +68,14 @@ export interface PublicPressureSet {
   memory: PublicPressure | null;
   io: PublicPressure | null;
 }
+/** Thermal throttling since boot, and as the monitor counted it lately; no per-core counters. */
+export interface PublicThrottle {
+  coreEvents: number;
+  packageEvents: number | null;
+  coreMs: number | null;
+  packageMs: number | null;
+  recent: ThrottleRecent | null;
+}
 interface PublicMemory {
   total: number;
   used: number;
@@ -90,6 +104,8 @@ export interface PublicData {
     memoryBreakdown: MemoryBreakdown | null;
     disk: PublicMemory | null;
     pressure: PublicPressureSet | null;
+    cpuClock: CpuClock | null;
+    throttle: PublicThrottle | null;
   };
   history: PublicHistory | null;
 }
@@ -219,6 +235,54 @@ function pressureSet(value: unknown): PublicPressureSet | null {
     io: pressure(v.io, true),
   };
 }
+function integer(value: unknown, min: number, max: number): number {
+  const number = numeric(value, min, max);
+  if (!Number.isInteger(number)) throw new Error('InvalidPublicData');
+  return number;
+}
+function nullableInteger(value: unknown, min: number, max: number): number | null {
+  return value === undefined || value === null ? null : integer(value, min, max);
+}
+/** A clock in whole MHz between 1 MHz and 100 GHz. */
+const clock = (value: unknown) => nullableInteger(value, 1, 100_000);
+/** Absent from older writers. At most 128 CPUs, each with its topology ids and clock. */
+function cpuClock(value: unknown): CpuClock | null {
+  if (value === undefined || value === null) return null;
+  const v = object(value);
+  if (!Array.isArray(v.perCpu) || v.perCpu.length > 128) throw new Error('InvalidPublicData');
+  return {
+    perCpu: v.perCpu.map((raw) => {
+      const cpu = object(raw);
+      return {
+        id: integer(cpu.id, 0, 4095),
+        packageId: nullableInteger(cpu.packageId, 0, 2 ** 31),
+        coreId: nullableInteger(cpu.coreId, 0, 2 ** 31),
+        mhz: clock(cpu.mhz),
+      };
+    }),
+    averageMhz: clock(v.averageMhz),
+    minMhz: clock(v.minMhz),
+    maxMhz: clock(v.maxMhz),
+  };
+}
+/** Absent from older writers. Counts since boot, and the monitor's own recent count. */
+function throttle(value: unknown): PublicThrottle | null {
+  if (value === undefined || value === null) return null;
+  const v = object(value);
+  const count = (raw: unknown) => integer(raw, 0, Number.MAX_SAFE_INTEGER);
+  const recent = v.recent === undefined || v.recent === null ? null : object(v.recent);
+  return {
+    coreEvents: count(v.coreEvents),
+    packageEvents: v.packageEvents === null ? null : count(v.packageEvents),
+    coreMs: v.coreMs === null ? null : count(v.coreMs),
+    packageMs: v.packageMs === null ? null : count(v.packageMs),
+    recent: recent && {
+      coreEvents: count(recent.coreEvents),
+      packageEvents: recent.packageEvents === null ? null : count(recent.packageEvents),
+      minutes: integer(recent.minutes, 0, 60),
+    },
+  };
+}
 /** Reconstruct, never forward arbitrary properties from the writer or a future schema. */
 export function parsePublicHistory(value: unknown): PublicHistory {
   const v = object(value);
@@ -303,6 +367,8 @@ export function parsePublicData(value: unknown): PublicData {
       memoryBreakdown: breakdown(live.memoryBreakdown),
       disk: memory(live.disk ?? null),
       pressure: pressureSet(live.pressure),
+      cpuClock: cpuClock(live.cpuClock),
+      throttle: throttle(live.throttle),
     },
     history: v.history === null ? null : parsePublicHistory(v.history),
   };

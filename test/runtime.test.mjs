@@ -7,7 +7,7 @@ import { DiscordConnection } from '../dist/discord-connection.js';
 import { TelemetryStore } from '../dist/telemetry.js';
 import { querySummary, queryComparison } from '../dist/history-query.js';
 import { queryAvailability } from '../dist/availability.js';
-import { config, ownerId, snapshot } from './fixtures.mjs';
+import { config, ownerId, snapshot, throttle } from './fixtures.mjs';
 
 function deferred() {
   let resolve;
@@ -341,6 +341,94 @@ test('memory alerts need no setting, retry failed delivery and continue during a
   assert.ok(f.logs.some((entry) => entry.event === 'memory_notification_sent'));
 });
 
+/** A runtime whose collector reports `core` throttle events since boot on one core. */
+async function throttling(t, config) {
+  let core = 4;
+  const published = [];
+  const f = await fixture(t, {
+    config,
+    options: {
+      collect: async () => {
+        const counted = throttle({ core, pkg: 0, coreMs: core * 10, recent: null });
+        return snapshot({ capturedAt: new Date(f.now()), throttle: counted });
+      },
+      publisher: { publishLive: async (value) => published.push(value) },
+    },
+  });
+  return { f, published, throttle: (value) => (core = value) };
+}
+
+test('throttle alerts warn once per episode, retry failed delivery and recover after a quiet half hour', async (t) => {
+  const { f, published, throttle: set } = await throttling(t);
+  await boot(f);
+  const send = f.reporter.send;
+  let reject = true;
+  const texts = [];
+  f.reporter.send = async (embed, options) => {
+    if (embed.toJSON().title.includes('throttling') && reject) throw new Error('private failure');
+    texts.push(options?.alert);
+    await send(embed);
+  };
+  // Events from before the monitor started set the baseline; only a rise is news.
+  assert.equal(f.runtime.throttle.episode, null);
+  set(6);
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(f.runtime.throttle.active, false);
+  assert.equal(f.runtime.reports.failures.throttle, 1);
+  assert.ok(f.logs.some((entry) => entry.event === 'throttle_notification_failed'));
+  assert.ok(!JSON.stringify(f.logs).includes('private failure'));
+  reject = false;
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(f.runtime.throttle.active, true);
+  assert.equal(f.sent.at(-1).title, 'Warning · CPU throttling');
+  assert.deepEqual(texts.at(-1), {
+    text: 'Warning: optiplex CPU throttled to stay within its thermal limits: 2 core events and 0 package events.',
+    mention: true,
+  });
+  // The public export carries the events of the last hour, counted by the monitor.
+  assert.deepEqual(published.at(-1).throttle.recent, {
+    coreEvents: 2,
+    packageEvents: 0,
+    minutes: 2,
+  });
+  const warnings = f.sent.length;
+  set(9);
+  // The new events land in the first of these readings; the last is 29 minutes after it.
+  for (let minute = 0; minute < 30; minute++) {
+    f.advance();
+    await f.jobs[0].task();
+  }
+  assert.equal(f.sent.length, warnings, 'more throttling in the episode does not warn again');
+  assert.equal(f.runtime.throttle.episode.coreEvents, 5);
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(f.runtime.throttle.active, false);
+  assert.equal(f.sent.at(-1).title, 'Recovered · CPU throttling');
+  assert.equal(texts.at(-1).mention, false, 'recoveries mention nobody');
+  assert.ok(f.logs.some((entry) => entry.event === 'throttle_notification_sent'));
+  // /stats reads the same count from the shared snapshot; the monitor has watched 33 minutes.
+  const stats = f.interaction('stats');
+  await f.runtime.dispatch(stats);
+  const reply = stats.calls.find(([kind]) => kind === 'edit')[1].embeds[0].toJSON();
+  assert.match(
+    reply.fields.find((field) => field.name === 'CPU clock and thermal throttling').value,
+    /9 core events \(90\sms\) and 0 package events since boot · \*\*5 core events and 0 package events in the last 33\smin\*\*/,
+  );
+});
+
+test('throttle alerts follow THERMAL_ALERTS_ENABLED, while the recent count is still kept', async (t) => {
+  const { f, published, throttle: set } = await throttling(t, { THERMAL_ALERTS_ENABLED: 'false' });
+  await boot(f);
+  set(8);
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(f.runtime.throttle.active, false);
+  assert.ok(!f.sent.some((embed) => embed.title.includes('throttling')));
+  assert.equal(published.at(-1).throttle.recent.coreEvents, 4);
+});
+
 test('sampling starts before Discord setup; ready wiring registers and posts only once', async (t) => {
   const f = await fixture(t);
   await Promise.all([f.runtime.start(), f.runtime.start()]);
@@ -414,7 +502,7 @@ test('thermal send failures have dedicated logs and diagnostic counters and retr
   const fields = diagnostics.calls[1][1].embeds[0].toJSON().fields;
   assert.match(
     fields.find((field) => field.name === 'Reports and alerts').value,
-    /Channel post failures: scheduled 0 · startup 0 · manual 0 · thermal 2 · disk 0 · memory 0/,
+    /Channel post failures: scheduled 0 · startup 0 · manual 0 · thermal 2 · disk 0 · memory 0 · throttle 0/,
   );
   await f.jobs[1].task();
   assert.equal(f.sent.at(-1).title, 'Host snapshot');

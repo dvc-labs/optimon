@@ -66,6 +66,24 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   (`#7d/memoryStall`) and a table column. The public history export gains this series
   and the time of its first reading. Readings from before it was archived have none, and
   charts show that time as not recorded yet, not as a gap or a zero.
+- CPU clock and thermal throttling, from a new read-only bind of the host's
+  `/sys/devices/system/cpu` at `/host-metrics/cpu`, in `compose.yaml` and
+  `compose.disk.yaml` alike. The bot reads only an allowlist of files in it: each CPU's
+  `scaling_cur_freq`, the hardware range, the topology ids and the kernel's thermal throttle
+  counters. `/stats` shows the average clock and the hardware range, each CPU's clock beside
+  its busy share, and the throttle events since boot and in the last hour. The dashboard's CPU
+  detail shows the same, with each CPU beside the temperature of its own physical core,
+  matched through the topology, and the CPU row says "throttled lately" when the CPU
+  throttled in the last hour. A virtual machine or a CPU without these files gets "not
+  reported", never zero. The public export gains the clock, the topology ids and the
+  throttle counts, not the per-core counters. The path has no setting; the image has an
+  empty placeholder for it.
+- Throttle alerts in the report channel: the first new thermal throttle event between two
+  readings posts a warning at once, and 30 minutes without a new one a recovery, so one
+  episode posts one warning however often the CPU throttles within it. The notice names the
+  events, the hottest sensor and the clock, and says to check the airflow, as Optimon cannot
+  read the fan speed. `THERMAL_ALERTS_ENABLED` covers them, and `/diagnostics` shows their
+  state and counts failed throttle posts.
 
 ### Changed
 
@@ -109,6 +127,11 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   image still opens, reads and writes the archive after a rollback. Backup verification
   range-checks the column when it exists and still accepts backups without it. The
   `/history` picker description and `/help` mention memory stall.
+- The dashboard's per-CPU table names its rows "CPU N" instead of "Core N": a logical CPU is
+  not a physical core on every machine. It has column headings, and a dash for a busy share
+  that was not reported, as in the pressure stall table.
+- The `ALERT_ROLE_ID` row in the README says that every warning mentions the role, not only
+  thermal and disk warnings.
 - The temperature bar on the dashboard spans 0–100 °C instead of ending at the warning
   level, and a small orange mark shows the warning level on it. The bar is labelled with
   its range and gives the temperature as its value text instead of a share of the
