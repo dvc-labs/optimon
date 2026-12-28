@@ -121,11 +121,21 @@ test('command registration exposes a bounded set of options and defaults owner c
   const pause = definitions.find((command) => command.name === 'pause').options[0];
   assert.equal(pause.min_value, 5);
   assert.equal(pause.max_value, 1440);
-  const hours = definitions.find((command) => command.name === 'history').options[0];
-  assert.deepEqual(
-    hours.choices.map((choice) => choice.value),
-    [1, 6, 24, 168, 720, 8760],
-  );
+  for (const name of ['history', 'compare']) {
+    const window = definitions.find((command) => command.name === name).options[0];
+    assert.equal(window.name, 'window', 'the option offers hours and days, so it is not "hours"');
+    assert.deepEqual(
+      window.choices.map((choice) => [choice.name, choice.value]),
+      [
+        ['1 hour', 1],
+        ['6 hours', 6],
+        ['24 hours', 24],
+        ['7 days', 168],
+        ['30 days', 720],
+        ['365 days', 8760],
+      ],
+    );
+  }
 });
 
 test('owner commands are not registered without ADMIN_ID, and earlier ones are retired', async () => {
@@ -346,6 +356,30 @@ test('about, help, history and Discord ping work without host readings', async (
   }
 });
 
+test('history and compare read the window option in hours', async () => {
+  const { context, interaction } = harness();
+  const asked = [];
+  context.archive.summary = async (minutes) => {
+    asked.push(['summary', minutes]);
+    return historySummary({ minutes });
+  };
+  context.archive.compare = async (minutes) => {
+    asked.push(['compare', minutes]);
+    return { current: historySummary({ minutes }), previous: historySummary({ minutes }) };
+  };
+  context.cooldown = new Cooldown(0);
+  await handleCommand(interaction('history'), context);
+  await handleCommand(interaction('history', { window: 8760 }), context);
+  await handleCommand(interaction('compare'), context);
+  await handleCommand(interaction('compare', { window: 168 }), context);
+  assert.deepEqual(asked, [
+    ['summary', 60],
+    ['summary', 525600],
+    ['compare', 1440],
+    ['compare', 10080],
+  ]);
+});
+
 test('every owner reply is private and only the explicit snapshot command posts publicly', async () => {
   for (const command of ['diagnostics', 'snapshot', 'pause', 'resume', 'audit']) {
     const { context, interaction, sent } = harness();
@@ -459,4 +493,6 @@ test('the README command tables match the picker descriptions and mark every own
     );
   }
   assert.equal(publicRows.size + ownerRows.size, commandDefinitions().length);
+  for (const name of ['history', 'compare'])
+    assert.match(section, new RegExp(`\`/${name} window:`), 'examples use the window option');
 });

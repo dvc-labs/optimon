@@ -80,7 +80,7 @@ export function commandDefinitions(options: { owner?: boolean } = {}): SlashComm
     if (name === 'history' || name === 'compare')
       command.addIntegerOption((option) =>
         option
-          .setName('hours')
+          .setName('window')
           .setDescription(`Time window (default: ${name === 'compare' ? '24 hours' : '1 hour'}).`)
           .addChoices(
             { name: '1 hour', value: 1 },
@@ -216,13 +216,13 @@ export async function handleCommand(
     case 'history':
       return edit(
         historyEmbed(
-          await context.archive.summary((interaction.options.getInteger('hours') ?? 1) * 60),
+          await context.archive.summary((interaction.options.getInteger('window') ?? 1) * 60),
         ),
       );
     case 'compare':
       return edit(
         comparisonEmbed(
-          await context.archive.compare((interaction.options.getInteger('hours') ?? 24) * 60),
+          await context.archive.compare((interaction.options.getInteger('window') ?? 24) * 60),
         ),
       );
     case 'outages': {

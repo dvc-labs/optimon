@@ -31,8 +31,8 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 | `/stats` | Live CPU, memory, swap, load, temperatures, disk and per-CPU detail. |
 | `/uptime` | Host and monitor uptimes, boot time and 7/30-day monitoring coverage. |
 | `/outages days:7` | Recent monitoring gaps, with 7/30-day coverage. Choose 7 or 30 days. |
-| `/history hours:1` | CPU, memory and temperature trends over a chosen window. Choices: 1, 6 or 24 hours, or 7, 30 or 365 days. |
-| `/compare hours:24` | Compare a window with the window just before it. Same choices as `/history`. |
+| `/history window:1 hour` | CPU, memory and temperature trends over a chosen window. Choices: 1, 6 or 24 hours, or 7, 30 or 365 days. |
+| `/compare window:24 hours` | Compare a window with the window just before it. Same choices as `/history`. |
 | `/ping` | Discord gateway and API latency. |
 | `/vibe` | A playful take on the current readings. |
 | `/help` | Commands, sampling and alerts, as a private reply. |
