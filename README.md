@@ -51,13 +51,11 @@ all three public IDs are required explicitly; the Compose file has no personal I
 | --- | --- |
 | `DISCORD_TOKEN` | Required bot token from Developer Portal → Bot. Secret. |
 | `APPLICATION_ID` | Required application ID. |
-| `CLIENT_ID` | Optional alias for `APPLICATION_ID`. If both are set, they must match; Compose still requires `APPLICATION_ID`. |
 | `GUILD_ID` | Discord server ID for command registration and report delivery. |
 | `CHANNEL_ID` | Reporting channel ID within that server. |
 | `ADMIN_ID` | Optional **Discord user ID** allowed to use owner controls; blank disables them. |
 | `AUDIT_RETENTION_DAYS` | Command records expire after `90` days; `0` keeps them indefinitely. |
 | `HOST_NAME` | Display name; defaults to `optiplex`. |
-| `STATS_INTERVAL_MINUTES` | Defaults to `60`; allowed range `1`–`1440`. |
 | `THERMAL_ALERTS_ENABLED` | `true` by default; set `false` to disable thermal notices. |
 | `HEARTBEAT_URL` | Optional secret HTTPS ping URL; blank disables external monitoring. |
 | `DASHBOARD_PUBLIC_URL` | HTTPS dashboard origin; required by both home Compose services, and used for `/about` and `/help` links. Optional only when running the bot outside Compose. |

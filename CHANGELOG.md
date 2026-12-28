@@ -43,6 +43,9 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
 
 - Two unused preview images from `.github/`. Nothing referenced them, and the
   dashboard preview showed v0.3.0.
+- The `CLIENT_ID` alias for `APPLICATION_ID` and the `STATS_INTERVAL_MINUTES` setting.
+  Snapshot posts run every 60 minutes. Both variables are ignored if they are still set,
+  and Coolify stops listing them once the Compose files no longer pass them.
 
 ### Security
 
