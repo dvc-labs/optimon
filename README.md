@@ -94,8 +94,8 @@ history interval starts only after successful publication.
 
 ### Monitoring gaps and availability
 
-`/outages` and `/uptime`, plus the dashboard, derive gaps from the existing timestamp
-archive in the read-only worker. No schema migration or new outage table is needed.
+`/outages` and `/uptime`, plus the dashboard, derive gaps from the timestamp archive
+in the read-only worker. Gaps are not stored; there is no separate outage table.
 A gap exceeds **210 seconds** between archived samples, or from the last sample to
 query time. Missing duration begins **90 seconds** after the preceding sample and
 is clipped to the selected window; only the five most recent extended gaps are returned.
@@ -123,21 +123,21 @@ boot count. Historical gaps cannot retrospectively be assigned a cause.
 
 The dashboard labels availability with its history-export time (normally within
 five minutes). These summaries are historical, and cannot keep observing a host
-after it goes off. The always-on observer/ten-minute offline timer remains deferred.
+after it goes off. There is no always-on observer or ten-minute offline timer.
 
 ### Additional live metrics
 
-The existing `/proc/stat` and `/proc/meminfo` mounts supply per-core CPU busy,
+The `/proc/stat` and `/proc/meminfo` mounts supply per-core CPU busy,
 I/O wait, steal, runnable tasks (threads), boot time and memory counters. Load per logical
-CPU is derived from the existing load/CPU readings. Per-core export is bounded at
+CPU is derived from the load and CPU readings. Per-core export is bounded at
 128 rows. A decreasing/invalid I/O wait counter becomes unavailable, not zero.
-Memory categories overlap and must not be added as independent slices. These new
-details are live-only; the durable archive remains CPU busy, memory percentage and
-hottest CPU temperature, with its existing retention and backup format.
+Memory categories overlap and must not be added as independent slices. These
+details are live-only; the durable archive keeps CPU busy, memory percentage and
+hottest CPU temperature.
 
 ### Optional root filesystem space and disk alerts
 
-The default `compose.yaml` needs no new host paths. To enable disk metrics, prepare
+The default `compose.yaml` collects no disk metrics. To enable them, prepare
 an **empty directory on the root filesystem** on **optiplex**:
 
 ```bash
@@ -177,14 +177,15 @@ CI cannot establish where a particular host directory resides.
 
 ## Persistent history
 
-The existing **local Docker volume** `history-data` stores `/app/data/optiplex.sqlite`.
+The **local Docker volume** `history-data` stores `/app/data/optiplex.sqlite`.
 SQLite WAL mode, full synchronous commits and a **250 ms busy timeout** support
 concurrent readers without rewriting the whole archive every minute. Do not put
 this database on NFS, SMB or another network filesystem. Run one bot instance per volume.
 
 Command audit rows expire after **90 days** by default, checked at startup and
 about hourly; background cleanup failures retry after 15 minutes. The writer
-enables secure deletion for future pruning. Set `AUDIT_RETENTION_DAYS=0` before upgrading to retain them indefinitely.
+enables secure deletion for future pruning. Set `AUDIT_RETENTION_DAYS=0` before the first
+start to keep them indefinitely.
 Metrics remain indefinite. The legacy JSON reader stays available for skipped upgrades.
 
 ## Backups and recovery
@@ -208,9 +209,9 @@ sample while connected to Discord; no metrics are sent. Redirects are refused.
 Pausing reports keeps these pings and thermal alerts running. Treat this as a
 **bot + sampling + Discord availability check**: a Discord outage also stops pings.
 Docker restarts an exited process; marking a running container unhealthy does not
-restart it. This release adds no automatic hung-process watchdog. An independent
+restart it. There is no automatic hung-process watchdog. An independent
 host/network check can distinguish a host outage from a Discord-only failure.
-The container health check now measures a fresh **sampling loop**, independently
+The container health check measures a fresh **sampling loop**, independently
 of Discord. A Discord outage therefore does not make the working sampler unhealthy;
 the external heartbeat remains the combined bot/Discord check described above.
 

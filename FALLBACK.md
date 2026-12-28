@@ -26,16 +26,16 @@ Discord credentials, database, host sensor mounts or persistent volume.
 | The home service returns | The fallback checks every 30 seconds while visible and returns to `/` only after a fresh, real sample is available. |
 
 An unreachable service cannot prove the machine was powered off. No zero-valued
-samples, pretend temperatures or growing uptime are generated. This first fallback
+samples, pretend temperatures or growing uptime are generated. The fallback
 does not copy the archive: history remains on optiplex and cannot be loaded by a new
 visitor while that machine is off. It is not a backup or a second monitoring bot.
 
-## 1. Upgrade the existing home resource
+## 1. Check the home resource
 
-Deploy the latest `main` to the existing Optimon resource on **optiplex** using its
-existing `compose.yaml`, branch, credentials and local history volume. This adds
-the availability handling and an origin-identification header; there is no schema
-migration. Keep the existing home tunnel running.
+The fallback relies on two parts of the home dashboard: its availability handling
+and its origin-identification header. Run the Optimon resource on **optiplex** from a
+current `main`, with its `compose.yaml`, branch, credentials and local history volume.
+The fallback needs no schema migration. Keep the home tunnel running.
 
 For `DASHBOARD_PUBLIC_URL` and
 `DASHBOARD_TLS_HOST_PATH`, enable **Available at Buildtime**
@@ -63,15 +63,15 @@ Keep the existing **dashboard CNAME pointing to the home tunnel UUID**. Do not a
 another A/CNAME for `dashboard`, change the home IP or duplicate its tunnel token
 on the VPS. The fallback hostname is the Worker's backend address.
 
-An environment variable avoids publishing the address in new source, but it does
-not make an IP a credential or erase it from earlier Git commits/DNS history.
+Keeping the address in an environment variable keeps it out of the source, but it
+does not make an IP a secret: DNS history and earlier Git commits can still reveal it.
 If the VPS should accept web traffic only through Cloudflare, allow Cloudflare's
 [current IPv4 and IPv6 ranges](https://www.cloudflare.com/ips/) and any required
 trusted sources on ports 80/443, then block other sources. Apply this to the VPS,
 including Docker-published traffic (a provider firewall is one option); ordinary
 UFW INPUT rules alone may not filter Docker's forwarding path. Check the existing
 Coolify sites, certificate renewal method and Tailscale management path before
-changing the shared VPS firewall. This PR does not change those rules.
+changing the shared VPS firewall. Optimon does not manage these firewall rules.
 
 ## 3. Deploy the separate fallback resource on the VPS
 
@@ -263,9 +263,8 @@ the VPS, including while the home server is recovering.
 
 The compatibility date is pinned to `2026-08-06` and was exercised locally with
 `workerd 1.20261019.1` through Miniflare, including health GET/HEAD, fallback,
-recovery, 304 and redirect cases. It also fits the date limit reported by the
-earlier reviewer. A dry-run only bundles code; validate date changes in a real
-Workers runtime before deploying them.
+recovery, 304 and redirect cases. A dry-run only bundles code; validate date changes
+in a real Workers runtime before deploying them.
 
 The Worker accepts public GET/HEAD routes only, does not follow upstream redirects,
 strips visitor cookies/Authorization from upstream requests and removes Set-Cookie
@@ -353,15 +352,14 @@ Gaps between archived samples can estimate missing-monitoring intervals to about
 one sample, but they do not prove that the host was powered off. Comparing host
 uptime after recovery can suggest a reboot, not determine the full cause. An
 outage ledger would need a versioned transactional migration and backup validation
-updates; it is not part of this fallback change.
+updates; the fallback does not add one.
 
 Likewise, a trustworthy **last seen** time or **offline after ten minutes** label
 for new visitors needs an observer that runs while the home host is unreachable.
-The present fallback is intentionally stateless and does not invent that time.
+The fallback is intentionally stateless and does not invent that time.
 A VPS observer could retain only the timestamp of a fresh, real sample; it would
 need bounded requests, honest handling of unknown state after restart, and tests
-for stale exports and Discord/monitor outages. Those are separate features rather
-than fixes required for this deployment.
+for stale exports and Discord/monitor outages. Those would be separate features.
 
 ## References
 
