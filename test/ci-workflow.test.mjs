@@ -7,7 +7,14 @@ const read = (name) => readFile(new URL(`../${name}`, import.meta.url), 'utf8');
 const workflowText = await read('.github/workflows/ci.yml');
 const workflow = parse(workflowText);
 const pkg = JSON.parse(await read('package.json'));
+const lock = JSON.parse(await read('package-lock.json'));
 const verify = workflow.jobs.verify;
+
+function stepNamed(job, name) {
+  const step = job.steps.find((candidate) => candidate.name === name);
+  assert.ok(step, `missing step "${name}"`);
+  return step;
+}
 
 test('CI uses a read-only token and never runs untrusted pull request code with secrets', () => {
   assert.deepEqual(workflow.permissions, { contents: 'read' });
@@ -71,4 +78,13 @@ test('runtime advisories block CI, development advisories only warn', () => {
   assert.equal(blocking.run.trim(), 'npm audit --omit=dev --audit-level=high');
   assert.equal(blocking['continue-on-error'], undefined);
   assert.match(full.run, /^if ! npm audit; then\n\s*echo "::warning /m);
+});
+
+test('the Worker is bundled with the locked wrangler from devDependencies', () => {
+  const bundle = stepNamed(verify, 'Bundle the Worker without deploying or using credentials');
+  assert.match(bundle.run, /^npx --no-install wrangler deploy --dry-run /);
+  assert.doesNotMatch(workflowText, /wrangler@/);
+  assert.ok(pkg.devDependencies.wrangler, 'wrangler must be a devDependency');
+  assert.ok(lock.packages['node_modules/wrangler'].dev);
+  assert.equal(Object.hasOwn(pkg.dependencies, 'wrangler'), false);
 });

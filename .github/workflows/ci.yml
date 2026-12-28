@@ -46,7 +46,7 @@ jobs:
             echo "::warning title=npm audit::npm audit reports advisories (or could not run); see this step's log."
           fi
       - name: Bundle the Worker without deploying or using credentials
-        run: npx --yes wrangler@4.177.0 deploy --dry-run --config deploy/wrangler.jsonc --outdir /tmp/optimon-worker
+        run: npx --no-install wrangler deploy --dry-run --config deploy/wrangler.jsonc --outdir /tmp/optimon-worker
         env:
           WRANGLER_SEND_METRICS: 'false'
       - name: Validate Compose without production credentials
