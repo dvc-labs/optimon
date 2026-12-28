@@ -1,5 +1,8 @@
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
+/** Discord snapshot posts run on this fixed interval. */
+export const REPORT_INTERVAL_MINUTES = 60;
+
 export interface Config {
   token: string;
   applicationId: string;
@@ -41,20 +44,7 @@ function snowflake(value: string, key: string): string {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  // APPLICATION_ID is the documented key; CLIENT_ID is only an alias, so name the real key when both are blank.
-  const applicationId = env.APPLICATION_ID?.trim() || env.CLIENT_ID?.trim();
-  if (!applicationId) throw new Error('Missing APPLICATION_ID.');
-  if (
-    env.APPLICATION_ID?.trim() &&
-    env.CLIENT_ID?.trim() &&
-    env.APPLICATION_ID.trim() !== env.CLIENT_ID.trim()
-  ) {
-    throw new Error('APPLICATION_ID and CLIENT_ID must match; only APPLICATION_ID is needed.');
-  }
-  const interval = env.STATS_INTERVAL_MINUTES?.trim() || '60';
-  if (!/^\d+$/.test(interval) || Number(interval) < 1 || Number(interval) > 1440) {
-    throw new Error('STATS_INTERVAL_MINUTES must be an integer from 1 to 1440.');
-  }
+  const applicationId = required(env, 'APPLICATION_ID');
   const retention = env.AUDIT_RETENTION_DAYS?.trim() || '90';
   if (!/^\d+$/.test(retention) || Number(retention) > 3650)
     throw new Error(
@@ -145,7 +135,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     alertRoleId,
     thermalAlerts: alerts === 'true',
     hostName,
-    intervalMinutes: Number(interval),
+    intervalMinutes: REPORT_INTERVAL_MINUTES,
     auditRetentionDays: Number(retention),
     procPath,
     sensorPath,
