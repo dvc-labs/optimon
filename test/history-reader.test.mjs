@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ArchiveReader } from '../dist/history-reader.js';
 import { Worker } from 'node:worker_threads';
-import { HISTORY_WINDOWS, QUERY_CACHE_MS, QUERY_TIMEOUT_MS } from '../dist/history.js';
+import {
+  EXPORT_TIMEOUT_MS,
+  HISTORY_WINDOWS,
+  QUERY_CACHE_MS,
+  QUERY_TIMEOUT_MS,
+} from '../dist/history.js';
 import { TelemetryStore } from '../dist/telemetry.js';
 
 async function fixture(t, create = true) {
@@ -136,6 +141,64 @@ test('a stuck live worker times out all queued requests and the next query uses 
   assert.equal((await f.reader.summary(60)).count, 1);
   assert.notEqual(f.reader.worker, oldWorker);
   assert.equal(oldWorker.threadId, -1, 'replacement must wait for the old worker to terminate');
+});
+
+test('an export that runs out of its own budget fails alone; user queries behind it still answer', async (t) => {
+  const f = await fixture(t);
+  f.store.recordMetrics([point(f.now() - 6 * 3600_000), point(f.now())]);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // The first worker never answers: it is stuck on the export, with the users' queries queued.
+  const suppress = t.mock.method(Worker.prototype, 'postMessage', () => {});
+  const exported = assert.rejects(f.reader.dashboard(), { name: 'ArchiveQueryTimeout' });
+  const stuck = f.reader.worker;
+  const history = f.reader.summary(60);
+  const uptime = f.reader.availability();
+  assert.ok(EXPORT_TIMEOUT_MS > QUERY_TIMEOUT_MS);
+  t.mock.timers.tick(QUERY_TIMEOUT_MS);
+  assert.equal(
+    f.reader.pending.size,
+    3,
+    'waiting behind the export does not use up a query deadline',
+  );
+  suppress.mock.restore();
+  t.mock.timers.tick(EXPORT_TIMEOUT_MS - QUERY_TIMEOUT_MS);
+  await exported;
+  const [summary, availability] = await Promise.all([history, uptime]);
+  t.mock.timers.reset();
+  assert.equal(summary.count, 1);
+  assert.equal(availability.windows[0].gapCount, 1);
+  assert.notEqual(f.reader.worker, stuck);
+  assert.equal(stuck.threadId, -1, 'the stuck worker was retired');
+  assert.equal(f.reader.pending.size, 0);
+});
+
+test('queries queued behind a finished export get a fresh deadline of their own', async (t) => {
+  const f = await fixture(t);
+  f.store.recordMetrics([point(f.now())]);
+  await f.reader.summary(60); // Start the worker.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const post = Worker.prototype.postMessage;
+  const held = [];
+  const hold = t.mock.method(Worker.prototype, 'postMessage', function (message) {
+    held.push([this, message]);
+  });
+  const exported = f.reader.dashboard();
+  const queued = f.reader.compare(60);
+  t.mock.timers.tick(QUERY_TIMEOUT_MS - 1);
+  hold.mock.restore();
+  assert.deepEqual(
+    held.map(([, message]) => message.kind),
+    ['dashboard', 'compare'],
+  );
+  // The export finishes just inside its budget. Only then is it the compare's turn, which keeps
+  // a full deadline of its own instead of the time it spent waiting.
+  post.call(...held[0]);
+  assert.equal((await exported).totalSamples, 1);
+  t.mock.timers.tick(QUERY_TIMEOUT_MS - 1);
+  assert.equal(f.reader.pending.size, 1);
+  post.call(...held[1]);
+  assert.equal((await queued).current.count, 1);
+  t.mock.timers.reset();
 });
 
 test('successful and closed requests clear deadlines so stale timers cannot retire a healthy worker', async (t) => {
