@@ -8,6 +8,8 @@ export const DAY = 24 * HOUR;
 export const SAMPLE_MS = MINUTE;
 /** Keep in step with PUBLIC_STALE_MS in src/dashboard-data.ts. */
 export const STALE_MS = 180_000;
+/** Over 3.5 minutes without readings is a gap, as GAP_THRESHOLD_MS in src/availability.ts. */
+export const GAP_MS = 210_000;
 /** The verdict thresholds: a CPU this busy is working hard, memory this full runs short. */
 export const CPU_BUSY_PERCENT = 80;
 export const MEMORY_SHORT_PERCENT = 90;
@@ -187,13 +189,17 @@ export function timeTicks(from, to, maxTicks = 6) {
 
 /**
  * Split bucket averages into continuous runs and the gaps between them. Points are placed by
- * time, and a gap is a real stretch without readings: longer than 2.5 samples and longer than
- * 1.5 slices. That matters at "1h", where the slices (37.5 s) are shorter than the sample
- * interval, so most of the 96 slices are empty even though nothing is missing.
+ * time, and a gap is a real stretch without readings: longer than the 3.5 minutes the
+ * availability summary counts as a gap, and longer than 1.5 slices. That matters at "1h", where
+ * the slices (37.5 s) are shorter than the sample interval, so most of the 96 slices are empty
+ * even though nothing is missing.
  */
+export function gapLimit(from, to, count) {
+  return Math.max(GAP_MS, ((to - from) / Math.max(1, count)) * 1.5);
+}
+
 export function runsAndGaps(points, key, from, to) {
-  const slice = (to - from) / Math.max(1, points.length);
-  const limit = Math.max(2.5 * SAMPLE_MS, slice * 1.5);
+  const limit = gapLimit(from, to, points.length);
   const runs = [];
   const gaps = [];
   let run = [];
@@ -215,6 +221,15 @@ export function runsAndGaps(points, key, from, to) {
   if (first - from > limit) gaps.unshift({ from, to: first });
   if (to - previous.at > limit) gaps.push({ from: previous.at, to });
   return { runs, gaps };
+}
+
+/** The drawn gaps a keyboard step from one reading to another jumps over, as one total span. */
+export function gapBetween(gaps, fromAt, toAt) {
+  const low = Math.min(fromAt, toAt);
+  const high = Math.max(fromAt, toAt);
+  let total = 0;
+  for (const gap of gaps) if (gap.from >= low && gap.to <= high) total += gap.to - gap.from;
+  return total;
 }
 
 /** Index of the position closest to x. `positions` must be sorted ascending. */

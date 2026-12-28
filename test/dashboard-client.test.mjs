@@ -585,6 +585,43 @@ test('hot readings are named in words as well as colour', async (t) => {
   assert.equal(cool.children[0].children.length, 0);
 });
 
+test('keyboard steps through the chart say when they jump over a gap', async (t) => {
+  const payload = reading();
+  const at = payload.data.generatedAt;
+  const from = at - 50 * MINUTE;
+  const archive = history(at);
+  archive.firstAt = from;
+  const minutes = [...Array(10).keys(), ...Array.from({ length: 10 }, (_, i) => 40 + i)];
+  archive.windows[0] = {
+    ...archive.windows[0],
+    from,
+    to: at,
+    points: minutes.map((m) => ({
+      at: from + m * MINUTE + 30_000,
+      cpu: 3,
+      memory: 12,
+      temperature: 31,
+    })),
+  };
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const keydown = ui.element('chart').listeners.get('keydown');
+  const press = (key) => keydown({ key, preventDefault() {} });
+  press('End');
+  // The same words as the tooltip.
+  assert.match(ui.element('chart-live').textContent, /^.+: CPU 3\.0% · 3\smin average\.$/);
+  for (let i = 0; i < 9; i++) press('ArrowLeft');
+  assert.doesNotMatch(ui.element('chart-live').textContent, /gap/);
+  press('ArrowLeft');
+  assert.match(
+    ui.element('chart-live').textContent,
+    /: CPU 3\.0% · 3\smin average\. Jumped over a gap of 31\smin without readings\.$/,
+  );
+  press('ArrowRight');
+  assert.match(ui.element('chart-live').textContent, /Jumped over a gap of 31\smin/);
+});
+
 test('the initial page shows dashes without bars, and the skip link targets something always shown', async () => {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
   const values = [...html.matchAll(/<dd class="value"([^>]*)>/g)];
@@ -624,4 +661,36 @@ test('the stylesheet keeps focus rings whole, only column headers sticky and con
     /\[aria-pressed='true'\] \{\s*forced-color-adjust: none;\s*background: Highlight;/,
   );
   assert.match(css, /@media \(max-height: 500px\) \{\s*\.chart \{\s*height: min\(16rem, 70vh\);/);
+});
+
+test('the temperature trend draws the warning level its scale stretches to, and keeps "No readings" clear', async (t) => {
+  const payload = reading(0, { temperatures: [{ label: 'Package id 0', celsius: 70 }] });
+  const archive = history(payload.data.generatedAt);
+  const [window] = archive.windows;
+  window.temperature = { count: 2, min: 66, mean: 68, max: 70 };
+  window.memory = null;
+  window.points = window.points.map((point, i) => ({
+    ...point,
+    memory: null,
+    temperature: 66 + 4 * i,
+  }));
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const drawn = (id, name) =>
+    ui.element(id).children.filter((c) => c.getAttribute('class') === name);
+  assert.equal(drawn('trend-temperature', 'trend-warn-line').length, 1);
+  assert.match(
+    ui.element('trend-temperature-note').textContent,
+    /^Scale 60\s°C–85\s°C · peak 70\.0\s°C · dashed line: 80\.0\s°C warning$/,
+  );
+  assert.equal(drawn('trend-cpu', 'trend-warn-line').length, 0);
+  const grid = (id) => drawn(id, 'trend-grid-line').map((line) => line.getAttribute('y1'));
+  assert.deepEqual(grid('trend-cpu'), ['10', '48', '86']);
+  assert.deepEqual(
+    grid('trend-memory'),
+    ['10', '86'],
+    'no gridline through the "No readings" text',
+  );
+  assert.equal(drawn('trend-memory', 'trend-empty').length, 1);
 });

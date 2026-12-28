@@ -8,6 +8,7 @@ const {
   DAY,
   HOUR,
   MINUTE,
+  GAP_MS,
   availableWindows,
   coverageSentence,
   sampleCountSentence,
@@ -22,6 +23,7 @@ const {
   formatSpan,
   formatTemperature,
   freshness,
+  gapBetween,
   nearestIndex,
   niceTicks,
   plural,
@@ -123,6 +125,20 @@ test('a one-hour chart is not broken into fragments just because slices are shor
   // One genuinely missing minute is not an outage either.
   const missingMinute = slices(from, to, (i) => i !== 40 && i !== 41);
   assert.equal(runsAndGaps(missingMinute, 'cpu', from, to).gaps.length, 0);
+  // The chart uses the same 3.5-minute gap as the availability summary.
+  assert.equal(GAP_MS, 210_000);
+  const gapsWithout = (missing) => {
+    const points = Array.from({ length: 60 }, (_, n) => ({
+      at: from + n * MINUTE + 30_000,
+      cpu: missing(n) ? null : 3,
+    }));
+    return runsAndGaps(points, 'cpu', from, to).gaps.length;
+  };
+  // Two missing readings leave three minutes between neighbours: not a gap. Three leave four.
+  const twoMissing = (n) => n === 30 || n === 31;
+  const threeMissing = (n) => n >= 30 && n <= 32;
+  assert.equal(gapsWithout(twoMissing), 0);
+  assert.equal(gapsWithout(threeMissing), 1);
 });
 
 test('real outages become gaps, with leading and trailing missing time reported too', () => {
@@ -334,4 +350,17 @@ test('coverage sentences describe elapsed time without readings, with real plura
     coverageSentence({ ...base, coveragePercent: null }, ''),
     'First reading archived; waiting for elapsed monitoring time.',
   );
+});
+
+test('keyboard steps report the drawn gaps they jump over, in either direction', () => {
+  const gaps = [
+    { from: 100, to: 400 },
+    { from: 900, to: 1000 },
+  ];
+  assert.equal(gapBetween(gaps, 50, 90), 0);
+  assert.equal(gapBetween(gaps, 100, 400), 300);
+  assert.equal(gapBetween(gaps, 400, 100), 300);
+  assert.equal(gapBetween(gaps, 0, 2000), 400);
+  assert.equal(gapBetween(gaps, 150, 2000), 100, 'a gap only partly crossed is not counted');
+  assert.equal(gapBetween([], 0, 10), 0);
 });

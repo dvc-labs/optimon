@@ -1,4 +1,5 @@
 import {
+  GAP_MS,
   HOUR,
   LOCALE,
   SAMPLE_MS,
@@ -16,6 +17,7 @@ import {
   formatTemperature,
   formatTenths,
   freshness,
+  gapBetween,
   hottestReading,
   nearestIndex,
   percentValue,
@@ -455,24 +457,36 @@ function renderTrends() {
     const aggregate = window?.[metric] ?? null;
     const points = window?.points ?? [];
     const values = points.map((point) => point[metric]).filter((value) => value !== null);
-    const scale = valueScale(metric, values, live?.data.thermalWarnC ?? null);
+    const warnC = live?.data.thermalWarnC ?? null;
+    const scale = valueScale(metric, values, warnC);
+    const empty = !window || !aggregate || window.to <= window.from;
+    // The scale stretches to include the warning level once readings get near it; draw it.
+    const warn =
+      metric === 'temperature' &&
+      !empty &&
+      warnC !== null &&
+      warnC >= scale.min &&
+      warnC <= scale.max
+        ? warnC
+        : null;
     chart.replaceChildren();
     setText(`trend-${metric}-average`, aggregate ? spec.format(aggregate.mean) : '–');
     setText(
       `trend-${metric}-note`,
       aggregate
-        ? `Scale ${spec.tick(scale.min)}–${spec.tick(scale.max)} · peak ${spec.format(aggregate.max)}`
+        ? `Scale ${spec.tick(scale.min)}–${spec.tick(scale.max)} · peak ${spec.format(aggregate.max)}${warn === null ? '' : ` · dashed line: ${formatTemperature(warn)} warning`}`
         : 'No recorded readings yet.',
     );
     chart.setAttribute(
       'aria-label',
       aggregate
-        ? `${spec.name}, ${period.toLowerCase()}: average ${spec.format(aggregate.mean)}, peak ${spec.format(aggregate.max)}. Gaps mean no readings.`
+        ? `${spec.name}, ${period.toLowerCase()}: average ${spec.format(aggregate.mean)}, peak ${spec.format(aggregate.max)}.${warn === null ? '' : ` Warning level ${formatTemperature(warn)}.`} Gaps mean no readings.`
         : `${spec.name} trend: no readings available.`,
     );
-    for (const y of [10, 48, 86])
+    // Without readings the middle line would run through the "No readings" text.
+    for (const y of empty ? [10, 86] : [10, 48, 86])
       chart.append(svg('line', { x1: 4, x2: 316, y1: y, y2: y, class: 'trend-grid-line' }));
-    if (!window || !aggregate || window.to <= window.from) {
+    if (empty) {
       chart.append(
         svg(
           'text',
@@ -484,6 +498,10 @@ function renderTrends() {
     }
     const x = (at) => 4 + ((at - window.from) / (window.to - window.from)) * 312;
     const y = (value) => 86 - ((value - scale.min) / (scale.max - scale.min)) * 76;
+    if (warn !== null)
+      chart.append(
+        svg('line', { x1: 4, x2: 316, y1: y(warn), y2: y(warn), class: 'trend-warn-line' }),
+      );
     for (const run of runsAndGaps(points, metric, window.from, window.to).runs) {
       if (run.length === 1)
         chart.append(
@@ -603,7 +621,7 @@ function renderChart() {
   const visibleGaps = [];
   for (const gap of gaps) {
     const from = Math.max(gap.from, earliest);
-    if (gap.to - from <= 2.5 * SAMPLE_MS) continue;
+    if (gap.to - from <= GAP_MS) continue;
     const x0 = Math.max(left, x(from));
     const x1 = Math.min(right, x(gap.to));
     visibleGaps.push({ from, to: gap.to, x0, x1 });
@@ -700,6 +718,7 @@ function showTip(x, y, lines) {
 
 function select(index, { speak = false } = {}) {
   if (!view || !view.drawn[index]) return;
+  const previous = view.drawn[view.selected] ?? null;
   const point = view.drawn[index];
   const spec = METRICS[metric];
   view.selected = index;
@@ -711,11 +730,16 @@ function select(index, { speak = false } = {}) {
   view.marker.setAttribute('cy', point.y);
   view.marker.setAttribute('visibility', 'visible');
   const average = view.slice > 1.5 * SAMPLE_MS ? ` · ${formatSpan(view.slice)} average` : '';
-  showTip(point.x, point.y, [
-    stamp.format(point.at),
-    `${spec.name} ${spec.format(point.value)}${average}`,
-  ]);
-  if (speak) setText('chart-live', `${stamp.format(point.at)}: ${spec.format(point.value)}`);
+  const heading = stamp.format(point.at);
+  const detail = `${spec.name} ${spec.format(point.value)}${average}`;
+  showTip(point.x, point.y, [heading, detail]);
+  if (!speak) return;
+  // The arrow keys step over stretches without readings; say so instead of jumping silently.
+  const skipped = previous ? gapBetween(view.gaps, previous.at, point.at) : 0;
+  setText(
+    'chart-live',
+    `${heading}: ${detail}.${skipped ? ` Jumped over a gap of ${formatSpan(skipped)} without readings.` : ''}`,
+  );
 }
 
 function selectGap(gap, x) {
@@ -768,7 +792,7 @@ function renderHistoryText() {
       `The line shows the average of each ${formatSpan(slice)} slice, so a short peak looks lower on it than the highest single reading.`,
     );
   const { gaps } = runsAndGaps(w.points, metric, w.from, w.to);
-  if (gaps.some((g) => g.to - Math.max(g.from, history.firstAt ?? g.from) > 2.5 * SAMPLE_MS))
+  if (gaps.some((g) => g.to - Math.max(g.from, history.firstAt ?? g.from) > GAP_MS))
     notes.push('Hatched stretches have no readings.');
   if (live && live.data.generatedAt - history.generatedAt > 600_000)
     notes.push(

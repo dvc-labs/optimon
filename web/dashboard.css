@@ -26,6 +26,8 @@
   --ink: #e8e9eb;
   --quiet: #a4aaa7;
   --rule: #2d312f;
+  /* Gap hatching: at least 3:1 against the paper, unlike the decorative rules. */
+  --hatch: #5a605d;
   --wash: #161a18;
   --live: #26bcc5;
   --warn: #e8a43f;
@@ -400,7 +402,7 @@ h3 {
   font-variant-numeric: tabular-nums;
 }
 .chart .hatch-line {
-  stroke: var(--rule);
+  stroke: var(--hatch);
   stroke-width: 1;
 }
 .chart .gap-label-bg {
@@ -682,7 +684,13 @@ dialog p + p {
 .trend-grid-line {
   stroke: var(--rule);
   stroke-width: 1;
-  stroke-dasharray: 3 5;
+  vector-effect: non-scaling-stroke;
+}
+.trend-warn-line {
+  stroke: var(--warn);
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+  vector-effect: non-scaling-stroke;
 }
 .trend-series {
   fill: none;
