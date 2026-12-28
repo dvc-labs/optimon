@@ -32,7 +32,7 @@ jobs:
       - run: npm test
       - run: npm audit --audit-level=high
       - name: Bundle the Worker without deploying or using credentials
-        run: npx --yes wrangler@4.152.0 deploy --dry-run --config deploy/wrangler.jsonc --outdir /tmp/optimon-worker
+        run: npx --yes wrangler@4.177.0 deploy --dry-run --config deploy/wrangler.jsonc --outdir /tmp/optimon-worker
         env:
           WRANGLER_SEND_METRICS: 'false'
       - name: Validate Compose without production credentials

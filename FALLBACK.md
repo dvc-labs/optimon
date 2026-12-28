@@ -231,8 +231,8 @@ account that owns the zone and deploy the supplied configuration:
 ```bash
 git clone https://github.com/dvc-labs/optimon.git
 cd optimon
-npx --yes wrangler@4.152.0 login
-npx --yes wrangler@4.152.0 deploy --config deploy/wrangler.jsonc
+npx --yes wrangler@4.177.0 login
+npx --yes wrangler@4.177.0 deploy --config deploy/wrangler.jsonc
 ```
 
 If you already have a checkout, update and use that directory. This Worker deploy
