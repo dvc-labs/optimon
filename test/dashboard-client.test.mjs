@@ -622,6 +622,22 @@ test('keyboard steps through the chart say when they jump over a gap', async (t)
   assert.match(ui.element('chart-live').textContent, /Jumped over a gap of 31\smin/);
 });
 
+test('only a click that starts and ends on the backdrop closes the privacy dialog', async (t) => {
+  const ui = await client(t, async () => Response.json({ data: null }, { status: 503 }));
+  const dialog = ui.element('privacy-dialog');
+  const text = ui.element('privacy-title');
+  const fire = (name, target) => dialog.listeners.get(name)({ target });
+  // Selecting text from one paragraph into the next ends on a common ancestor.
+  fire('pointerdown', text);
+  fire('click', dialog);
+  fire('pointerdown', text);
+  fire('click', text);
+  assert.equal(dialog.closed, 0);
+  fire('pointerdown', dialog);
+  fire('click', dialog);
+  assert.equal(dialog.closed, 1);
+});
+
 test('the initial page shows dashes without bars, and the skip link targets something always shown', async () => {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
   const values = [...html.matchAll(/<dd class="value"([^>]*)>/g)];
@@ -638,6 +654,7 @@ test('the initial page shows dashes without bars, and the skip link targets some
   assert.match(html, /<h3 id="memory-detail-title">Memory detail<\/h3>/);
   assert.match(html, /8&nbsp;GB of DDR4/);
   assert.match(html, /256&nbsp;GB SATA SSD/);
+  assert.match(html, /<dialog[^>]*>\s*<div class="dialog-body">/);
   assert.doesNotMatch(html, /\bsamples?\b|\bmeasurements?\b/i);
 });
 

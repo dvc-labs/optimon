@@ -45,6 +45,7 @@ test('the VPS serves matching self-hosted branding, valid assets and an uncachea
   assert.ok(response.headers.get('content-security-policy').includes("script-src 'self'"));
   assert.ok(!response.headers.get('content-security-policy').includes('unsafe-inline'));
   assert.ok(html.includes('optiplex is currently unreachable.'));
+  assert.match(html, /<dialog[^>]*>\s*<div class="dialog-body">/);
   assert.ok(html.includes('href="https://dashboard.test/"'));
   assert.ok(html.includes('summary_large_image'));
   assert.ok(!html.includes('__ASSET_VERSION__'));

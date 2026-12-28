@@ -917,8 +917,15 @@ new ResizeObserver(() => {
 const dialog = $('privacy-dialog');
 $('privacy-open').addEventListener('click', () => dialog.showModal());
 $('privacy-close').addEventListener('click', () => dialog.close());
+// The dialog has no padding of its own, so only the backdrop targets it. A text selection
+// dragged across paragraphs ends on their wrapper, and must also start on the backdrop.
+let pressedBackdrop = false;
+dialog.addEventListener('pointerdown', (event) => {
+  pressedBackdrop = event.target === dialog;
+});
 dialog.addEventListener('click', (event) => {
-  if (event.target === dialog) dialog.close();
+  if (event.target === dialog && pressedBackdrop) dialog.close();
+  pressedBackdrop = false;
 });
 
 // ---------------------------------------------------------------------------------------------

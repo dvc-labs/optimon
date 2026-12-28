@@ -10,19 +10,42 @@ async function client(t, fetcher) {
   const destinations = [];
   let next = 0;
   const element = (id) => {
-    if (!elements.has(id))
+    if (!elements.has(id)) {
+      let text = '';
       elements.set(id, {
         hidden: true,
         disabled: false,
-        textContent: '',
         innerHTML: '',
+        writes: [],
+        closed: 0,
+        attributes: new Map(),
         listeners: new Map(),
+        // Every write to a live region can be spoken, so the fake counts them.
+        get textContent() {
+          return text;
+        },
+        set textContent(value) {
+          text = value;
+          this.writes.push(value);
+        },
+        setAttribute(name, value) {
+          this.attributes.set(name, String(value));
+        },
+        removeAttribute(name) {
+          this.attributes.delete(name);
+        },
+        getAttribute(name) {
+          return this.attributes.get(name) ?? null;
+        },
         addEventListener(name, fn) {
           this.listeners.set(name, fn);
         },
         showModal() {},
-        close() {},
+        close() {
+          this.closed++;
+        },
       });
+    }
     return elements.get(id);
   };
   const document = {
@@ -135,4 +158,19 @@ test('failed recovery checks show a safe message and keep the retry available', 
   assert.ok(ui.element('retry-status').textContent.includes('Checking again in 30 seconds'));
   assert.ok(!ui.element('retry-status').textContent.includes('private-network-detail'));
   assert.ok([...ui.scheduled.values()].some((timer) => timer.ms === 30_000));
+});
+
+test('only a click that starts and ends on the backdrop closes the fallback privacy dialog', async (t) => {
+  const ui = await client(t, async () => new Response('{}'));
+  const dialog = ui.element('privacy-dialog');
+  const inside = ui.element('privacy-title');
+  const fire = (name, target) => dialog.listeners.get(name)({ target });
+  fire('pointerdown', inside);
+  fire('click', dialog);
+  fire('pointerdown', inside);
+  fire('click', inside);
+  assert.equal(dialog.closed, 0);
+  fire('pointerdown', dialog);
+  fire('click', dialog);
+  assert.equal(dialog.closed, 1);
 });

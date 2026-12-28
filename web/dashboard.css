@@ -587,9 +587,10 @@ thead th {
   }
 }
 
+/* The padding sits on an inner wrapper, so a click on the dialog itself is a backdrop click. */
 dialog {
   width: min(36rem, 100% - 2rem);
-  padding: 1.5rem;
+  padding: 0;
   border: 1px solid var(--rule);
   border-radius: var(--radius);
   background: var(--paper);
@@ -598,6 +599,9 @@ dialog {
 dialog::backdrop {
   background: rgb(0 0 0 / 0.5);
 }
+.dialog-body {
+  padding: 1.5rem;
+}
 .dialog-head {
   display: flex;
   align-items: baseline;
@@ -605,7 +609,7 @@ dialog::backdrop {
   gap: 1rem;
   margin-bottom: 1rem;
 }
-dialog p + p {
+.dialog-body p + p {
   margin-top: 0.75rem;
 }
 
