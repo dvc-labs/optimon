@@ -19,6 +19,7 @@ function deferred() {
 
 async function fixture(t, overrides = {}) {
   let now = Date.now();
+  let elapsed = 0;
   let temperature = 31;
   const events = [];
   const sent = [];
@@ -68,6 +69,7 @@ async function fixture(t, overrides = {}) {
     reporter,
     collect,
     now: () => now,
+    monotonic: () => elapsed,
     schedule: (task, interval, onError) => {
       // A scheduled run, then one macrotask so alerts it started in the background can settle.
       const run = async () => {
@@ -127,6 +129,11 @@ async function fixture(t, overrides = {}) {
     interaction,
     advance: () => {
       now += 60_000;
+      elapsed += 60_000;
+    },
+    // A wall-clock correction: elapsed time does not move.
+    step: (ms) => {
+      now += ms;
     },
     temperature: (value) => {
       temperature = value;
@@ -832,4 +839,29 @@ test('shutdown flushes and closes storage before slow tasks, then aborts them', 
     'a send cancelled by shutdown is not a failure',
   );
   attempts[0].release.resolve();
+});
+
+test('audit cleanup follows elapsed time, so a wall-clock step back does not postpone it', async (t) => {
+  const f = await fixture(t);
+  const prune = f.telemetry.pruneCommands.bind(f.telemetry);
+  let attempts = 0;
+  f.telemetry.pruneCommands = (...args) => {
+    attempts++;
+    return prune(...args);
+  };
+  await boot(f);
+  assert.equal(attempts, 1);
+  f.step(-2 * 3600_000);
+  for (let i = 0; i < 59; i++) {
+    f.advance();
+    await f.jobs[0].task();
+  }
+  assert.equal(attempts, 1);
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(attempts, 2, 'the hourly prune runs an hour of elapsed time later');
+  f.step(3 * 3600_000);
+  f.advance();
+  await f.jobs[0].task();
+  assert.equal(attempts, 2, 'a step forward does not make it run early either');
 });

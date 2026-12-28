@@ -54,6 +54,8 @@ interface RuntimeOptions {
   schedule?: typeof scheduleReports;
   logger?: typeof log;
   now?: () => number;
+  /** Elapsed-time clock for intervals; a wall-clock step back must not postpone them. */
+  monotonic?: () => number;
   deliveryTimeoutMs?: number;
   shutdownGraceMs?: number;
 }
@@ -77,8 +79,9 @@ export class MonitorRuntime {
   private startup: Promise<void> | null = null;
   private discordStartup: Promise<void> | null = null;
   private shutdown: Promise<void> | null = null;
-  private nextAuditCleanup = 0;
+  private nextAuditCleanup: number | null = null;
   private readonly now: () => number;
+  private readonly monotonic: () => number;
   private readonly deliveryTimeoutMs: number;
   private readonly shutdownGraceMs: number;
   // Aborted at shutdown: pending Discord sends stop instead of holding the process open.
@@ -97,6 +100,7 @@ export class MonitorRuntime {
     this.heartbeat = options.heartbeat ?? new ExternalHeartbeat(config.heartbeatUrl);
     const now = options.now ?? Date.now;
     this.now = now;
+    this.monotonic = options.monotonic ?? (() => performance.now());
     this.deliveryTimeoutMs = options.deliveryTimeoutMs ?? DELIVERY_TIMEOUT_MS;
     this.shutdownGraceMs = options.shutdownGraceMs ?? SHUTDOWN_GRACE_MS;
     this.previousAt = options.telemetry.lastMetricAt(now());
@@ -256,16 +260,16 @@ export class MonitorRuntime {
     // the external heartbeat or the health record.
     const live = this.exportLive(snapshot);
     this.exportHistory();
-    if (this.now() >= this.nextAuditCleanup) {
+    if (this.nextAuditCleanup === null || this.monotonic() >= this.nextAuditCleanup) {
       try {
         const removed = this.options.telemetry.pruneCommands(
           this.config.auditRetentionDays,
           this.now(),
         );
         if (removed) this.logger('audit_records_expired', { records: removed });
-        this.nextAuditCleanup = this.now() + 3600_000;
+        this.nextAuditCleanup = this.monotonic() + 3600_000;
       } catch (error) {
-        this.nextAuditCleanup = this.now() + 15 * 60_000;
+        this.nextAuditCleanup = this.monotonic() + 15 * 60_000;
         this.logger('audit_retention_failed', safeError(error));
       }
     }
