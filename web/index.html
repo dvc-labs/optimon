@@ -236,6 +236,30 @@
                 are not separate slices to add together.
               </p>
             </section>
+            <section aria-labelledby="pressure-detail-title">
+              <h3 id="pressure-detail-title">Pressure stall</h3>
+              <p class="fine" id="pressure-note">Waiting for readings.</p>
+              <table class="sensors pressure">
+                <caption class="sr-only">
+                  Pressure stall: the share of time tasks waited, averaged over 10 seconds, 1 minute
+                  and 5 minutes
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Waiting for</th>
+                    <th scope="col">10 s</th>
+                    <th scope="col">1 min</th>
+                    <th scope="col">5 min</th>
+                  </tr>
+                </thead>
+                <tbody id="pressure-rows"></tbody>
+              </table>
+              <p class="fine">
+                “Some” is the time at least one task waited; “all” is the time every running task
+                waited at once, when work stands still. The kernel gives no “all” for the CPU as a
+                whole.
+              </p>
+            </section>
           </div>
         </details>
       </section>

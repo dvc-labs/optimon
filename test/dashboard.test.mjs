@@ -103,6 +103,20 @@ test('public projection excludes audit IDs, credentials, addresses and unknown n
       { label: 'Core 0', celsius: 31, actorId: secret },
       { label: secret, celsius: 30 },
     ],
+    pressure: {
+      actorId: secret,
+      cpu: {
+        some: { avg10: 1, avg60: 2, avg300: 3, total: 123456789, actorId: secret },
+        // Even if a collector produced one, the system-wide CPU "all" line is never published.
+        full: { avg10: 0, avg60: 0, avg300: 0 },
+      },
+      memory: {
+        some: { avg10: 0, avg60: 0.5, avg300: 0.25 },
+        full: { avg10: 0, avg60: 0, avg300: 0, total: 987654321 },
+        actorId: secret,
+      },
+      io: null,
+    },
   });
   const files = await readdir(f.dataPath);
   assert.deepEqual(files.sort(), ['history.json', 'metrics.json']);
@@ -116,6 +130,8 @@ test('public projection excludes audit IDs, credentials, addresses and unknown n
       'channel-secret',
       'actorId',
       'commands',
+      '123456789',
+      '987654321',
     ])
       assert.ok(!value.includes(marker), `${file} leaked ${marker}`);
     assert.equal((await stat(join(f.dataPath, file))).mode & 0o777, 0o640);
@@ -125,10 +141,36 @@ test('public projection excludes audit IDs, credentials, addresses and unknown n
     'live updates must not rewrite the history payload',
   );
   const raw = JSON.parse(await readFile(join(f.dataPath, 'metrics.json'), 'utf8'));
+  assert.deepEqual(raw.live.pressure, {
+    cpu: { some: { avg10: 1, avg60: 2, avg300: 3 }, full: null },
+    memory: {
+      some: { avg10: 0, avg60: 0.5, avg300: 0.25 },
+      full: { avg10: 0, avg60: 0, avg300: 0 },
+    },
+    io: null,
+  });
   raw.private = 'secret';
   raw.live.secret = 'hidden';
+  raw.live.pressure.memory.full.total = 5;
+  raw.live.pressure.cpu.full = { avg10: 1, avg60: 1, avg300: 1 };
   assert.equal(parsePublicData(raw).private, undefined);
   assert.equal(parsePublicData(raw).live.secret, undefined);
+  assert.deepEqual(parsePublicData(raw).live.pressure.memory.full, {
+    avg10: 0,
+    avg60: 0,
+    avg300: 0,
+  });
+  assert.equal(parsePublicData(raw).live.pressure.cpu.full, null);
+  // An older writer has no pressure stall at all; that is "not reported", not an error.
+  assert.equal(
+    parsePublicData({ ...raw, live: { ...raw.live, pressure: undefined } }).live.pressure,
+    null,
+  );
+  for (const value of [100.01, -0.01, '1', null]) {
+    const bad = structuredClone(raw);
+    bad.live.pressure.io = { some: { avg10: value, avg60: 0, avg300: 0 }, full: null };
+    assert.throws(() => parsePublicData(bad), /InvalidPublicData/, String(value));
+  }
   raw.live.cpuPercent = 101;
   assert.throws(() => parsePublicData(raw));
 });

@@ -111,18 +111,36 @@ export class DiskWatch extends SustainedWatch {
  */
 export const MEMORY_WARN_PERCENT = 90;
 export const MEMORY_RECOVER_PERCENT = 80;
+/**
+ * Memory stall: the share of the last minute in which every running task waited for memory at
+ * once (PSI memory "full", avg60). Anything above zero means work stood still on reclaim or swap,
+ * which a high but harmless percentage in use cannot show. The one-minute average, not the
+ * jumpy ten-second one, matches the sample interval.
+ */
+export const MEMORY_STALL_WARN_PERCENT = 5;
+export const MEMORY_STALL_RECOVER_PERCENT = 1;
 /** Readings in a row before a memory warning or recovery: image builds on the host spike briefly. */
 export const MEMORY_SAMPLES = 3;
 
-/** Why memory counts as short right now. Empty when it does not. */
-export function memoryWarnings(snapshot: Snapshot): 'used'[] {
+/** The memory stall the alert watches, or null when the kernel does not report it. */
+export function memoryStall(snapshot: Snapshot): number | null {
+  return snapshot.pressure?.memory?.full?.avg60 ?? null;
+}
+
+/** Why memory counts as short right now: high use, stalled work, or both. Empty when neither. */
+export function memoryWarnings(snapshot: Snapshot): ('used' | 'stall')[] {
   const percent = snapshot.memory?.percent ?? null;
-  return percent !== null && percent >= MEMORY_WARN_PERCENT ? ['used'] : [];
+  const stall = memoryStall(snapshot);
+  const reasons: ('used' | 'stall')[] = [];
+  if (percent !== null && percent >= MEMORY_WARN_PERCENT) reasons.push('used');
+  if (stall !== null && stall >= MEMORY_STALL_WARN_PERCENT) reasons.push('stall');
+  return reasons;
 }
 
 /**
- * Warns when memory use stays at its warning level. Recovery needs a memory reading at or below
- * the recovery level: an unreadable meminfo is no evidence of recovery.
+ * Warns when memory use or memory stall stays at its warning level. Recovery needs both at or
+ * below their recovery levels, and a memory reading: an unreadable meminfo is no evidence of
+ * recovery. A kernel without pressure stall information leaves the decision to memory use.
  */
 export class MemoryWatch extends SustainedWatch {
   constructor() {
@@ -131,6 +149,11 @@ export class MemoryWatch extends SustainedWatch {
   protected crossing(snapshot: Snapshot, active: boolean): boolean {
     if (!active) return memoryWarnings(snapshot).length > 0;
     const percent = snapshot.memory?.percent ?? null;
-    return percent !== null && percent <= MEMORY_RECOVER_PERCENT;
+    const stall = memoryStall(snapshot);
+    return (
+      percent !== null &&
+      percent <= MEMORY_RECOVER_PERCENT &&
+      (stall === null || stall <= MEMORY_STALL_RECOVER_PERCENT)
+    );
   }
 }

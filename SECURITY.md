@@ -51,8 +51,9 @@ Optional disk capacity uses only a dedicated empty directory bind, read-only,
 on the intended root filesystem. The collector verifies that it is a mount point
 and empty, then calls `statfs`; it does not open files within that directory,
 mount `/`, access block devices or need elevated capabilities. The default Compose
-file does not add this mount. Memory/CPU/process detail and boot timestamps are
-public aggregate host readings, selected explicitly by the public-data contract.
+file does not add this mount. Memory/CPU/process detail, pressure stall averages and boot
+timestamps are public aggregate host readings, selected explicitly by the public-data
+contract. The pressure stall totals since boot are not kept or published.
 Derived monitoring gaps contain only sample timestamps and durations. Discord
 identities, command audit rows, mount paths and connection diagnostics stay private.
 
@@ -61,9 +62,13 @@ no-new-privileges, a read-only root filesystem, bounded CPU/memory/process count
 and rotating Docker logs. It has no published ports, host networking, host PID
 namespace, Docker socket, or mount of the host root filesystem.
 
-It can read four selected `/proc` counters and the Intel `coretemp` sensor
-directory through read-only bind mounts. These reveal aggregate hardware/usage
-information; treat the Discord reporting channel as visible to its members.
+It can read four selected `/proc` counters, the three pressure stall files
+(`/proc/pressure/cpu`, `/proc/pressure/memory` and `/proc/pressure/io`) and the Intel
+`coretemp` sensor directory through read-only bind mounts. These reveal aggregate
+hardware/usage information; treat the Discord reporting channel as visible to its members.
+On the host the pressure stall files are writable by any user, because a write registers a
+PSI trigger. The read-only binds, the non-root user and the dropped capabilities keep the
+container from registering one; it only reads them.
 Public command responses also expose aggregate metrics in the channel where they
 are invoked, and the bot's activity exposes a CPU/RAM/temperature summary. Restrict
 command and channel access in Discord if those readings should be private.

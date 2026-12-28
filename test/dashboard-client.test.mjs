@@ -437,6 +437,69 @@ test('new live details preserve measured zero, unknown per-core values and optio
   assert.equal(ui.element('row-disk').hidden, true);
 });
 
+test('pressure stall keeps a measured zero, shows a dash for what was not reported, and no CPU "all"', async (t) => {
+  const averages = (avg10, avg60, avg300) => ({ avg10, avg60, avg300 });
+  let payload = reading(0, {
+    pressure: {
+      cpu: { some: averages(1.36, 2.38, 2.75), full: null },
+      memory: { some: averages(0, 0.05, 0.01), full: averages(0, 0, 0) },
+      io: null,
+    },
+  });
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload),
+  );
+  const rows = () =>
+    ui.element('pressure-rows').children.map((row) => row.children.map((cell) => cell.textContent));
+  assert.deepEqual(rows(), [
+    ['CPU · some', '1.4%', '2.4%', '2.8%'],
+    ['Memory · some', '0%', '0.1%', '0%'],
+    ['Memory · all', '0%', '0%', '0%'],
+    ['I/O · some', '–', '–', '–'],
+    ['I/O · all', '–', '–', '–'],
+  ]);
+  assert.equal(ui.element('pressure-rows').children[0].children[0].scope, 'row');
+  assert.match(
+    ui.element('pressure-note').textContent,
+    /From 5\.0% on “Memory · all” over 1 minute/,
+  );
+  assert.equal(ui.element('verdict').textContent, 'All quiet.');
+  // An older export without pressure stall: no rows, and the page says why.
+  payload = reading();
+  await ui.poll();
+  assert.deepEqual(rows(), []);
+  assert.match(ui.element('pressure-note').textContent, /^Pressure stall was not reported\./);
+});
+
+test('stalled memory is named in words as well as colour', async (t) => {
+  const averages = (avg10, avg60, avg300) => ({ avg10, avg60, avg300 });
+  const payload = reading(0, {
+    pressure: {
+      cpu: { some: averages(0, 0, 0), full: null },
+      memory: { some: averages(30, 22.5, 9), full: averages(9.84, 7.21, 3.06) },
+      io: { some: averages(0, 0, 0), full: averages(0, 0, 0) },
+    },
+  });
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload),
+  );
+  assert.equal(ui.element('verdict').textContent, 'Memory is stalling work.');
+  assert.match(
+    ui.element('detail').textContent,
+    /^Every running task waited for memory 7\.2% of the last minute, with 12\.5% of memory in use\./,
+  );
+  assert.equal(ui.element('row-memory').dataset.state, 'hot');
+  assert.equal(
+    ui.element('memory-context').textContent,
+    `12.5% of 8.0${NBSP}GiB, 7.0${NBSP}GiB available · stalling work`,
+  );
+  const stalled = ui.element('pressure-rows').children[2];
+  assert.equal(stalled.dataset.hot, 'true');
+  assert.equal(stalled.children[0].children[0].textContent, ' · above warning');
+  assert.equal(ui.element('pressure-rows').children[1].dataset.hot, 'false');
+  assert.equal(ui.document.title, `31.0${NBSP}°C · Memory is stalling work · optimon`);
+});
+
 test('availability renders observed coverage and dated monitoring gaps as historical data', async (t) => {
   const payload = reading();
   const at = payload.data.generatedAt;

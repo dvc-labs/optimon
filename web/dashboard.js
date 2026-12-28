@@ -2,6 +2,7 @@ import {
   GAP_MS,
   HOUR,
   LOCALE,
+  MEMORY_STALL_PERCENT,
   METRIC_SPECS as METRICS,
   SAMPLE_MS,
   SPARK_HEIGHT,
@@ -22,11 +23,13 @@ import {
   freshness,
   gapBetween,
   hottestReading,
+  memoryStall,
   nearestIndex,
   pageTitle,
   parseViewState,
   percentValue,
   plural,
+  pressureRows,
   readingStates,
   runsAndGaps,
   sampleCountSentence,
@@ -255,7 +258,7 @@ function renderLive() {
   const states = readingStates(data);
   for (const [row, hot] of [
     ['row-cpu', states.cpu],
-    ['row-memory', states.memory],
+    ['row-memory', states.memory || states.memoryStall],
     ['row-temperature', states.temperature],
   ])
     $(row).dataset.state = hot ? 'hot' : 'ok';
@@ -268,11 +271,18 @@ function renderLive() {
   const memory = now.memory;
   setSize('memory', memory?.used);
   setBar('memory-bar', memory?.percent);
+  const memoryFlags = [
+    states.memory ? 'short on memory' : null,
+    states.memoryStall ? 'stalling work' : null,
+  ].filter(Boolean);
   setText(
     'memory-context',
     memory
-      ? `${formatPercent(memory.percent)} of ${formatSize(memory.total)}, ${formatSize(memory.available)} available${states.memory ? ' · short on memory' : ''}`
-      : 'Not reported.',
+      ? [
+          `${formatPercent(memory.percent)} of ${formatSize(memory.total)}, ${formatSize(memory.available)} available`,
+          ...memoryFlags,
+        ].join(' · ')
+      : ['Not reported.', ...memoryFlags].join(' · '),
   );
 
   setValue('temp-value', reading ? formatTenths(reading.celsius) : null);
@@ -368,6 +378,8 @@ function renderLive() {
     memoryRows.append(row);
   }
 
+  renderPressure(data);
+
   const rows = [...now.temperatures].sort(
     (a, b) =>
       Number(b.label.startsWith('Package')) - Number(a.label.startsWith('Package')) ||
@@ -412,6 +424,43 @@ function renderLive() {
     `Host uptime: ${now.hostUptime === null ? 'not reported' : formatSpan(now.hostUptime * 1000)}. Monitor uptime: ${formatSpan(now.botUptime * 1000)}. Readings every minute.`,
   );
   renderArchiveNote();
+}
+
+/** The pressure stall table in the host detail: a dash for what the machine did not report. */
+function renderPressure(data) {
+  const reported = Boolean(data.live.pressure);
+  const stall = memoryStall(data);
+  setText(
+    'pressure-note',
+    !reported
+      ? 'Pressure stall was not reported. It needs Linux pressure stall information (PSI).'
+      : stall === null
+        ? 'The share of time tasks waited for each resource.'
+        : `The share of time tasks waited for each resource. From ${formatPercent(MEMORY_STALL_PERCENT)} on “Memory · all” over 1 minute, memory is stalling work.`,
+  );
+  const body = $('pressure-rows');
+  body.replaceChildren();
+  if (!reported) return;
+  for (const row of pressureRows(data)) {
+    const line = document.createElement('tr');
+    line.dataset.hot = String(row.hot);
+    const name = document.createElement('th');
+    name.scope = 'row';
+    name.textContent = row.label;
+    if (row.hot) {
+      const flag = document.createElement('span');
+      flag.className = 'flag';
+      flag.textContent = ' · above warning';
+      name.append(flag);
+    }
+    line.append(name);
+    for (const value of row.values) {
+      const cell = document.createElement('td');
+      cell.textContent = value === null ? '–' : formatPercent(value);
+      line.append(cell);
+    }
+    body.append(line);
+  }
 }
 
 function renderArchiveNote() {

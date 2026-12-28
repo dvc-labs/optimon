@@ -756,6 +756,21 @@ thead th {
 .sensors .flag {
   font-weight: 400;
 }
+/* Pressure stall: three averages per row, lined up on the right under their headings. */
+.pressure th:not(:first-child),
+.pressure td {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.pressure th:last-child {
+  padding-right: 0;
+}
+.pressure tbody th {
+  font-weight: 400;
+}
+.pressure tr[data-hot='true'] :is(th, td) {
+  color: var(--warn);
+}
 
 .footer {
   display: flex;

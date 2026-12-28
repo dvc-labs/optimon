@@ -10,9 +10,14 @@ export const SAMPLE_MS = MINUTE;
 export const STALE_MS = 180_000;
 /** Over 3.5 minutes without readings is a gap, as GAP_THRESHOLD_MS in src/availability.ts. */
 export const GAP_MS = 210_000;
-/** The verdict thresholds: a CPU this busy is working hard, memory this full runs short. */
+/**
+ * The verdict thresholds: a CPU this busy is working hard, memory this full runs short, and a
+ * memory stall this long (every running task waiting for memory, share of the last minute)
+ * stalls work. Keep the memory levels in step with the memory alert in src/monitoring.ts.
+ */
 export const CPU_BUSY_PERCENT = 80;
 export const MEMORY_SHORT_PERCENT = 90;
+export const MEMORY_STALL_PERCENT = 5;
 
 // ---------------------------------------------------------------------------------------------
 // Formatting. The page is English, so every number and date uses one fixed locale, never the
@@ -513,13 +518,49 @@ export function temperatureBar(celsius, warnC) {
   };
 }
 
+/** The pressure stall table: which resource and line each row shows. CPU has no "all" line. */
+export const PRESSURE_ROWS = [
+  { label: 'CPU · some', resource: 'cpu', line: 'some' },
+  { label: 'Memory · some', resource: 'memory', line: 'some' },
+  { label: 'Memory · all', resource: 'memory', line: 'full' },
+  { label: 'I/O · some', resource: 'io', line: 'some' },
+  { label: 'I/O · all', resource: 'io', line: 'full' },
+];
+
+/** Every running task waiting for memory, as a share of the last minute; null if not reported. */
+export function memoryStall(data) {
+  return data.live.pressure?.memory?.full?.avg60 ?? null;
+}
+
+/**
+ * The pressure stall rows with their 10-second, one-minute and five-minute averages (null where
+ * the machine reported none). The memory "all" row is hot from the alert's level.
+ */
+export function pressureRows(data) {
+  const stall = memoryStall(data);
+  return PRESSURE_ROWS.map((row) => {
+    const line = data.live.pressure?.[row.resource]?.[row.line] ?? null;
+    return {
+      label: row.label,
+      values: ['avg10', 'avg60', 'avg300'].map((key) => line?.[key] ?? null),
+      hot:
+        row.resource === 'memory' &&
+        row.line === 'full' &&
+        stall !== null &&
+        stall >= MEMORY_STALL_PERCENT,
+    };
+  });
+}
+
 /** Which current readings are past the same thresholds the verdicts use. */
 export function readingStates(data) {
   const reading = hottestReading(data);
   const { live: now } = data;
+  const stall = memoryStall(data);
   return {
     cpu: now.cpuPercent !== null && now.cpuPercent >= CPU_BUSY_PERCENT,
     memory: Boolean(now.memory && now.memory.percent >= MEMORY_SHORT_PERCENT),
+    memoryStall: stall !== null && stall >= MEMORY_STALL_PERCENT,
     temperature: Boolean(reading && reading.celsius >= data.thermalWarnC),
   };
 }
@@ -537,6 +578,12 @@ export function describeMachine(data, age) {
     return {
       verdict: 'Running hot.',
       detail: `${sensorName(reading.label)} is at ${formatTemperature(reading.celsius)}, above the ${formatTemperature(data.thermalWarnC)} warning level. ${read}`,
+    };
+  // Stalled work outranks a high percentage: a full but quiet memory can be harmless.
+  if (states.memoryStall)
+    return {
+      verdict: 'Memory is stalling work.',
+      detail: `Every running task waited for memory ${formatPercent(memoryStall(data))} of the last minute${now.memory ? `, with ${formatPercent(now.memory.percent)} of memory in use` : ''}. ${read}`,
     };
   if (states.memory)
     return {

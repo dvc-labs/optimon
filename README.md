@@ -12,10 +12,10 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 [Terms of Service](docs/TERMS_OF_SERVICE.md) · [Privacy Policy](docs/PRIVACY_POLICY.md)
 
 - One contextual startup embed, then host snapshots every **60 minutes**.
-- Live CPU (including per-core, I/O wait and steal), RAM breakdown, **swap**, uptime, load and Intel CPU temperatures.
+- Live CPU (including per-core, I/O wait and steal), RAM breakdown, **swap**, uptime, load, Intel CPU temperatures and CPU, memory and I/O **pressure stall**.
 - **All CPU/RAM/temperature sample history retained on disk**, comparisons, Discord latency checks and a playful server mood.
 - A live Discord activity showing temperature, CPU and RAM use.
-- Sustained temperature and memory warnings, with recovery notices, in the reporting channel.
+- Sustained temperature and memory warnings, with recovery notices, in the reporting channel. Memory warnings also catch work stalled on memory.
 - Optional owner controls with private replies. All embeds share the release footer.
 - Responsive dashboard with live readings, last-hour CPU/RAM/temperature sparklines, 1h–365d/all-time charts and social previews.
 - The public container reads only a metrics export, with no Discord secrets or private database.
@@ -32,7 +32,7 @@ public reply is removed and the reason is sent privately.
 | Command | What it does |
 | --- | --- |
 | `/about` | About Optimon: version, features and the report schedule. |
-| `/stats` | Live CPU, memory, swap, load, temperatures, disk and per-CPU detail. |
+| `/stats` | Live CPU, memory, swap, load, temperatures, pressure stall, disk and per-CPU detail. |
 | `/uptime` | Host and monitor uptimes, boot time and 7/30-day monitoring coverage. |
 | `/outages days:7` | Recent monitoring gaps, with 7/30-day coverage. Choose 7 or 30 days. |
 | `/history window:1 hour` | CPU, memory and temperature trends over a chosen window. Choices: 1, 6 or 24 hours, or 7, 30 or 365 days. |
@@ -262,6 +262,30 @@ Memory categories overlap and must not be added as independent slices. These
 details are live-only; the durable archive keeps CPU busy, memory percentage and
 hottest CPU temperature.
 
+### Pressure stall
+
+Linux pressure stall information (PSI) tells busy from starved: the share of time tasks
+waited for the CPU, memory or I/O. "Some" is the time at least one task waited; "all"
+(the kernel's "full") is the time every running task waited at once, when work stands
+still. Three read-only file binds, `/proc/pressure/cpu`, `/proc/pressure/memory` and
+`/proc/pressure/io`, supply the 10-second, one-minute and five-minute averages. `/stats`
+shows the one-minute averages, `/diagnostics` and the dashboard's host detail all three.
+The microsecond totals since boot are read for validation only, never kept or published.
+System-wide CPU has no meaningful "all" figure (the kernel reports zero), so it is never
+shown.
+
+The host files accept writes, which register PSI triggers. The binds are read-only, so the
+non-root, capability-free container cannot register one. A kernel without PSI, or booted
+with `psi=0`, has no `/proc/pressure`. The Compose files bind these paths with
+`create_host_path: false`, so a deployment on such a kernel fails instead of reading an
+empty placeholder. Outside Compose, missing files are reported as unavailable, never as
+zero.
+
+Memory "all" over one minute also drives the memory alert: three readings in a row at
+**5%** or above warn, even when memory use is below 90%, and recovery needs it at **1%**
+or below as well as memory use at 80% or below. The dashboard says "Memory is stalling
+work." from the same 5%.
+
 ### Optional root filesystem space and disk alerts
 
 The default `compose.yaml` collects no disk metrics. To enable them, prepare
@@ -311,8 +335,10 @@ samples, not two, because image builds on the same host cause short spikes. Miss
 readings, duplicates or long gaps cannot establish a transition, and an unreadable
 `/proc/meminfo` is no evidence of recovery. Failed sends are retried on later samples.
 
-Memory alerts have no setting and need no new mount: they read the `/proc/meminfo` bind
-the monitor already uses. The notice shows memory, swap and unreclaimable kernel slab.
+Memory alerts have no setting: they read the `/proc/meminfo` bind the monitor already
+uses, and memory stall from the pressure stall binds (see [Pressure stall](#pressure-stall)).
+Without pressure stall information, memory use alone decides. The notice shows memory, swap,
+unreclaimable kernel slab and memory stall.
 Optimon has no Docker socket, by design, so it cannot name the container that uses the
 memory. The watch state lives in the bot process: a restart while memory is still high
 announces the warning once more.

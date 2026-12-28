@@ -80,6 +80,26 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # Pressure stall (PSI). On the host these files take writes that register triggers: keep
+      # them read-only.
+      - type: bind
+        source: /proc/pressure/cpu
+        target: /host-metrics/proc/pressure/cpu
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /proc/pressure/memory
+        target: /host-metrics/proc/pressure/memory
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /proc/pressure/io
+        target: /host-metrics/proc/pressure/io
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ${CORETEMP_HOST_PATH:-/sys/devices/platform/coretemp.0/hwmon}
         target: /host-metrics/hwmon

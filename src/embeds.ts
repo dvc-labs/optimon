@@ -1,6 +1,6 @@
 import { EmbedBuilder } from 'discord.js';
 import type { Config } from './config.js';
-import type { Snapshot, Temperature } from './metrics.js';
+import type { Pressure, PressureAverages, Snapshot, Temperature } from './metrics.js';
 import type { ReportStatus } from './controls.js';
 import { POST_KINDS } from './controls.js';
 import { QUERY_CACHE_MS, type HistorySummary, type MetricSummary } from './history.js';
@@ -25,6 +25,9 @@ import {
   MEMORY_WARN_PERCENT,
   MEMORY_RECOVER_PERCENT,
   MEMORY_SAMPLES,
+  MEMORY_STALL_WARN_PERCENT,
+  MEMORY_STALL_RECOVER_PERCENT,
+  memoryStall,
   memoryWarnings,
   type ThermalEvent,
 } from './monitoring.js';
@@ -203,6 +206,46 @@ function columnCell(column: Column, index: number): string {
   return (row ? `${row[0].padEnd(names)} ${row[1].padStart(values)}` : '').padEnd(width);
 }
 
+type PressureRow = readonly [string, Pressure | null, 'some' | 'full'];
+/** The rows Discord and the dashboard show: system-wide CPU has no meaningful "all" figure. */
+function pressureRows(snapshot: Snapshot): PressureRow[] {
+  const set = snapshot.pressure;
+  return [
+    ['CPU some', set?.cpu ?? null, 'some'],
+    ['Memory some', set?.memory ?? null, 'some'],
+    ['Memory all', set?.memory ?? null, 'full'],
+    ['I/O some', set?.io ?? null, 'some'],
+    ['I/O all', set?.io ?? null, 'full'],
+  ];
+}
+/** An aligned table of pressure stall averages, one row per resource and kind. */
+function pressureTable(snapshot: Snapshot, averages: (keyof PressureAverages)[]): string {
+  const headings: Record<keyof PressureAverages, string> = {
+    avg10: '10 s',
+    avg60: '1 min',
+    avg300: '5 min',
+  };
+  const rows = pressureRows(snapshot).map(([name, pressure, kind]) => [
+    name,
+    ...averages.map((key) => {
+      const value = pressure?.[kind]?.[key];
+      return value === undefined ? '–' : formatPercent(value);
+    }),
+  ]);
+  const table = [['Waiting', ...averages.map((key) => headings[key])], ...rows];
+  const widths = table[0]!.map((_, column) => Math.max(...table.map((row) => row[column]!.length)));
+  const line = (row: string[]) =>
+    row
+      .map((cell, column) =>
+        column ? cell.padStart(widths[column]!) : cell.padEnd(widths[column]!),
+      )
+      .join('  ');
+  return `\`\`\`\n${table.map(line).join('\n')}\n\`\`\``;
+}
+/** What "some" and "all" mean, once per field. */
+const PRESSURE_KEY =
+  'Share of time tasks waited: some = at least one task, all = every running task at once.';
+
 /**
  * Per-CPU busy and sensor temperatures in one aligned code block. They stay two columns: logical
  * CPUs (cpuN) and coretemp's physical "Core N" sensors are not the same thing on every CPU.
@@ -280,8 +323,11 @@ export function statsEmbed(
     hot
       ? `**${formatTemperature(hottest.celsius)} on ${sensorName(hottest.label)}**: at or above the ${formatTemperature(THERMAL_WARN_C)} warning level. A channel alert is posted once two readings in a row reach it.`
       : null,
-    short.length && memory
+    short.includes('used') && memory
       ? `**${formatPercent(memory.percent)} of memory in use**: at or above the ${formatPercent(MEMORY_WARN_PERCENT)} warning level. A channel alert is posted once ${MEMORY_STREAK} reach it.`
+      : null,
+    short.includes('stall')
+      ? `**Every running task waited for memory ${formatPercent(memoryStall(snapshot)!)} of the last minute**: at or above the ${formatPercent(MEMORY_STALL_WARN_PERCENT)} warning level. A channel alert is posted once ${MEMORY_STREAK} reach it.`
       : null,
   ]
     .filter((value) => value !== null)
@@ -322,6 +368,11 @@ export function statsEmbed(
     });
   const detail = cpuDetail(snapshot);
   if (detail) embed.addFields({ name: 'CPU detail', value: detail });
+  if (snapshot.pressure)
+    embed.addFields({
+      name: `${LABELS.pressure} · 1-minute average`,
+      value: `${PRESSURE_KEY}\n${pressureTable(snapshot, ['avg60'])}`,
+    });
   const missing = unavailableLabels(snapshot.unavailable);
   if (missing.length) embed.addFields({ name: STATES.notReported, value: missing.join(', ') });
   return embed;
@@ -360,7 +411,7 @@ export function helpEmbed(config: Config): EmbedBuilder {
       {
         name: 'Live readings',
         value: [
-          '`/stats` — CPU, memory, swap, load, temperatures, disk and per-CPU detail.',
+          '`/stats` — CPU, memory, swap, load, temperatures, pressure stall, disk and per-CPU detail.',
           '`/uptime` — host and monitor uptimes, boot time and 7/30-day coverage.',
           '`/vibe` — a playful take on the current readings.',
         ].join('\n'),
@@ -657,7 +708,7 @@ export function diagnosticsEmbed(
           `Report channel: ${channelText(data.channel)}`,
           `Thermal alerts: ${config.thermalAlerts ? `On · ${formatTemperature(THERMAL_WARN_C)} warning / ${formatTemperature(THERMAL_RECOVER_C)} recovery` : STATES.off}`,
           `Disk alerts: ${!config.diskAlerts ? STATES.off : !config.diskPath ? 'Inactive (no disk mount)' : `On · ${formatPercent(DISK_WARN_PERCENT)} warning / ${formatPercent(DISK_RECOVER_PERCENT)} recovery`}`,
-          `Memory alerts: On · ${formatPercent(MEMORY_WARN_PERCENT)} used warning / ${formatPercent(MEMORY_RECOVER_PERCENT)} recovery, ${MEMORY_STREAK}`,
+          `Memory alerts: On · ${formatPercent(MEMORY_WARN_PERCENT)} used or ${formatPercent(MEMORY_STALL_WARN_PERCENT)} stall warning / ${formatPercent(MEMORY_RECOVER_PERCENT)} and ${formatPercent(MEMORY_STALL_RECOVER_PERCENT)} recovery, ${MEMORY_STREAK}${snapshot.pressure?.memory?.full ? '' : ' · stall not reported, so memory use alone decides'}`,
           `Alert mentions: ${config.alertRoleId ? `<@&${config.alertRoleId}> on warnings` : STATES.off}`,
         ].join('\n'),
       },
@@ -692,6 +743,12 @@ export function diagnosticsEmbed(
         value: data.heartbeat?.enabled
           ? `Last success: ${savedAt(data.heartbeat.lastSuccessAt)} · failures: ${formatCount(data.heartbeat.failures)}`
           : STATES.off,
+      },
+      {
+        name: LABELS.pressure,
+        value: snapshot.pressure
+          ? `${PRESSURE_KEY} The memory alert watches "Memory all" over 1 minute.\n${pressureTable(snapshot, ['avg10', 'avg60', 'avg300'])}`
+          : STATES.notReported,
       },
       {
         name: 'Readings not reported',
@@ -819,6 +876,30 @@ export function diskEmbed(event: ThermalEvent, snapshot: Snapshot, config: Confi
     );
 }
 
+/** The memory alert's opening sentence: which level was reached, or that both are clear. */
+function memoryAlertSentence(event: ThermalEvent, snapshot: Snapshot, host: string): string {
+  const streak = inARow(MEMORY_SAMPLES, 'background');
+  const stall = memoryStall(snapshot);
+  if (event === 'recovered')
+    return stall === null
+      ? `Memory use on **${host}** stayed at or below **${formatPercent(MEMORY_RECOVER_PERCENT)}** in ${streak}.`
+      : `Memory use on **${host}** stayed at or below **${formatPercent(MEMORY_RECOVER_PERCENT)}**, and memory stall at or below **${formatPercent(MEMORY_STALL_RECOVER_PERCENT)}**, in ${streak}.`;
+  const reasons = memoryWarnings(snapshot);
+  const used = `Memory use on **${host}** reached at least **${formatPercent(MEMORY_WARN_PERCENT)}**`;
+  const stalled = `every running task waited for memory at least **${formatPercent(MEMORY_STALL_WARN_PERCENT)}** of the last minute`;
+  if (reasons.includes('stall') && reasons.includes('used'))
+    return `${used}, and ${stalled}, in ${streak}.`;
+  if (reasons.includes('stall')) return `On **${host}**, ${stalled}, in ${streak}.`;
+  return `${used} in ${streak}.`;
+}
+/** "all tasks 7.2% · some tasks 12.0% of the last minute", or Not reported. */
+function memoryStallLine(snapshot: Snapshot): string {
+  const pressure = snapshot.pressure?.memory ?? null;
+  if (!pressure) return STATES.notReported;
+  const all = pressure.full ? formatPercent(pressure.full.avg60) : STATES.notReported;
+  return `All tasks waited ${all} · some task waited ${formatPercent(pressure.some.avg60)} of the last minute`;
+}
+
 export function memoryEmbed(event: ThermalEvent, snapshot: Snapshot, config: Config): EmbedBuilder {
   const slab = snapshot.memoryBreakdown?.unreclaimableSlab ?? null;
   return baseEmbed(
@@ -826,11 +907,7 @@ export function memoryEmbed(event: ThermalEvent, snapshot: Snapshot, config: Con
     snapshot.capturedAt,
     event === 'hot' ? STATUS_COLORS.warn : STATUS_COLORS.ok,
   )
-    .setDescription(
-      event === 'hot'
-        ? `Memory use on **${config.hostName}** reached at least **${formatPercent(MEMORY_WARN_PERCENT)}** in ${inARow(MEMORY_SAMPLES, 'background')}.`
-        : `Memory use on **${config.hostName}** stayed at or below **${formatPercent(MEMORY_RECOVER_PERCENT)}** in ${inARow(MEMORY_SAMPLES, 'background')}.`,
-    )
+    .setDescription(memoryAlertSentence(event, snapshot, config.hostName))
     .addFields(
       {
         name: `${LABELS.memory} and ${LABELS.swap.toLowerCase()}`,
@@ -840,10 +917,12 @@ export function memoryEmbed(event: ThermalEvent, snapshot: Snapshot, config: Con
           `Unreclaimable kernel slab: ${slab === null ? STATES.notReported : formatSize(slab)}`,
         ].join('\n'),
       },
+      { name: LABELS.memoryStall, value: memoryStallLine(snapshot) },
       {
         name: 'Scope',
         value:
           'Used memory is total memory minus MemAvailable, so cache the kernel can reclaim does not count. ' +
+          "Memory stall is the kernel's pressure stall information for memory. " +
           'Optimon has no access to Docker, by design, so it cannot name the container that uses it.',
       },
       { name: 'About this alert', value: alertNote(config) },
@@ -871,9 +950,18 @@ export function alertText(
     const used = snapshot.memory
       ? formatPercent(snapshot.memory.percent)
       : STATES.notReported.toLowerCase();
-    return event === 'hot'
-      ? `Warning: ${host} memory ${used} used, at or above the ${formatPercent(MEMORY_WARN_PERCENT)} warning level for ${MEMORY_STREAK}.`
-      : `Recovered: ${host} memory back at ${used} used, at or below ${formatPercent(MEMORY_RECOVER_PERCENT)}.`;
+    const stall = memoryStall(snapshot);
+    if (event === 'recovered')
+      return stall === null
+        ? `Recovered: ${host} memory back at ${used} used, at or below ${formatPercent(MEMORY_RECOVER_PERCENT)}.`
+        : `Recovered: ${host} memory back at ${used} used and ${formatPercent(stall)} stall, at or below ${formatPercent(MEMORY_RECOVER_PERCENT)} and ${formatPercent(MEMORY_STALL_RECOVER_PERCENT)}.`;
+    const reasons = memoryWarnings(snapshot);
+    const stalled = `stalling every running task ${formatPercent(stall ?? 0)} of the last minute`;
+    if (reasons.includes('stall') && reasons.includes('used'))
+      return `Warning: ${host} memory ${used} used and ${stalled}, at or above the ${formatPercent(MEMORY_WARN_PERCENT)} and ${formatPercent(MEMORY_STALL_WARN_PERCENT)} warning levels for ${MEMORY_STREAK}.`;
+    if (reasons.includes('stall'))
+      return `Warning: ${host} memory ${stalled}, at or above the ${formatPercent(MEMORY_STALL_WARN_PERCENT)} warning level for ${MEMORY_STREAK}.`;
+    return `Warning: ${host} memory ${used} used, at or above the ${formatPercent(MEMORY_WARN_PERCENT)} warning level for ${MEMORY_STREAK}.`;
   }
   const used = snapshot.disk
     ? formatPercent(snapshot.disk.percent)

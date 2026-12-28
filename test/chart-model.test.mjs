@@ -9,6 +9,8 @@ const {
   HOUR,
   MINUTE,
   GAP_MS,
+  MEMORY_SHORT_PERCENT,
+  MEMORY_STALL_PERCENT,
   METRIC_SPECS,
   SPARK_HEIGHT,
   SPARK_WIDTH,
@@ -32,6 +34,7 @@ const {
   pageTitle,
   parseViewState,
   plural,
+  pressureRows,
   readingStates,
   runsAndGaps,
   sparkCaption,
@@ -46,6 +49,7 @@ const {
   valueScale,
   viewStateHash,
 } = await import('../web/chart-model.js');
+const { MEMORY_STALL_WARN_PERCENT, MEMORY_WARN_PERCENT } = await import('../dist/monitoring.js');
 const NBSP = '\u00a0';
 const WJ = '\u2060';
 
@@ -461,11 +465,72 @@ test('status verdicts do not call missing core readings quiet, and alarms keep p
     describeMachine(hot, 1000).detail,
     /^Core 0 is at 82\.0\s°C, above the 80\.0\s°C warning/,
   );
-  assert.deepEqual(readingStates(hot), { cpu: false, memory: false, temperature: true });
+  assert.deepEqual(readingStates(hot), {
+    cpu: false,
+    memory: false,
+    memoryStall: false,
+    temperature: true,
+  });
   assert.deepEqual(
     readingStates({ ...data, live: { ...data.live, cpuPercent: 80, memory: { percent: 90 } } }),
-    { cpu: true, memory: true, temperature: false },
+    { cpu: true, memory: true, memoryStall: false, temperature: false },
   );
+  // Stalled work: every running task waiting for memory over the last minute, from 5%. It
+  // outranks a full but quiet memory, and the temperature alarm keeps the top spot.
+  const stalled = (avg60, live = data.live) => ({
+    ...data,
+    live: {
+      ...live,
+      pressure: {
+        cpu: null,
+        memory: { some: { avg10: 0, avg60: 0, avg300: 0 }, full: { avg10: 50, avg60, avg300: 0 } },
+        io: null,
+      },
+    },
+  });
+  const short = { ...data.live, memory: { percent: 95 } };
+  assert.equal(describeMachine(stalled(5, short), 1000).verdict, 'Memory is stalling work.');
+  assert.match(
+    describeMachine(stalled(7.21, short), 1000).detail,
+    /^Every running task waited for memory 7\.2% of the last minute, with 95\.0% of memory in use\. Read/,
+  );
+  assert.match(
+    describeMachine(stalled(5, { ...data.live, memory: null }), 1000).detail,
+    /^Every running task waited for memory 5\.0% of the last minute\. Read/,
+  );
+  assert.equal(describeMachine(stalled(4.99, short), 1000).verdict, 'Short on memory.');
+  assert.equal(describeMachine(stalled(4.99), 1000).verdict, 'All quiet.');
+  assert.equal(describeMachine(stalled(50, hot.live), 1000).verdict, 'Running hot.');
+  assert.equal(readingStates(stalled(5)).memoryStall, true);
+  assert.equal(readingStates(stalled(4.99)).memoryStall, false);
+});
+
+test('the dashboard warns at the same memory levels as the Discord memory alert', () => {
+  assert.equal(MEMORY_SHORT_PERCENT, MEMORY_WARN_PERCENT);
+  assert.equal(MEMORY_STALL_PERCENT, MEMORY_STALL_WARN_PERCENT);
+});
+
+test('pressure stall rows show every line the machine reported, and never a CPU "all"', () => {
+  const averages = (avg10, avg60, avg300) => ({ avg10, avg60, avg300 });
+  const data = {
+    live: {
+      pressure: {
+        cpu: { some: averages(1, 2, 3), full: averages(9, 9, 9) },
+        memory: { some: averages(0, 0.5, 0.25), full: averages(9, 5, 1) },
+        io: null,
+      },
+    },
+  };
+  assert.deepEqual(pressureRows(data), [
+    { label: 'CPU · some', values: [1, 2, 3], hot: false },
+    { label: 'Memory · some', values: [0, 0.5, 0.25], hot: false },
+    { label: 'Memory · all', values: [9, 5, 1], hot: true },
+    { label: 'I/O · some', values: [null, null, null], hot: false },
+    { label: 'I/O · all', values: [null, null, null], hot: false },
+  ]);
+  data.live.pressure.memory.full = null;
+  assert.equal(pressureRows(data)[2].hot, false);
+  assert.deepEqual(pressureRows(data)[2].values, [null, null, null]);
 });
 
 test('numbers follow one en-GB convention whatever the browser language', () => {

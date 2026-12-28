@@ -127,8 +127,19 @@ jobs:
             --mount "type=bind,source=$optimon_disk_dir,target=/host-metrics/disk,readonly" \
             --env "DISK_EXPECTED=$optimon_disk_expected" -i optimon-ci \
             node --input-type=module < test/disk-container.mjs
+      # The same read-only /proc binds as compose.yaml. A runner kernel without pressure stall
+      # information has no /proc/pressure; the monitor must then report it as unavailable.
       - name: Verify real monitor startup without Discord or internet connectivity
         run: |
+          pressure_mounts=()
+          pressure_expected=false
+          if [[ -r /proc/pressure/cpu && -r /proc/pressure/memory && -r /proc/pressure/io ]]; then
+            pressure_expected=true
+            for resource in cpu memory io; do
+              pressure_mounts+=(--mount "type=bind,source=/proc/pressure/$resource,target=/host-metrics/proc/pressure/$resource,readonly")
+            done
+          fi
+          echo "Pressure stall readable on this runner: $pressure_expected"
           docker run --rm --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges:true --memory 256m --cpus 0.50 --pids-limit 64 \
             --tmpfs /tmp:rw,noexec,nosuid,size=16m,mode=1777 \
@@ -136,6 +147,7 @@ jobs:
             --mount type=bind,source=/proc/meminfo,target=/host-metrics/proc/meminfo,readonly \
             --mount type=bind,source=/proc/loadavg,target=/host-metrics/proc/loadavg,readonly \
             --mount type=bind,source=/proc/uptime,target=/host-metrics/proc/uptime,readonly \
+            "${pressure_mounts[@]}" --env "PRESSURE_EXPECTED=$pressure_expected" \
             -i optimon-ci node --input-type=module < test/startup-container.mjs
       - name: Smoke-test the runtime image without credentials
         run: |

@@ -1,9 +1,15 @@
 import test from 'node:test';
-import { DiskWatch, MEMORY_SAMPLES, MemoryWatch } from '../dist/monitoring.js';
+import {
+  DiskWatch,
+  MEMORY_SAMPLES,
+  MEMORY_STALL_WARN_PERCENT,
+  MemoryWatch,
+  memoryWarnings,
+} from '../dist/monitoring.js';
 import assert from 'node:assert/strict';
 import { MetricsCache, SNAPSHOT_CACHE_MS, ThermalWatch } from '../dist/monitoring.js';
 import { Cooldown, ReportControls } from '../dist/controls.js';
-import { snapshot } from './fixtures.mjs';
+import { pressure, snapshot } from './fixtures.mjs';
 
 test('disk alerts require sustained samples, hysteresis and confirmed delivery', () => {
   const watch = new DiskWatch();
@@ -73,6 +79,46 @@ test('memory alerts need three readings in a row at 90%, recover only at 80% and
   watch.confirm('recovered');
   assert.equal(watch.active, false);
   assert.equal(observe(70), null);
+});
+
+test('memory stall warns below 90% use, and recovery needs both use and stall back down', () => {
+  assert.equal(MEMORY_STALL_WARN_PERCENT, 5);
+  const memoryAt = (percent) => ({ total: 100, used: percent, available: 100 - percent, percent });
+  // Only "all tasks waited" over one minute counts: not the ten-second or "some" figures.
+  const reading = (percent, full, some = [0, 0, 0]) =>
+    snapshot({ memory: memoryAt(percent), pressure: pressure({ memory: some, memoryFull: full }) });
+  assert.deepEqual(memoryWarnings(reading(50, [9, 4.99, 9], [60, 60, 60])), []);
+  assert.deepEqual(memoryWarnings(reading(50, [0, 5, 0])), ['stall']);
+  assert.deepEqual(memoryWarnings(reading(95, [0, 5, 0])), ['used', 'stall']);
+  assert.deepEqual(memoryWarnings(snapshot({ memory: memoryAt(95), pressure: null })), ['used']);
+
+  const watch = new MemoryWatch();
+  let at = Date.now();
+  const observe = (percent, stall) => {
+    at += 60_000;
+    return watch.observe(
+      snapshot({
+        capturedAt: new Date(at),
+        memory: memoryAt(percent),
+        pressure: stall === null ? null : pressure({ memoryFull: [0, stall, 0] }),
+      }),
+    );
+  };
+  assert.equal(observe(50, 5), null);
+  assert.equal(observe(95, 0), null, 'either warning level continues the streak');
+  assert.equal(observe(50, 7.2), 'hot');
+  watch.confirm('hot');
+  assert.equal(observe(50, 1.01), null, 'a stall above its recovery level holds the warning');
+  assert.equal(observe(50, 1), null);
+  assert.equal(observe(85, 0), null, 'memory use above 80% holds it too');
+  assert.equal(observe(50, 0), null);
+  assert.equal(observe(50, 0.5), null);
+  assert.equal(observe(50, 0), 'recovered');
+  watch.confirm('recovered');
+  // A kernel without pressure stall information leaves the decision to memory use alone.
+  for (const expected of [null, null, 'hot']) assert.equal(observe(95, null), expected);
+  watch.confirm('hot');
+  for (const expected of [null, null, 'recovered']) assert.equal(observe(50, null), expected);
 });
 
 test('concurrent metrics requests share a read and expire at the cache boundary', async () => {

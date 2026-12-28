@@ -1,8 +1,9 @@
 // Local visual QA only. No Discord login, production database, secrets or external requests.
 //   npm run build && node scripts/preview.mjs [--port 3000] [--host 0.0.0.0]
-//     [--scenario normal|young|stale|hot]
+//     [--scenario normal|young|stale|hot|stall]
 // normal: ten days of history with two outages. young: forty minutes of history.
 // stale: the last reading is 25 minutes old. hot: the CPU package is above the warning level.
+// stall: memory is nearly full and every running task waits for it: memory is stalling work.
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,8 +27,8 @@ const port = Number(process.env.PORT || values.port || '3000');
 // Loopback by default; pass --host 0.0.0.0 to reach it from a VM, container or phone.
 const host = values.host || '127.0.0.1';
 const scenario = values.scenario || 'normal';
-if (!['normal', 'young', 'stale', 'hot'].includes(scenario)) {
-  console.error('--scenario must be normal, young, stale or hot.');
+if (!['normal', 'young', 'stale', 'hot', 'stall'].includes(scenario)) {
+  console.error('--scenario must be normal, young, stale, hot or stall.');
   process.exit(1);
 }
 
@@ -85,9 +86,13 @@ async function publishHistory() {
   await writeFile(join(directory, 'history.json'), JSON.stringify(queryDashboard(archive, now)));
 }
 
+/** Pressure stall averages (10 s, 1 min, 5 min) as the kernel prints them: two decimals. */
+const averages = (avg10, avg60, avg300) => ({ avg10, avg60, avg300 });
+
 async function update() {
   const at = scenario === 'stale' ? started - 25 * MINUTE : Date.now();
   const hot = scenario === 'hot';
+  const stall = scenario === 'stall';
   const cores = [29, 31, 30, 28, 29, 27].map((celsius) => (hot ? celsius + 47 : celsius));
   await writeFile(
     join(directory, 'metrics.json'),
@@ -121,8 +126,24 @@ async function update() {
           pageTables: 7500000,
         },
         disk: { total: 250000000000, used: 10000000000, available: 228000000000, percent: 4.2 },
-        memory: { total: 8136000000, used: 1002000000, available: 7134000000, percent: 12.3 },
-        swap: { total: 4294967296, used: 0, available: 4294967296, percent: 0 },
+        memory: stall
+          ? { total: 8136000000, used: 7480000000, available: 656000000, percent: 91.9 }
+          : { total: 8136000000, used: 1002000000, available: 7134000000, percent: 12.3 },
+        swap: stall
+          ? { total: 4294967296, used: 1288490189, available: 3006477107, percent: 30 }
+          : { total: 4294967296, used: 0, available: 4294967296, percent: 0 },
+        pressure: {
+          cpu: {
+            some: hot ? averages(18.42, 15.17, 9.63) : averages(0.61, 0.88, 1.12),
+            full: null,
+          },
+          memory: stall
+            ? { some: averages(24.13, 19.62, 8.41), full: averages(9.84, 7.21, 3.06) }
+            : { some: averages(0, 0.02, 0.01), full: averages(0, 0, 0) },
+          io: stall
+            ? { some: averages(12.5, 10.08, 4.4), full: averages(6.02, 4.87, 2.1) }
+            : { some: averages(0.21, 0.4, 0.33), full: averages(0.1, 0.19, 0.17) },
+        },
         load: hot ? [4.12, 3.77, 2.9] : [0.08, 0.11, 0.09],
         temperatures: [
           { label: 'Package id 0', celsius: hot ? 82 : 34 },

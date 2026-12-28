@@ -14,9 +14,11 @@ WORKDIR /app
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-RUN mkdir -p /host-metrics/proc /host-metrics/hwmon \
+RUN mkdir -p /host-metrics/proc/pressure /host-metrics/hwmon \
     && touch /host-metrics/proc/stat /host-metrics/proc/meminfo \
              /host-metrics/proc/loadavg /host-metrics/proc/uptime \
+             /host-metrics/proc/pressure/cpu /host-metrics/proc/pressure/memory \
+             /host-metrics/proc/pressure/io \
     && mkdir -p /app/data \
     && chown node:node /app/data \
     && chmod 0700 /app/data

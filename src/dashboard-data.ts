@@ -1,5 +1,5 @@
 import type { MonitoringAvailability } from './availability.js';
-import type { CpuDetails, MemoryBreakdown } from './metrics.js';
+import type { CpuDetails, MemoryBreakdown, PressureAverages } from './metrics.js';
 /** The only data contract allowed across the public/private container boundary. */
 export const PUBLIC_SCHEMA = 1;
 export const PUBLIC_FILE_LIMIT = 256 * 1024;
@@ -47,6 +47,16 @@ export interface PublicHistory {
   windows: PublicWindow[];
   availability: MonitoringAvailability | null;
 }
+/** Pressure stall averages only; the microsecond totals since boot stay private. */
+export interface PublicPressure {
+  some: PressureAverages;
+  full: PressureAverages | null;
+}
+export interface PublicPressureSet {
+  cpu: PublicPressure | null;
+  memory: PublicPressure | null;
+  io: PublicPressure | null;
+}
 interface PublicMemory {
   total: number;
   used: number;
@@ -74,6 +84,7 @@ export interface PublicData {
     cpuDetails: CpuDetails | null;
     memoryBreakdown: MemoryBreakdown | null;
     disk: PublicMemory | null;
+    pressure: PublicPressureSet | null;
   };
   history: PublicHistory | null;
 }
@@ -177,6 +188,32 @@ function breakdown(value: unknown): MemoryBreakdown | null {
     pageTables: nullable(v.pageTables),
   };
 }
+function averages(value: unknown): PressureAverages {
+  const v = object(value);
+  return {
+    avg10: numeric(v.avg10, 0, 100),
+    avg60: numeric(v.avg60, 0, 100),
+    avg300: numeric(v.avg300, 0, 100),
+  };
+}
+function pressure(value: unknown, withFull: boolean): PublicPressure | null {
+  if (value === undefined || value === null) return null;
+  const v = object(value);
+  return {
+    some: averages(v.some),
+    full: !withFull || v.full === undefined || v.full === null ? null : averages(v.full),
+  };
+}
+/** Absent from older writers. System-wide CPU "full" has no meaning, so it is never published. */
+function pressureSet(value: unknown): PublicPressureSet | null {
+  if (value === undefined || value === null) return null;
+  const v = object(value);
+  return {
+    cpu: pressure(v.cpu, false),
+    memory: pressure(v.memory, true),
+    io: pressure(v.io, true),
+  };
+}
 /** Reconstruct, never forward arbitrary properties from the writer or a future schema. */
 export function parsePublicHistory(value: unknown): PublicHistory {
   const v = object(value);
@@ -256,6 +293,7 @@ export function parsePublicData(value: unknown): PublicData {
       cpuDetails: cpuDetails(live.cpuDetails),
       memoryBreakdown: breakdown(live.memoryBreakdown),
       disk: memory(live.disk ?? null),
+      pressure: pressureSet(live.pressure),
     },
     history: v.history === null ? null : parsePublicHistory(v.history),
   };

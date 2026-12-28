@@ -40,7 +40,7 @@ import type { ConnectionStatus } from './discord-connection.js';
 /** Picker descriptions; the README command table mirrors them. */
 const PUBLIC_COMMANDS = [
   ['about', 'About Optimon: version, features and the report schedule.'],
-  ['stats', 'Live CPU, memory, swap, load, temperatures, disk and per-CPU detail.'],
+  ['stats', 'Live CPU, memory, swap, load, temperatures, pressure stall, disk and per-CPU detail.'],
   ['uptime', 'Host and monitor uptimes, boot time and 7/30-day monitoring coverage.'],
   ['outages', 'Recent monitoring gaps, with 7/30-day coverage.'],
   ['history', 'CPU, memory and temperature trends over a chosen window.'],

@@ -38,7 +38,22 @@ export function snapshot(overrides = {}) {
     load: [0.1, 0.2, 0.3],
     temperatures: [{ label: 'Package id 0', celsius: 31 }],
     unavailable: [],
+    pressure: pressure(),
     ...overrides,
+  };
+}
+
+/** Pressure stall averages over 10 s, 1 min and 5 min. CPU has no "all" (full) line. */
+export function pressure({
+  cpu = [1.5, 2.25, 2.75],
+  memory = [0.12, 0.05, 0.01],
+  memoryFull = [0, 0, 0],
+} = {}) {
+  const averages = ([avg10, avg60, avg300]) => ({ avg10, avg60, avg300 });
+  return {
+    cpu: { some: averages(cpu), full: null },
+    memory: { some: averages(memory), full: averages(memoryFull) },
+    io: { some: averages([0.3, 0.42, 0.38]), full: averages([0.1, 0.21, 0.2]) },
   };
 }
 
