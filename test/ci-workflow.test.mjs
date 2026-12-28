@@ -548,7 +548,9 @@ test('the deploy check accepts the real /api/live answer of a freshly started bo
     async () => queryDashboard(store.db, now),
     () => now,
   );
-  await publisher.publish(snapshot({ capturedAt: new Date(now), botUptime: 20 }));
+  // The bot writes the live file on every sample and exports the history separately.
+  await publisher.publishLive(snapshot({ capturedAt: new Date(now), botUptime: 20 }));
+  await publisher.publishHistory();
   const server = await createDashboard(
     {
       ...loadDashboardConfig({ PUBLIC_DATA_PATH: dataPath, DASHBOARD_PORT: '0' }),
