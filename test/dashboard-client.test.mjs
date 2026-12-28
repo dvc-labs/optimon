@@ -922,6 +922,12 @@ test('the initial page shows dashes without bars, and the skip link targets some
   assert.match(html, /<main id="main">/);
   // The link names where it goes, not just the logo letters.
   assert.match(html, /class="wordmark"[^>]*aria-label="dvc\., the author’s website"/);
+  // The chart data scrolls inside its box, so a keyboard must be able to reach and scroll it.
+  assert.match(
+    html,
+    /<div class="table-scroll" tabindex="0" role="region" aria-labelledby="table-caption">/,
+  );
+  assert.match(html, /<caption id="table-caption">/);
   assert.match(html, /<h3 id="cpu-detail-title">CPU detail<\/h3>/);
   assert.match(html, /<h3 id="memory-detail-title">Memory detail<\/h3>/);
   assert.match(html, /8&nbsp;GB of DDR4/);

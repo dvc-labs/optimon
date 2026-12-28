@@ -140,6 +140,8 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   backdrop, not on a click in their padding or a text selection that ends there.
 - The fallback page keeps focus on "Check again" while it checks, and its status line
   announces only changes instead of repeating itself after every check.
+- Keyboard users can reach and scroll the chart data table on the dashboard; its scroll
+  box is focusable and named after the table's caption.
 
 ### Security
 
