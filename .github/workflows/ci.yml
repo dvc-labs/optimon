@@ -32,6 +32,11 @@ jobs:
           node-version-file: .nvmrc
           check-latest: true
           cache: npm
+      - name: Lint the workflows and Dependabot configuration with zizmor
+        run: pipx run --spec zizmor==1.33.1 zizmor --format github .github
+        env:
+          # Read-only token for the online audits (impostor commits, known-vulnerable actions).
+          GH_TOKEN: ${{ github.token }}
       - run: npm ci --ignore-scripts --engine-strict
       - run: npm run check
       - run: npm run lint

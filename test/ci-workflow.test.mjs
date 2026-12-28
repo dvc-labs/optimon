@@ -90,6 +90,12 @@ test('the Worker is bundled with the locked wrangler from devDependencies', () =
   assert.equal(Object.hasOwn(pkg.dependencies, 'wrangler'), false);
 });
 
+test('zizmor lints the workflows and Dependabot configuration from a pinned release', () => {
+  const step = stepNamed(verify, 'Lint the workflows and Dependabot configuration with zizmor');
+  assert.match(step.run, /^pipx run --spec zizmor==\d+\.\d+\.\d+ zizmor .* \.github$/);
+  assert.equal(step.env.GH_TOKEN, '${{ github.token }}');
+});
+
 test('Dependabot groups every ecosystem and waits out a cooldown', () => {
   const ecosystems = dependabot.updates.map((update) => update['package-ecosystem']).sort();
   assert.deepEqual(ecosystems, ['docker', 'github-actions', 'npm']);
