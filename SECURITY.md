@@ -1,11 +1,26 @@
 # Security
 
+## Supported versions
+
 Security fixes target the latest release on `main`; the supported version is 0.3.x.
 
-Report vulnerabilities privately using this repository's **Security → Report a
-vulnerability** option if enabled. Otherwise contact the repository owner through
-an existing private contact route. Do not post bot tokens, host
-credentials or detailed exploit instructions in a public issue.
+## Reporting a vulnerability
+
+Report a vulnerability privately through GitHub's private vulnerability reporting:
+open this repository's **Security** tab and choose **Report a vulnerability**, or use
+[this direct link](https://github.com/dvc-labs/optimon/security/advisories/new).
+The report stays visible only to you and the repository's maintainers until an
+advisory is published.
+
+If you cannot use GitHub, email
+[hello@davevancauwenberghe.be](mailto:hello@davevancauwenberghe.be) with the subject
+“Optimon security report.” It is the same contact address as in the
+[Privacy Policy](docs/PRIVACY_POLICY.md).
+
+Include the affected version or commit, what an attacker could do and how to
+reproduce it. Never report a suspected vulnerability in a public issue, pull request
+or discussion, and never post bot tokens, host credentials, heartbeat URLs or
+detailed exploit instructions in public.
 
 ## Credentials and access
 
