@@ -24,3 +24,12 @@ test('every action is GitHub-owned and pinned to a full commit SHA', () => {
   assert.ok(uses.length >= 2);
   for (const [, ref] of uses) assert.match(ref, /^(actions|github)\/[\w.-]+@[0-9a-f]{40}$/);
 });
+
+test('only pull request runs cancel a superseded run', () => {
+  assert.equal(
+    workflow.concurrency['cancel-in-progress'],
+    "${{ github.event_name == 'pull_request' }}",
+  );
+  // A scheduled or manual run on main must not replace a queued push run, which would skip its deploy.
+  assert.equal(workflow.concurrency.group, 'ci-${{ github.event_name }}-${{ github.ref }}');
+});

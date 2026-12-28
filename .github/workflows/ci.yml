@@ -8,9 +8,12 @@ on:
 permissions:
   contents: read
 
+# Only pull request runs cancel a superseded run. Runs on main always finish, so a quick second
+# merge cannot cancel a deploy halfway. The event is part of the group, so a scheduled or manual
+# run cannot replace a push run that is waiting, which would skip that push's deploy.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
