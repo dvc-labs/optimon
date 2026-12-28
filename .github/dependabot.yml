@@ -5,14 +5,44 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Wait a week after a release before proposing it: a compromised or broken publish is
+    # usually caught and pulled upstream by then. Security updates are not delayed.
+    cooldown:
+      default-days: 7
+    # One pull request per group instead of one per package, so tools that move together
+    # (oxlint and oxlint-tsgolint, for example) land together. Majors stay separate.
+    groups:
+      npm-development:
+        dependency-type: development
+        update-types: [minor, patch]
+      npm-runtime:
+        dependency-type: production
+        update-types: [minor, patch]
     # Change the Node runtime and its declarations together during an LTS migration.
     ignore:
       - dependency-name: '@types/node'
         update-types: ['version-update:semver-major']
+  # Wrangler, locked on its own in deploy/ so the Docker build never installs it. It bundles the
+  # failover Worker in CI and deploys it by hand (FALLBACK.md).
+  - package-ecosystem: npm
+    directory: /deploy
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm-deploy:
+        dependency-type: development
+        update-types: [minor, patch]
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      docker-images:
+        patterns: ['*']
     # Keep receiving Node 26 minor/patch updates; review runtime majors manually.
     ignore:
       - dependency-name: node
@@ -21,3 +51,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ['*']

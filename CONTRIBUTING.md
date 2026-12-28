@@ -71,8 +71,11 @@ For public fallback changes, test primary failures and recovery, cold-start 503s
 timeouts during response bodies, same-origin navigation and missing metric handling.
 Keep the VPS image free of private volumes and credentials. Use the shared public
 asset loader for branding. `npm test` covers the plain Worker module and the actual
-fallback browser module without Cloudflare credentials. CI also builds the VPS
-image and runs it with no network, no writable filesystem and a 64 MiB limit.
+fallback browser module without Cloudflare credentials. Wrangler is locked on its own
+in `deploy/package.json`, not in the root package, so the Docker build never installs
+it; CI bundles the Worker after `npm ci --prefix deploy --ignore-scripts --engine-strict`.
+CI also builds the VPS image and runs it with no network, no writable filesystem and
+a 64 MiB limit.
 Keep both VPS Compose modes aligned: the Apache variant differs only by its fixed
 loopback port publication, which CI validates. Apache template certificate paths
 are placeholders; validate the host's filled-in configuration before reloading.
