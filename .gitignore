@@ -26,7 +26,6 @@ Thumbs.db
 
 # Local assistant instructions and settings, never committed
 CLAUDE.md
-CLAUDE.local.md
 .claude/
 .mcp.json
 

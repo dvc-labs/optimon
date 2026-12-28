@@ -27,7 +27,6 @@ deploy
 test
 docs
 CLAUDE.md
-CLAUDE.local.md
 .claude
 .mcp.json
 
