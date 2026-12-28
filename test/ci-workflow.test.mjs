@@ -144,6 +144,23 @@ test('CI bundles the Worker with the wrangler locked in deploy/, never a downloa
   ]);
 });
 
+test('the manual Worker deploy in FALLBACK.md uses the same locked install as CI', async () => {
+  const guide = await read('FALLBACK.md');
+  const section = guide.slice(guide.indexOf('## 4. Deploy the Cloudflare Worker'));
+  const block = section.match(/^```bash\n([\s\S]*?)^```$/m)?.[1];
+  assert.ok(block, 'missing the Worker deploy commands');
+  const commands = block.trim().split('\n');
+  const installAt = commands.indexOf(
+    stepNamed(verify, 'Install the locked Worker tooling without install scripts').run,
+  );
+  const loginAt = commands.indexOf('deploy/node_modules/.bin/wrangler login');
+  const deployAt = commands.indexOf(
+    'deploy/node_modules/.bin/wrangler deploy --config deploy/wrangler.jsonc',
+  );
+  assert.ok(installAt >= 0 && installAt < loginAt && loginAt < deployAt, commands.join('\n'));
+  assert.doesNotMatch(guide, /\bnpx\b|\bnpm exec\b|wrangler@/);
+});
+
 test('zizmor lints the workflows and Dependabot configuration from a pinned release', () => {
   const step = stepNamed(verify, 'Lint the workflows and Dependabot configuration with zizmor');
   assert.match(step.run, /^pipx run --spec zizmor==\d+\.\d+\.\d+ zizmor .* \.github$/);
