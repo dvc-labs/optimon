@@ -18,6 +18,12 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
 - Issue forms for bugs and feature requests that send security reports to private
   vulnerability reporting and privacy requests to the Privacy Policy, and a pull
   request template.
+- Thermal and disk alerts carry one line of plain text, so push notifications and
+  previews say what happened. The optional `ALERT_ROLE_ID` lets warnings mention one
+  role; recoveries, startup notices and scheduled reports mention nobody, and the
+  server's @everyone role is refused.
+- The bot checks the report channel's permissions at startup, after a failed post and
+  for `/diagnostics`, which names any permission that is missing.
 
 ### Changed
 
@@ -29,6 +35,15 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   ([#44]).
 - Scheduled Discord snapshots default to every 60 minutes instead of 30. Background
   sampling, history, alerts and the dashboard are unaffected ([#17]).
+- Discord embeds use the dashboard's names, number formats and colours, drop the
+  "Optimon ·" title prefix and read better on phones. `/diagnostics` counts failed
+  channel posts once, by kind.
+- Owner-only commands are registered only when `ADMIN_ID` is set. The `/history` and
+  `/compare` option is called `window` instead of `hours`.
+- Every slash command gets an answer: a private "Still starting" reply before setup
+  finishes, and a private reason when a command fails, whose public reply is removed.
+  `/about`, `/ping` and `/help` reply privately, and the cooldown applies per person
+  and per command.
 - SECURITY.md names private vulnerability reporting and a contact address instead of
   an unspecified private route.
 - The README documents `CLIENT_ID`, `DASHBOARD_TLS_HOST_PATH`, `CORETEMP_HOST_PATH` and
