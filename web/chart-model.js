@@ -505,13 +505,11 @@ export function temperatureBar(celsius, warnC) {
   if (!Number.isFinite(celsius)) return null;
   const { min, max } = TEMPERATURE_BAR;
   const share = (value) => ((value - min) / (max - min)) * 100;
-  const tick = METRIC_SPECS.temperature.tick;
   const warnAt = Number.isFinite(warnC) && warnC >= min && warnC <= max ? share(warnC) : null;
   return {
     value: Math.min(100, Math.max(0, share(celsius))),
     valueText: formatTemperature(celsius),
     warnAt,
-    mark: warnAt === null ? null : `marked on the ${together(`${tick(min)}–${tick(max)} bar`)}`,
   };
 }
 

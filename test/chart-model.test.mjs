@@ -615,12 +615,10 @@ test('the status chip and tab title share one vocabulary for every state', () =>
 });
 
 test('the temperature bar spans 0 °C to 100 °C and marks the warning level it is given', () => {
-  // The words for the mark keep the scale and "bar" together, so "bar." never wraps alone.
   assert.deepEqual(temperatureBar(46, 80), {
     value: 46,
     valueText: `46.0${NBSP}°C`,
     warnAt: 80,
-    mark: `marked on the 0${NBSP}°C–${WJ}100${NBSP}°C${NBSP}bar`,
   });
   // The mark follows the published warning level; nothing assumes 80 °C.
   assert.equal(temperatureBar(46, 72.5).warnAt, 72.5);
@@ -638,7 +636,7 @@ test('the temperature bar spans 0 °C to 100 °C and marks the warning level it 
   // Both ends of the scale can carry the mark; a level off the scale has none.
   assert.equal(temperatureBar(46, 100).warnAt, 100);
   assert.equal(temperatureBar(46, 0).warnAt, 0);
-  assert.deepEqual([temperatureBar(46, 120).warnAt, temperatureBar(46, 120).mark], [null, null]);
+  assert.equal(temperatureBar(46, 120).warnAt, null);
   assert.equal(temperatureBar(46, null).warnAt, null);
   assert.equal(temperatureBar(46, Number.NaN).warnAt, null);
   // No reading, no bar: an empty bar would announce 0 °C.

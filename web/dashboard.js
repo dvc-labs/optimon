@@ -278,15 +278,15 @@ function renderLive() {
   setValue('temp-value', reading ? formatTenths(reading.celsius) : null);
   const bar = renderTemperatureBar(reading?.celsius, data.thermalWarnC);
   const level = formatTemperature(data.thermalWarnC);
-  // The words say what the orange mark on the bar is, so it never depends on colour alone.
-  const marked = bar?.mark ? ` ${bar.mark}` : '';
+  // The orange mark is a line at the warning level the words name; the bar's accessible name
+  // gives its 0-100 °C scale, so the visible words stay short.
   setText(
     'temp-context',
     !reading
       ? 'No readable sensors.'
       : states.temperature
-        ? `${sensorName(reading.label)}, above the ${level} warning level${marked}.`
-        : `${sensorName(reading.label)}. Warning level ${level}${marked && `,${marked}`}.`,
+        ? `${sensorName(reading.label)}, above the ${level} warning level.`
+        : `${sensorName(reading.label)}. Warning level ${level}.`,
   );
 
   const load = now.load;

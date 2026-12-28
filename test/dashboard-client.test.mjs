@@ -606,7 +606,7 @@ test('hot readings are named in words as well as colour', async (t) => {
   );
   assert.equal(
     ui.element('temp-context').textContent,
-    `CPU package, above the 80.0${NBSP}°C warning level marked on the 0${NBSP}°C–${WJ}100${NBSP}°C${NBSP}bar.`,
+    `CPU package, above the 80.0${NBSP}°C warning level.`,
   );
   const [hot, cool] = ui.element('sensor-rows').children;
   assert.equal(hot.dataset.hot, 'true');
@@ -626,7 +626,6 @@ test('the temperature bar spans 0 °C to 100 °C with a mark at the published wa
   );
   const bar = ui.element('temp-bar');
   const tick = ui.element('temp-warn-tick');
-  const scale = `0${NBSP}°C–${WJ}100${NBSP}°C${NBSP}bar`;
   // 46 °C fills 46% of the bar, not 46/80 of it, and says so in degrees rather than percent.
   assert.equal(bar.hidden, false);
   assert.equal(ui.element('temp-scale').hidden, false);
@@ -634,10 +633,7 @@ test('the temperature bar spans 0 °C to 100 °C with a mark at the published wa
   assert.equal(bar.getAttribute('aria-valuetext'), `46.0${NBSP}°C`);
   assert.equal(tick.hidden, false);
   assert.equal(tick.style.left, '80%');
-  assert.equal(
-    ui.element('temp-context').textContent,
-    `CPU package. Warning level 80.0${NBSP}°C, marked on the ${scale}.`,
-  );
+  assert.equal(ui.element('temp-context').textContent, `CPU package. Warning level 80.0${NBSP}°C.`);
 
   // The mark and the words follow the level the export publishes.
   payload = reading(0, { temperatures: [{ label: 'Package id 0', celsius: 71 }] });
@@ -648,7 +644,7 @@ test('the temperature bar spans 0 °C to 100 °C with a mark at the published wa
   assert.equal(ui.element('row-temperature').dataset.state, 'hot');
   assert.equal(
     ui.element('temp-context').textContent,
-    `CPU package, above the 70.0${NBSP}°C warning level marked on the ${scale}.`,
+    `CPU package, above the 70.0${NBSP}°C warning level.`,
   );
 
   // Past the end of the scale the bar is full and the reading keeps its real value.
