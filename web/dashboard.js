@@ -1,74 +1,75 @@
 import {
+  GAP_MS,
   HOUR,
+  LOCALE,
+  METRIC_SPECS as METRICS,
   SAMPLE_MS,
+  SPARK_HEIGHT,
+  SPARK_WIDTH,
   WINDOWS,
   availableWindows,
-  sampleCountSentence,
+  coverageSentence,
   defaultWindow,
   describeAge,
   describeMachine,
+  formatBytes,
+  formatLoad,
+  formatPercent,
+  formatSize,
   formatSpan,
+  formatTemperature,
+  formatTenths,
   freshness,
+  gapBetween,
   hottestReading,
   nearestIndex,
+  pageTitle,
+  parseViewState,
+  percentValue,
+  plural,
+  readingStates,
   runsAndGaps,
+  sampleCountSentence,
   sensorName,
+  sparkCaption,
+  sparkLabel,
+  sparkline,
+  sparkPeriod,
+  sparkWindow,
+  statusChip,
   summarySentence,
+  temperatureBar,
   timeTicks,
   valueScale,
+  viewStateHash,
 } from './chart-model.js?v=__ASSET_VERSION__';
 import { isFallbackResponse } from './availability.js?v=__ASSET_VERSION__';
 
 const POLL_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 8_000;
-const NBSP = ' ';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const $ = (id) => document.getElementById(id);
-const one = new Intl.NumberFormat(undefined, {
-  minimumFractionDigits: 1,
-  maximumFractionDigits: 1,
-});
-const loose = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
-const whole = new Intl.NumberFormat();
-const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
-const dayMonth = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
-const monthOnly = new Intl.DateTimeFormat(undefined, { month: 'short' });
-const monthYear = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric' });
-const dateOnly = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
-const stamp = new Intl.DateTimeFormat(undefined, {
+// Dates use the same fixed locale as the numbers (a 24-hour clock), in the visitor's time zone.
+const clock = new Intl.DateTimeFormat(LOCALE, { hour: '2-digit', minute: '2-digit' });
+const dayMonth = new Intl.DateTimeFormat(LOCALE, { day: 'numeric', month: 'short' });
+const monthOnly = new Intl.DateTimeFormat(LOCALE, { month: 'short' });
+const monthYear = new Intl.DateTimeFormat(LOCALE, { month: 'short', year: 'numeric' });
+const dateOnly = new Intl.DateTimeFormat(LOCALE, { dateStyle: 'medium' });
+const stamp = new Intl.DateTimeFormat(LOCALE, {
   weekday: 'short',
   day: 'numeric',
   month: 'short',
   hour: '2-digit',
   minute: '2-digit',
 });
-const shortStamp = new Intl.DateTimeFormat(undefined, {
+const shortStamp = new Intl.DateTimeFormat(LOCALE, {
   day: 'numeric',
   month: 'short',
   hour: '2-digit',
   minute: '2-digit',
 });
 
-const METRICS = {
-  cpu: {
-    name: 'CPU',
-    format: (v) => `${one.format(v)}%`,
-    tick: (v) => `${v}%`,
-  },
-  memory: {
-    name: 'Memory',
-    format: (v) => `${one.format(v)}%`,
-    tick: (v) => `${v}%`,
-  },
-  temperature: {
-    name: 'Temperature',
-    format: (v) => `${loose.format(v)}${NBSP}°C`,
-    tick: (v) => `${v}${NBSP}°C`,
-  },
-};
-
-const gib = (bytes) => bytes / 1024 ** 3;
 const setText = (id, value) => {
   $(id).textContent = value;
 };
@@ -80,14 +81,47 @@ function setValue(id, value) {
   $(id).parentElement.toggleAttribute('data-empty', empty);
 }
 
+/** A size in MiB or GiB: the unit beside the value follows the size. */
+function setSize(name, bytes) {
+  const size = bytes === null || bytes === undefined ? null : formatBytes(bytes);
+  setValue(`${name}-value`, size?.value);
+  if (size) setText(`${name}-unit`, size.unit);
+}
+
+/** A missing reading has no bar: an empty determinate bar would announce 0%. */
+function setBar(id, value) {
+  const bar = $(id);
+  bar.hidden = value === null || value === undefined;
+  bar.value = value ?? 0;
+}
+
+/**
+ * The temperature bar on its fixed 0 °C–100 °C scale, with a mark at the warning level. The bar
+ * speaks the temperature, not a percentage; the mark is placed through the CSSOM, which the
+ * strict CSP allows, and is hidden when the level is off the scale.
+ */
+function renderTemperatureBar(celsius, warnC) {
+  const bar = temperatureBar(celsius, warnC);
+  $('temp-scale').hidden = !bar;
+  setBar('temp-bar', bar?.value);
+  if (bar) $('temp-bar').setAttribute('aria-valuetext', bar.valueText);
+  const tick = $('temp-warn-tick');
+  tick.hidden = !bar || bar.warnAt === null;
+  if (!tick.hidden) tick.style.left = `${bar.warnAt}%`;
+  return bar;
+}
+
 // ---------------------------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------------------------
 
 let live = null; // { data, status, receivedAt, preview }
+// The public archive. It shadows window.history, so the URL is always written through window.
 let history = null;
 let failures = 0;
 let windowKey = null;
+// A period asked for by the URL. It waits for the archive, which decides what is offered.
+let requestedWindow = null;
 let metric = 'cpu';
 let selectedAt = null; // survives a history refresh, so the tooltip does not jump
 let view = null; // geometry of the chart as last drawn
@@ -106,6 +140,7 @@ let failureReason = null; // 'fallback', 'waiting', or unknown; only the latest 
 function setState(state, message) {
   document.body.dataset.state = state;
   // Only a change between fresh and out-of-date is worth interrupting a screen reader for.
+  // The first state after loading is not a change.
   const states = ['live', 'stale', 'reconnecting', 'offline', 'unavailable'];
   const flipped = states.includes(lastState) && state !== lastState;
   if (flipped && states.includes(state) && message) setText('announce', message);
@@ -119,10 +154,12 @@ function setNotice(message, demo = false) {
   element.textContent = message ?? '';
 }
 
-function renderStatus() {
+function renderStatusText() {
   $('current-readings').hidden = readingsUnavailable;
   $('temperature-readings').hidden = readingsUnavailable;
   $('offline-readings').hidden = !readingsUnavailable;
+  // Uptimes from the last reading would contradict an unreachable machine.
+  $('monitor-note').hidden = readingsUnavailable;
   if (readingsUnavailable) {
     if (failureReason === 'fallback') {
       setState('offline', 'The home server is unreachable.');
@@ -132,11 +169,11 @@ function renderStatus() {
         'The machine, the monitor or its connection may be unavailable. This page will reconnect automatically.',
       );
     } else if (failureReason === 'waiting') {
-      setState('unavailable', 'Waiting for readable measurements.');
+      setState('unavailable', 'Waiting for the first readings.');
       setText('verdict', live ? 'No fresh readings yet.' : 'No readings yet.');
       setText(
         'detail',
-        'The dashboard is responding, but no readable measurements are available yet. This page will keep trying.',
+        'The dashboard is responding, but no readings are available yet. This page will keep trying.',
       );
     } else {
       setState('unavailable', 'Readings cannot be loaded right now.');
@@ -146,15 +183,12 @@ function renderStatus() {
         'Your connection, the dashboard or the monitor may be unavailable. This page will keep trying.',
       );
     }
-    setNotice(
-      live
-        ? 'Any remaining graphs show previously recorded samples, not current measurements.'
-        : null,
-    );
+    // The offline notice under the status already says what the graphs show; one is enough.
+    setNotice(null);
     return;
   }
   if (!live) {
-    setState('unavailable');
+    setState('loading');
     setText('verdict', 'optimon');
     setText('detail', 'Loading the latest reading.');
     setNotice(null);
@@ -165,7 +199,7 @@ function renderStatus() {
   if (f.state === 'stale' || failures)
     setText(
       'reading-age',
-      `Last recorded readings, received ${describeAge(f.age)}. These are not current measurements.`,
+      `Last recorded readings, received ${describeAge(f.age)}. These are not current readings.`,
     );
   if (f.state === 'stale') {
     setState('stale', 'These readings are out of date.');
@@ -196,6 +230,20 @@ function renderStatus() {
   else setNotice(null);
 }
 
+/** The chip and the tab title repeat the status in a few words; neither is a live region. */
+function renderChip() {
+  const chip = statusChip(lastState, live?.data ?? null);
+  $('status-chip').dataset.state = chip.state;
+  setText('status-text', chip.text);
+  document.body.dataset.hot = String(chip.state === 'hot');
+  document.title = pageTitle(chip, $('verdict').textContent);
+}
+
+function renderStatus() {
+  renderStatusText();
+  renderChip();
+}
+
 // ---------------------------------------------------------------------------------------------
 // Current readings
 // ---------------------------------------------------------------------------------------------
@@ -204,68 +252,79 @@ function renderLive() {
   const { data } = live;
   const now = data.live;
   const reading = hottestReading(data);
+  const states = readingStates(data);
+  for (const [row, hot] of [
+    ['row-cpu', states.cpu],
+    ['row-memory', states.memory],
+    ['row-temperature', states.temperature],
+  ])
+    $(row).dataset.state = hot ? 'hot' : 'ok';
+  const cpus = now.cores ? plural(now.cores, 'logical CPU') : '';
 
-  setValue('cpu-value', now.cpuPercent === null ? null : one.format(now.cpuPercent));
-  $('cpu-bar').value = now.cpuPercent ?? 0;
-  setText('cpu-context', now.cores ? `${now.cores} cores` : '');
+  setValue('cpu-value', now.cpuPercent === null ? null : percentValue(now.cpuPercent));
+  setBar('cpu-bar', now.cpuPercent);
+  setText('cpu-context', states.cpu ? [cpus, 'working hard'].filter(Boolean).join(' · ') : cpus);
 
   const memory = now.memory;
-  setValue('memory-value', memory ? one.format(gib(memory.used)) : null);
-  $('memory-bar').value = memory?.percent ?? 0;
+  setSize('memory', memory?.used);
+  setBar('memory-bar', memory?.percent);
   setText(
     'memory-context',
     memory
-      ? `${loose.format(memory.percent)}% of ${one.format(gib(memory.total))} GiB, ${one.format(gib(memory.available))} GiB available`
+      ? `${formatPercent(memory.percent)} of ${formatSize(memory.total)}, ${formatSize(memory.available)} available${states.memory ? ' · short on memory' : ''}`
       : 'Not reported.',
   );
 
-  setValue('temp-value', reading ? loose.format(reading.celsius) : null);
-  $('temp-bar').value = reading ? Math.min(100, (reading.celsius / data.thermalWarnC) * 100) : 0;
-  $('row-temperature').dataset.state =
-    reading && reading.celsius >= data.thermalWarnC ? 'hot' : 'ok';
+  setValue('temp-value', reading ? formatTenths(reading.celsius) : null);
+  const bar = renderTemperatureBar(reading?.celsius, data.thermalWarnC);
+  const level = formatTemperature(data.thermalWarnC);
+  // The orange mark is a line at the warning level the words name; the bar's accessible name
+  // gives its 0-100 °C scale, so the visible words stay short.
   setText(
     'temp-context',
-    reading
-      ? `${sensorName(reading.label)}. Warning level ${data.thermalWarnC}${NBSP}°C.`
-      : 'No readable sensors.',
+    !reading
+      ? 'No readable sensors.'
+      : states.temperature
+        ? `${sensorName(reading.label)}, above the ${level} warning level.`
+        : `${sensorName(reading.label)}. Warning level ${level}.`,
   );
 
   const load = now.load;
-  setValue('load-value', load ? load[0].toFixed(2) : null);
+  setValue('load-value', load ? formatLoad(load[0]) : null);
   setText(
     'load-context',
     load
-      ? `Averages over 1, 5 and 15 minutes: ${load.map((v) => v.toFixed(2)).join(', ')}${now.cores ? `, on ${now.cores} cores` : ''}.`
+      ? `Averages over 1, 5 and 15 minutes: ${load.map(formatLoad).join(', ')}${cpus ? `, on ${cpus}` : ''}.`
       : 'Not reported.',
   );
 
   const swap = now.swap;
-  setValue('swap-value', swap ? one.format(gib(swap.used)) : null);
-  $('swap-bar').value = swap?.percent ?? 0;
+  setSize('swap', swap?.used);
+  setBar('swap-bar', swap && swap.total > 0 ? swap.percent : null);
   setText(
     'swap-context',
     !swap
       ? 'Not reported.'
       : swap.total === 0
         ? 'No swap space is set up.'
-        : `${loose.format(swap.percent)}% of ${one.format(gib(swap.total))} GiB`,
+        : `${formatPercent(swap.percent)} of ${formatSize(swap.total)}`,
   );
   const disk = now.disk;
   $('row-disk').hidden = !disk;
-  setValue('disk-value', disk ? one.format(gib(disk.used)) : null);
-  $('disk-bar').value = disk?.percent ?? 0;
+  setSize('disk', disk?.used);
+  setBar('disk-bar', disk?.percent);
   setText(
     'disk-context',
     disk
-      ? `${loose.format(disk.percent)}% of usable root filesystem space; ${one.format(gib(disk.available))} GiB available. Reserved blocks are excluded from the percentage.`
+      ? `${formatPercent(disk.percent)} of usable root filesystem space; ${formatSize(disk.available)} available. Reserved blocks are excluded from the percentage.`
       : 'Not reported.',
   );
   const details = now.cpuDetails;
-  const percent = (v) => (v === null || v === undefined ? 'not reported' : `${one.format(v)}%`);
+  const percent = (v) => (v === null || v === undefined ? 'not reported' : formatPercent(v));
   setText(
     'cpu-detail-note',
     details
-      ? `I/O wait ${percent(details.iowaitPercent)}. Steal ${percent(details.stealPercent)}. One-second samples, not interval averages.`
+      ? `I/O wait ${percent(details.iowaitPercent)}. Steal ${percent(details.stealPercent)}. One-second readings, not interval averages.`
       : 'CPU detail was not reported.',
   );
   const coreRows = $('cpu-core-rows');
@@ -279,9 +338,13 @@ function renderLive() {
     row.append(name, value);
     coreRows.append(row);
   }
+  const tasks =
+    now.runnableTasks === null || now.runnableTasks === undefined
+      ? 'Runnable tasks not reported.'
+      : `${plural(now.runnableTasks, 'runnable task')}.`;
   setText(
     'process-note',
-    `${now.runnableTasks === null || now.runnableTasks === undefined ? 'Runnable tasks not reported.' : `${whole.format(now.runnableTasks)} runnable tasks.`}${now.cores && now.load ? ` One-minute load per logical CPU: ${loose.format(now.load[0] / now.cores)}.` : ''}`,
+    `${tasks}${now.cores && now.load ? ` One-minute load per logical CPU: ${formatLoad(now.load[0] / now.cores)}.` : ''}`,
   );
   const memoryRows = $('memory-detail-rows');
   memoryRows.replaceChildren();
@@ -300,8 +363,7 @@ function renderLive() {
     name.textContent = label;
     const value = document.createElement('td');
     const bytes = now.memoryBreakdown?.[key];
-    value.textContent =
-      bytes === null || bytes === undefined ? '–' : `${one.format(bytes / 1024 ** 2)} MiB`;
+    value.textContent = bytes === null || bytes === undefined ? '–' : formatSize(bytes);
     row.append(name, value);
     memoryRows.append(row);
   }
@@ -309,18 +371,26 @@ function renderLive() {
   const rows = [...now.temperatures].sort(
     (a, b) =>
       Number(b.label.startsWith('Package')) - Number(a.label.startsWith('Package')) ||
-      a.label.localeCompare(b.label, undefined, { numeric: true }),
+      a.label.localeCompare(b.label, LOCALE, { numeric: true }),
   );
   const body = $('sensor-rows');
   body.replaceChildren();
   for (const sensor of rows) {
+    const hot = sensor.celsius >= data.thermalWarnC;
     const row = document.createElement('tr');
     if (sensor.label.startsWith('Package')) row.dataset.package = '';
-    row.dataset.hot = String(sensor.celsius >= data.thermalWarnC);
+    row.dataset.hot = String(hot);
     const label = document.createElement('td');
     label.textContent = sensorName(sensor.label);
+    // Words as well as colour, so a screen reader or a colour-blind visitor knows which is hot.
+    if (hot) {
+      const flag = document.createElement('span');
+      flag.className = 'flag';
+      flag.textContent = ' · above warning';
+      label.append(flag);
+    }
     const value = document.createElement('td');
-    value.textContent = `${loose.format(sensor.celsius)}${NBSP}°C`;
+    value.textContent = formatTemperature(sensor.celsius);
     row.append(label, value);
     body.append(row);
   }
@@ -332,7 +402,10 @@ function renderLive() {
     row.append(cell);
     body.append(row);
   }
-  setText('sensor-note', `Counted as cool again at ${data.thermalRecoverC}${NBSP}°C or below.`);
+  setText(
+    'sensor-note',
+    `Counted as cool again at ${formatTemperature(data.thermalRecoverC)} or below.`,
+  );
 
   setText(
     'monitor-note',
@@ -346,7 +419,7 @@ function renderArchiveNote() {
   setText(
     'version',
     history?.firstAt != null
-      ? `optimon v${live.data.version}. ${whole.format(history.totalSamples)} readings since ${dateOnly.format(new Date(history.firstAt))}.`
+      ? `optimon v${live.data.version}. ${plural(history.totalSamples, 'reading')} since ${dateOnly.format(new Date(history.firstAt))}.`
       : `optimon v${live.data.version}`,
   );
 }
@@ -359,15 +432,14 @@ function renderAvailability() {
       `availability-${days}`,
       period?.coveragePercent === null || period?.coveragePercent === undefined
         ? '–'
-        : `${one.format(period.coveragePercent)}%`,
+        : formatPercent(period.coveragePercent),
     );
     setText(
       `availability-${days}-note`,
-      period?.observedFrom === null || period?.observedFrom === undefined
-        ? 'No archived readings yet.'
-        : period.coveragePercent === null
-          ? 'First reading archived; waiting for elapsed monitoring time.'
-          : `${formatSpan(period.observedMs)} observed since ${shortStamp.format(period.observedFrom)}; about ${formatSpan(period.missingMs)} missing after the 90-second sample allowance. ${whole.format(period.gapCount)} gaps over 3.5 minutes.`,
+      coverageSentence(
+        period,
+        period?.observedFrom == null ? '' : shortStamp.format(period.observedFrom),
+      ),
     );
   }
   setText(
@@ -381,7 +453,7 @@ function renderAvailability() {
   const gaps = availability?.windows.find((value) => value.days === 30)?.recentGaps ?? [];
   for (const gap of gaps) {
     const item = document.createElement('li');
-    item.textContent = `Last reading ${stamp.format(gap.lastSeenAt)}; ${gap.resumedAt === null ? 'no newer sample at export time' : `next reading ${stamp.format(gap.resumedAt)}`}. About ${formatSpan(gap.durationMs)} missing within the window.`;
+    item.textContent = `Last reading ${stamp.format(gap.lastSeenAt)}; ${gap.resumedAt === null ? 'no newer reading at export time' : `next reading ${stamp.format(gap.resumedAt)}`}. About ${formatSpan(gap.durationMs)} without readings within the window.`;
     list.append(item);
   }
   if (!gaps.length) {
@@ -395,75 +467,70 @@ function renderAvailability() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Sparklines: the last hour in each reading row
+// ---------------------------------------------------------------------------------------------
+
+function renderSparklines() {
+  const recent = sparkWindow(history);
+  const period = sparkPeriod(recent, (at) => clock.format(at));
+  const warnC = live?.data.thermalWarnC ?? null;
+  for (const metric of ['cpu', 'memory', 'temperature']) {
+    const model = sparkline(recent, metric, warnC, history?.firstAt ?? null);
+    const chart = $(`spark-${metric}`);
+    chart.setAttribute('aria-label', sparkLabel(metric, model, period.spoken));
+    setText(`spark-${metric}-note`, sparkCaption(metric, model, period.shown));
+    chart.replaceChildren();
+    // Stretches without readings are hatched, as in the history chart; no line crosses them.
+    if (model.gaps.length) {
+      const pattern = svg('pattern', {
+        id: `spark-${metric}-hatch`,
+        width: 6,
+        height: 6,
+        patternUnits: 'userSpaceOnUse',
+        patternTransform: 'rotate(45)',
+      });
+      pattern.append(svg('line', { x1: 0, y1: 0, x2: 0, y2: 6, class: 'spark-hatch' }));
+      const defs = svg('defs');
+      defs.append(pattern);
+      chart.append(defs);
+    }
+    for (const gap of model.gaps)
+      chart.append(
+        svg('rect', {
+          x: gap.x0,
+          y: 0,
+          width: Math.max(0, gap.x1 - gap.x0),
+          height: SPARK_HEIGHT,
+          fill: `url(#spark-${metric}-hatch)`,
+        }),
+      );
+    for (const d of model.areas) chart.append(svg('path', { d, class: 'spark-area' }));
+    if (model.warnY !== null)
+      chart.append(
+        svg('line', {
+          x1: 0,
+          x2: SPARK_WIDTH,
+          y1: model.warnY,
+          y2: model.warnY,
+          class: 'spark-warn',
+        }),
+      );
+    for (const d of model.lines) chart.append(svg('path', { d, class: 'spark-line' }));
+    // A lone reading is a zero-length line: its round ends draw a dot that stays round when the
+    // box is stretched.
+    for (const dot of model.dots)
+      chart.append(
+        svg('path', { d: `M${dot.x},${dot.y}L${dot.x},${dot.y}`, class: 'spark-line spark-dot' }),
+      );
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
 // History chart
 // ---------------------------------------------------------------------------------------------
 
 function currentWindow() {
   return history && windowKey ? (history.windows.find((w) => w.key === windowKey) ?? null) : null;
-}
-
-function renderTrends() {
-  const key = availableWindows(history).includes('1h') ? '1h' : 'all';
-  const window = history?.windows.find((w) => w.key === key) ?? null;
-  const period = key === '1h' ? 'Last hour' : 'All recorded history';
-  setText(
-    'trends-period',
-    window ? `${period} ending ${clock.format(window.to - 1)}` : 'Waiting for history',
-  );
-  for (const metric of ['cpu', 'memory', 'temperature']) {
-    const spec = METRICS[metric];
-    const chart = $(`trend-${metric}`);
-    const aggregate = window?.[metric] ?? null;
-    const points = window?.points ?? [];
-    const values = points.map((point) => point[metric]).filter((value) => value !== null);
-    const scale = valueScale(metric, values, live?.data.thermalWarnC ?? null);
-    chart.replaceChildren();
-    setText(`trend-${metric}-average`, aggregate ? spec.format(aggregate.mean) : '–');
-    setText(
-      `trend-${metric}-note`,
-      aggregate
-        ? `Scale ${spec.tick(scale.min)}–${spec.tick(scale.max)} · peak ${spec.format(aggregate.max)}`
-        : 'No recorded readings yet.',
-    );
-    chart.setAttribute(
-      'aria-label',
-      aggregate
-        ? `${spec.name}, ${period.toLowerCase()}: average ${spec.format(aggregate.mean)}, peak ${spec.format(aggregate.max)}. Gaps mean no readings.`
-        : `${spec.name} trend: no readings available.`,
-    );
-    for (const y of [10, 48, 86])
-      chart.append(svg('line', { x1: 4, x2: 316, y1: y, y2: y, class: 'trend-grid-line' }));
-    if (!window || !aggregate || window.to <= window.from) {
-      chart.append(
-        svg(
-          'text',
-          { x: 160, y: 52, 'text-anchor': 'middle', class: 'trend-empty' },
-          'No readings',
-        ),
-      );
-      continue;
-    }
-    const x = (at) => 4 + ((at - window.from) / (window.to - window.from)) * 312;
-    const y = (value) => 86 - ((value - scale.min) / (scale.max - scale.min)) * 76;
-    for (const run of runsAndGaps(points, metric, window.from, window.to).runs) {
-      if (run.length === 1)
-        chart.append(
-          svg('circle', { cx: x(run[0].at), cy: y(run[0].value), r: 2.5, class: 'trend-dot' }),
-        );
-      else
-        chart.append(
-          svg('path', {
-            d: run
-              .map(
-                (point, i) =>
-                  `${i ? 'L' : 'M'}${x(point.at).toFixed(1)},${y(point.value).toFixed(1)}`,
-              )
-              .join(''),
-            class: 'trend-series',
-          }),
-        );
-    }
-  }
 }
 
 function svg(tag, attributes = {}, text) {
@@ -564,7 +631,7 @@ function renderChart() {
   const visibleGaps = [];
   for (const gap of gaps) {
     const from = Math.max(gap.from, earliest);
-    if (gap.to - from <= 2.5 * SAMPLE_MS) continue;
+    if (gap.to - from <= GAP_MS) continue;
     const x0 = Math.max(left, x(from));
     const x1 = Math.min(right, x(gap.to));
     visibleGaps.push({ from, to: gap.to, x0, x1 });
@@ -597,7 +664,7 @@ function renderChart() {
       svg(
         'text',
         { x: right, y: y(warn) - 6, 'text-anchor': 'end', class: 'warn-label' },
-        `Warning level ${warn}${NBSP}°C`,
+        `Warning level ${formatTemperature(warn)}`,
       ),
     );
   }
@@ -661,6 +728,7 @@ function showTip(x, y, lines) {
 
 function select(index, { speak = false } = {}) {
   if (!view || !view.drawn[index]) return;
+  const previous = view.drawn[view.selected] ?? null;
   const point = view.drawn[index];
   const spec = METRICS[metric];
   view.selected = index;
@@ -672,11 +740,16 @@ function select(index, { speak = false } = {}) {
   view.marker.setAttribute('cy', point.y);
   view.marker.setAttribute('visibility', 'visible');
   const average = view.slice > 1.5 * SAMPLE_MS ? ` · ${formatSpan(view.slice)} average` : '';
-  showTip(point.x, point.y, [
-    stamp.format(point.at),
-    `${spec.name} ${spec.format(point.value)}${average}`,
-  ]);
-  if (speak) setText('chart-live', `${stamp.format(point.at)}: ${spec.format(point.value)}`);
+  const heading = stamp.format(point.at);
+  const detail = `${spec.name} ${spec.format(point.value)}${average}`;
+  showTip(point.x, point.y, [heading, detail]);
+  if (!speak) return;
+  // The arrow keys step over stretches without readings; say so instead of jumping silently.
+  const skipped = previous ? gapBetween(view.gaps, previous.at, point.at) : 0;
+  setText(
+    'chart-live',
+    `${heading}: ${detail}.${skipped ? ` Jumped over a gap of ${formatSpan(skipped)} without readings.` : ''}`,
+  );
 }
 
 function selectGap(gap, x) {
@@ -729,7 +802,7 @@ function renderHistoryText() {
       `The line shows the average of each ${formatSpan(slice)} slice, so a short peak looks lower on it than the highest single reading.`,
     );
   const { gaps } = runsAndGaps(w.points, metric, w.from, w.to);
-  if (gaps.some((g) => g.to - Math.max(g.from, history.firstAt ?? g.from) > 2.5 * SAMPLE_MS))
+  if (gaps.some((g) => g.to - Math.max(g.from, history.firstAt ?? g.from) > GAP_MS))
     notes.push('Hatched stretches have no readings.');
   if (live && live.data.generatedAt - history.generatedAt > 600_000)
     notes.push(
@@ -769,13 +842,41 @@ function renderTable() {
   );
 }
 
+// ---------------------------------------------------------------------------------------------
+// Period and metric, mirrored in the URL fragment
+// ---------------------------------------------------------------------------------------------
+
+/** Take the period and metric from a shared link. Other fragments (#main) are not views. */
+function readViewState() {
+  const state = parseViewState(window.location.hash);
+  if (!state) return false;
+  if (state.metric) metric = state.metric;
+  if (state.window) requestedWindow = state.window;
+  return true;
+}
+
+/** Keep the URL in step with the view. replaceState adds no history entry and never reloads. */
+function writeViewState() {
+  const hash = viewStateHash(windowKey ?? requestedWindow, metric);
+  if (window.location.hash !== hash) window.history.replaceState(window.history.state, '', hash);
+}
+
 function syncControls() {
   const keys = availableWindows(history);
   for (const button of document.querySelectorAll('[data-window]'))
     button.hidden = !keys.includes(button.dataset.window);
   // One option is not a choice: a young archive only offers "All", so show no control at all.
   $('windows').hidden = keys.length < 2;
+  // A shared period is applied once the archive is known. One it does not cover yet (a link
+  // to "1y" while the archive is young) falls back quietly, and the URL says what is shown.
+  let resolved = false;
+  if (requestedWindow && keys.length) {
+    if (keys.includes(requestedWindow)) windowKey = requestedWindow;
+    requestedWindow = null;
+    resolved = true;
+  }
   if (!keys.includes(windowKey)) windowKey = keys.length ? defaultWindow(keys) : null;
+  if (resolved && parseViewState(window.location.hash)) writeViewState();
   for (const button of document.querySelectorAll('[data-window]'))
     button.setAttribute('aria-pressed', String(button.dataset.window === windowKey));
   for (const button of document.querySelectorAll('[data-metric]'))
@@ -785,7 +886,7 @@ function syncControls() {
 function renderHistory() {
   renderArchiveNote();
   renderAvailability();
-  renderTrends();
+  renderSparklines();
   syncControls();
   renderChart();
   renderHistoryText();
@@ -795,14 +896,22 @@ function renderHistory() {
 for (const button of document.querySelectorAll('[data-window]'))
   button.addEventListener('click', () => {
     windowKey = button.dataset.window;
+    requestedWindow = null;
     selectedAt = null;
     renderHistory();
+    writeViewState();
   });
 for (const button of document.querySelectorAll('[data-metric]'))
   button.addEventListener('click', () => {
     metric = button.dataset.metric;
     renderHistory();
+    writeViewState();
   });
+window.addEventListener('hashchange', () => {
+  if (!readViewState()) return;
+  selectedAt = null;
+  renderHistory();
+});
 
 const chartBox = $('chart');
 chartBox.addEventListener('pointerdown', pointAt);
@@ -854,8 +963,15 @@ new ResizeObserver(() => {
 const dialog = $('privacy-dialog');
 $('privacy-open').addEventListener('click', () => dialog.showModal());
 $('privacy-close').addEventListener('click', () => dialog.close());
+// The dialog has no padding of its own, so only the backdrop targets it. A text selection
+// dragged across paragraphs ends on their wrapper, and must also start on the backdrop.
+let pressedBackdrop = false;
+dialog.addEventListener('pointerdown', (event) => {
+  pressedBackdrop = event.target === dialog;
+});
 dialog.addEventListener('click', (event) => {
-  if (event.target === dialog) dialog.close();
+  if (event.target === dialog && pressedBackdrop) dialog.close();
+  pressedBackdrop = false;
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -958,6 +1074,7 @@ setInterval(() => {
   if (!document.hidden) renderStatus();
 }, 10_000);
 
+readViewState();
 renderStatus();
 renderHistory();
 restart();

@@ -5,6 +5,9 @@ import { setImmediate } from 'node:timers/promises';
 
 let instance = 0;
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+const NBSP = '\u00a0';
+const WJ = '\u2060';
 function reading(ageSeconds = 0, overrides = {}) {
   const at = Date.now() - ageSeconds * 1000;
   return {
@@ -38,6 +41,7 @@ function history(at) {
     generatedAt: at,
     firstAt: at - 10 * MINUTE,
     lastAt: at,
+    totalSamples: 2,
     windows: [
       {
         key: 'all',
@@ -58,11 +62,41 @@ function history(at) {
   };
 }
 
+/** An eight-day archive: it offers 1h, 6h, 24h, 7d and All, but not 30d or 1y. */
+function weekArchive(at) {
+  const aggregate = { count: 2, min: 30, mean: 31, max: 32 };
+  const window = (key, minutes) => ({
+    key,
+    from: at - minutes * MINUTE,
+    to: at + 1,
+    count: 2,
+    cpu: aggregate,
+    memory: aggregate,
+    temperature: aggregate,
+    points: [1, 0].map((i) => ({ at: at - i * MINUTE, cpu: 4 + i, memory: 12, temperature: 31 })),
+  });
+  return {
+    generatedAt: at,
+    firstAt: at - 8 * DAY,
+    lastAt: at,
+    totalSamples: 24944,
+    windows: [
+      window('1h', 60),
+      window('6h', 360),
+      window('24h', 1440),
+      window('7d', 10080),
+      window('all', 8 * 1440),
+    ],
+  };
+}
+
 /** Run the actual entry module: imports, polling, status changes and history rendering. */
-async function client(t, fetcher) {
+async function client(t, fetcher, { hash = '' } = {}) {
   const scheduled = new Map();
   const intervals = new Map();
   const elements = new Map();
+  const windowListeners = new Map();
+  const replaced = [];
   let sequence = 0;
   let now = 1000;
   const node = () => ({
@@ -71,11 +105,21 @@ async function client(t, fetcher) {
     dataset: {},
     style: {},
     children: [],
+    attributes: new Map(),
+    listeners: new Map(),
+    closed: 0,
     parentElement: { toggleAttribute() {} },
     clientWidth: 640,
     clientHeight: 280,
-    addEventListener() {},
-    setAttribute() {},
+    addEventListener(name, fn) {
+      this.listeners.set(name, fn);
+    },
+    setAttribute(name, value) {
+      this.attributes.set(name, String(value));
+    },
+    getAttribute(name) {
+      return this.attributes.get(name) ?? null;
+    },
     toggleAttribute() {},
     replaceChildren(...children) {
       this.children = children;
@@ -84,7 +128,9 @@ async function client(t, fetcher) {
       this.children.push(...children);
     },
     showModal() {},
-    close() {},
+    close() {
+      this.closed++;
+    },
     contains() {
       return false;
     },
@@ -95,18 +141,38 @@ async function client(t, fetcher) {
     assert.ok(elements.has(id), `dashboard element ${id} exists in the real HTML`);
     return elements.get(id);
   };
+  // The real period and metric buttons, so clicks and aria-pressed can be followed.
+  const buttons = [...html.matchAll(/<button[^>]*\bdata-(window|metric)="([^"]+)"/g)].map(
+    ([, kind, key]) => Object.assign(node(), { dataset: { [kind]: key } }),
+  );
+  const button = (kind, key) => buttons.find((b) => b.dataset[kind] === key);
   const document = {
     hidden: false,
+    title: 'optimon: live readings from a home server',
     body: { dataset: {} },
     getElementById: element,
-    querySelectorAll: () => [],
+    querySelectorAll: (selector) =>
+      buttons.filter((b) => b.dataset[selector.match(/^\[data-(window|metric)\]$/)?.[1]]),
     addEventListener() {},
     createElement: node,
     createElementNS: node,
   };
+  const location = { hash };
   const globals = {
     document,
-    window: { addEventListener() {} },
+    window: {
+      location,
+      history: {
+        state: null,
+        replaceState(_state, _title, url) {
+          replaced.push(url);
+          location.hash = url;
+        },
+      },
+      addEventListener(name, fn) {
+        windowListeners.set(name, fn);
+      },
+    },
     ResizeObserver: class {
       observe() {}
     },
@@ -148,6 +214,18 @@ async function client(t, fetcher) {
   return {
     element,
     document,
+    button,
+    location,
+    replaced,
+    pressed: () =>
+      buttons
+        .filter((b) => b.getAttribute('aria-pressed') === 'true')
+        .map((b) => Object.values(b.dataset)[0]),
+    click: (kind, key) => button(kind, key).listeners.get('click')(),
+    navigate(next) {
+      location.hash = next;
+      windowListeners.get('hashchange')();
+    },
     async poll() {
       const timer = [...scheduled].find(([, timer]) => timer.ms === 30_000);
       assert.ok(timer, 'the real client scheduled its next poll');
@@ -255,9 +333,12 @@ test('unreadable metrics display dashes while a measured zero remains a real rea
   for (const id of ['cpu-value', 'memory-value', 'temp-value'])
     assert.equal(ui.element(id).textContent, '–');
   assert.match(ui.element('memory-context').textContent, /Not reported/);
+  for (const id of ['cpu-bar', 'memory-bar', 'temp-bar', 'swap-bar'])
+    assert.equal(ui.element(id).hidden, true, `${id} is hidden rather than announcing 0%`);
   payload = reading(0, { cpuPercent: 0 });
   await ui.poll();
-  assert.equal(ui.element('cpu-value').textContent, '0.0');
+  assert.equal(ui.element('cpu-value').textContent, '0');
+  assert.equal(ui.element('cpu-bar').hidden, false, 'a measured zero keeps its bar');
 });
 
 test('a new visitor without any successful response immediately sees unavailable readings', async (t) => {
@@ -343,13 +424,14 @@ test('new live details preserve measured zero, unknown per-core values and optio
     Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload),
   );
   assert.equal(ui.element('row-disk').hidden, false);
-  assert.equal(ui.element('disk-value').textContent, '0.0');
-  assert.match(ui.element('cpu-detail-note').textContent, /I\/O wait 0.0%.*Steal not reported/);
+  assert.equal(ui.element('disk-value').textContent, '0');
+  assert.equal(ui.element('disk-unit').textContent, 'MiB');
+  assert.match(ui.element('cpu-detail-note').textContent, /I\/O wait 0%.*Steal not reported/);
   const cores = ui.element('cpu-core-rows').children;
-  assert.equal(cores[0].children[1].textContent, '0.0%');
+  assert.equal(cores[0].children[1].textContent, '0%');
   assert.equal(cores[1].children[1].textContent, 'not reported');
   assert.match(ui.element('process-note').textContent, /^0 runnable tasks/);
-  assert.equal(ui.element('memory-detail-rows').children[0].children[1].textContent, '0.0 MiB');
+  assert.equal(ui.element('memory-detail-rows').children[0].children[1].textContent, '0\u00a0MiB');
   payload = reading(0, { disk: null });
   await ui.poll();
   assert.equal(ui.element('row-disk').hidden, true);
@@ -380,11 +462,18 @@ test('availability renders observed coverage and dated monitoring gaps as histor
     Response.json(path === '/api/history' ? archive : payload),
   );
   assert.equal(ui.element('availability-7').textContent, '50.0%');
-  assert.match(ui.element('availability-30-note').textContent, /1\sh 0\smin observed since/);
-  assert.match(ui.element('availability-30-note').textContent, /30\smin missing.*90-second/);
-  assert.doesNotMatch(ui.element('availability-30-note').textContent, /observed minutes|NaN/);
+  // Elapsed time, not observed time: the sentence says how much of it had no readings.
+  assert.match(
+    ui.element('availability-30-note').textContent,
+    /^Over the last 1\sh 0\smin \(since .+\), about 30\smin had no readings, beyond the 90-second allowance/,
+  );
+  assert.match(ui.element('availability-30-note').textContent, /\. 1 gap over 3\.5 minutes\.$/);
+  assert.doesNotMatch(ui.element('availability-30-note').textContent, /observed|gaps over|NaN/);
   assert.match(ui.element('availability-updated').textContent, /^Archive summary as of/);
-  assert.match(ui.element('gap-list').children[0].textContent, /next reading.*29\smin missing/);
+  assert.match(
+    ui.element('gap-list').children[0].textContent,
+    /next reading.*29\smin without readings/,
+  );
 });
 
 test('first archived reading waits for an elapsed interval without claiming missing history', async (t) => {
@@ -415,5 +504,559 @@ test('first archived reading waits for an elapsed interval without claiming miss
     /waiting for elapsed monitoring time/,
   );
   assert.doesNotMatch(ui.element('availability-7-note').textContent, /No archived readings/);
-  assert.match(ui.element('chart-note').textContent, /archived samples.*not an uptime measurement/);
+  assert.match(
+    ui.element('chart-note').textContent,
+    /archived readings.*not an uptime measurement/,
+  );
+});
+
+test('an unreachable home shows one notice and no uptimes from the last reading', async (t) => {
+  const payload = reading();
+  let failed = false;
+  const ui = await client(t, async (path) => {
+    if (path === '/api/live' && failed)
+      return Response.json(
+        { status: { state: 'unavailable' }, data: null },
+        { status: 503, headers: { 'X-Optimon-Fallback': '1' } },
+      );
+    return Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload);
+  });
+  assert.equal(ui.element('monitor-note').hidden, false);
+  failed = true;
+  await ui.poll();
+  await ui.poll();
+  assert.equal(ui.document.body.dataset.state, 'offline');
+  // The offline note replaces the readings; no second warning repeats it above them.
+  assert.equal(ui.element('offline-readings').hidden, false);
+  assert.equal(ui.element('notice').hidden, true);
+  assert.equal(ui.element('monitor-note').hidden, true);
+  failed = false;
+  await ui.poll();
+  assert.equal(ui.element('monitor-note').hidden, false);
+});
+
+test('numbers, sizes and counts use one en-GB style with real plurals and logical CPUs', async (t) => {
+  const payload = reading(0, {
+    cores: 1,
+    runnableTasks: 1,
+    cpuPercent: 100,
+    memory: {
+      used: 512 * 1024 ** 2,
+      total: 8 * 1024 ** 3,
+      available: 7.5 * 1024 ** 3,
+      percent: 6.25,
+    },
+    swap: { used: 0, total: 4 * 1024 ** 3, available: 4 * 1024 ** 3, percent: 0 },
+    load: [0.08, 0.2, 1234.5],
+    temperatures: [{ label: 'Package id 0', celsius: 28 }],
+  });
+  const archive = { ...history(payload.data.generatedAt), totalSamples: 24944 };
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  assert.equal(ui.element('cpu-value').textContent, '100');
+  assert.equal(ui.element('cpu-context').textContent, '1 logical CPU · working hard');
+  assert.equal(ui.element('memory-value').textContent, '512');
+  assert.equal(ui.element('memory-unit').textContent, 'MiB');
+  assert.equal(
+    ui.element('memory-context').textContent,
+    `6.3% of 8.0${NBSP}GiB, 7.5${NBSP}GiB available`,
+  );
+  assert.equal(ui.element('swap-value').textContent, '0');
+  assert.equal(ui.element('swap-unit').textContent, 'MiB');
+  assert.equal(ui.element('swap-context').textContent, `0% of 4.0${NBSP}GiB`);
+  assert.equal(ui.element('temp-value').textContent, '28.0');
+  assert.equal(ui.element('sensor-rows').children[0].children[1].textContent, `28.0${NBSP}°C`);
+  assert.equal(ui.element('load-value').textContent, '0.08');
+  assert.equal(
+    ui.element('load-context').textContent,
+    'Averages over 1, 5 and 15 minutes: 0.08, 0.20, 1,234.50, on 1 logical CPU.',
+  );
+  assert.equal(
+    ui.element('process-note').textContent,
+    '1 runnable task. One-minute load per logical CPU: 0.08.',
+  );
+  assert.match(ui.element('version').textContent, /^optimon v0\.3\.1\. 24,944 readings since /);
+  assert.doesNotMatch(ui.element('cpu-context').textContent, /cores/);
+});
+
+test('hot readings are named in words as well as colour', async (t) => {
+  const payload = reading(0, {
+    cpuPercent: 85,
+    memory: {
+      used: 7.5 * 1024 ** 3,
+      total: 8 * 1024 ** 3,
+      available: 0.5 * 1024 ** 3,
+      percent: 93.75,
+    },
+    temperatures: [
+      { label: 'Core 0', celsius: 31 },
+      { label: 'Package id 0', celsius: 82 },
+    ],
+  });
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload),
+  );
+  for (const row of ['row-cpu', 'row-memory', 'row-temperature'])
+    assert.equal(ui.element(row).dataset.state, 'hot', row);
+  assert.equal(ui.element('cpu-context').textContent, '6 logical CPUs · working hard');
+  assert.equal(
+    ui.element('memory-context').textContent,
+    `93.8% of 8.0${NBSP}GiB, 512${NBSP}MiB available · short on memory`,
+  );
+  assert.equal(
+    ui.element('temp-context').textContent,
+    `CPU package, above the 80.0${NBSP}°C warning level.`,
+  );
+  const [hot, cool] = ui.element('sensor-rows').children;
+  assert.equal(hot.dataset.hot, 'true');
+  assert.equal(hot.children[0].children[0].textContent, ' · above warning');
+  assert.equal(cool.dataset.hot, 'false');
+  assert.equal(cool.children[0].children.length, 0);
+  assert.equal(ui.element('status-chip').dataset.state, 'hot');
+  assert.equal(ui.element('status-text').textContent, `Hot · 82.0${NBSP}°C`);
+  assert.equal(ui.document.title, `82.0${NBSP}°C · Running hot · optimon`);
+  assert.equal(ui.document.body.dataset.hot, 'true');
+});
+
+test('the temperature bar spans 0 °C to 100 °C with a mark at the published warning level', async (t) => {
+  let payload = reading(0, { temperatures: [{ label: 'Package id 0', celsius: 46 }] });
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload),
+  );
+  const bar = ui.element('temp-bar');
+  const tick = ui.element('temp-warn-tick');
+  // 46 °C fills 46% of the bar, not 46/80 of it, and says so in degrees rather than percent.
+  assert.equal(bar.hidden, false);
+  assert.equal(ui.element('temp-scale').hidden, false);
+  assert.equal(bar.value, 46);
+  assert.equal(bar.getAttribute('aria-valuetext'), `46.0${NBSP}°C`);
+  assert.equal(tick.hidden, false);
+  assert.equal(tick.style.left, '80%');
+  assert.equal(ui.element('temp-context').textContent, `CPU package. Warning level 80.0${NBSP}°C.`);
+
+  // The mark and the words follow the level the export publishes.
+  payload = reading(0, { temperatures: [{ label: 'Package id 0', celsius: 71 }] });
+  payload.data.thermalWarnC = 70;
+  await ui.poll();
+  assert.equal(bar.value, 71);
+  assert.equal(tick.style.left, '70%');
+  assert.equal(ui.element('row-temperature').dataset.state, 'hot');
+  assert.equal(
+    ui.element('temp-context').textContent,
+    `CPU package, above the 70.0${NBSP}°C warning level.`,
+  );
+
+  // Past the end of the scale the bar is full and the reading keeps its real value.
+  payload = reading(0, { temperatures: [{ label: 'Core 3', celsius: 104.6 }] });
+  await ui.poll();
+  assert.equal(bar.value, 100);
+  assert.equal(bar.getAttribute('aria-valuetext'), `104.6${NBSP}°C`);
+  assert.equal(tick.style.left, '80%');
+
+  // A level off the scale gets no mark, and the words do not mention one.
+  payload = reading(0, { temperatures: [{ label: 'Package id 0', celsius: 46 }] });
+  payload.data.thermalWarnC = 120;
+  await ui.poll();
+  assert.equal(tick.hidden, true);
+  assert.equal(bar.hidden, false);
+  assert.equal(
+    ui.element('temp-context').textContent,
+    `CPU package. Warning level 120.0${NBSP}°C.`,
+  );
+
+  // No sensor, no bar and no mark.
+  payload = reading(0, { temperatures: [] });
+  await ui.poll();
+  assert.equal(bar.hidden, true);
+  assert.equal(ui.element('temp-scale').hidden, true);
+  assert.equal(tick.hidden, true);
+  assert.equal(ui.element('temp-context').textContent, 'No readable sensors.');
+});
+
+test('the status chip and tab title name every state, and the first load is not announced', async (t) => {
+  const payload = reading();
+  let mode = 'live';
+  const ui = await client(t, async (path) => {
+    if (path === '/api/live' && mode === 'fallback')
+      return Response.json(
+        { status: { state: 'unavailable' }, data: null },
+        { status: 503, headers: { 'X-Optimon-Fallback': '1' } },
+      );
+    return Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload);
+  });
+  const chip = () => [
+    ui.element('status-chip').dataset.state,
+    ui.element('status-text').textContent,
+    ui.document.title,
+  ];
+  assert.deepEqual(chip(), ['live', `Live · 31.0${NBSP}°C`, `31.0${NBSP}°C · All quiet · optimon`]);
+  assert.equal(ui.document.body.dataset.hot, 'false');
+  assert.equal(ui.element('announce').textContent, '', 'loading, then live, is not a change');
+  mode = 'fallback';
+  await ui.poll();
+  assert.deepEqual(chip(), ['reconnecting', 'Reconnecting', 'Reconnecting · optimon']);
+  await ui.poll();
+  assert.deepEqual(chip(), ['offline', 'Unreachable', 'Unreachable · optimon']);
+  mode = 'live';
+  await ui.poll();
+  assert.equal(chip()[0], 'live');
+  ui.tick(190_000);
+  assert.deepEqual(chip(), ['stale', 'Stale', 'Stale · optimon']);
+});
+
+test('a waiting dashboard says so in the chip without claiming home is unreachable', async (t) => {
+  const ui = await client(t, async () =>
+    Response.json(
+      { status: { state: 'unavailable' }, data: null },
+      { status: 503, headers: { 'X-Optimon-Origin': 'dashboard' } },
+    ),
+  );
+  assert.equal(ui.element('status-chip').dataset.state, 'unavailable');
+  assert.equal(ui.element('status-text').textContent, 'No readings');
+  assert.equal(ui.document.title, 'No readings · optimon');
+});
+
+test('a shared link selects its period once history arrives, and choices rewrite the fragment', async (t) => {
+  const payload = reading();
+  let archiveReady = false;
+  const ui = await client(
+    t,
+    async (path) => {
+      if (path !== '/api/history') return Response.json(payload);
+      return archiveReady
+        ? Response.json(weekArchive(payload.data.generatedAt))
+        : new Response('', { status: 500 });
+    },
+    { hash: '#7d/temperature' },
+  );
+  // No archive yet, so no period can be chosen; the request waits instead of being reset.
+  assert.deepEqual(ui.pressed(), ['temperature']);
+  archiveReady = true;
+  await ui.poll();
+  assert.deepEqual(ui.pressed(), ['7d', 'temperature']);
+  assert.match(
+    ui.element('summary').textContent,
+    /^Over the last 7 days, the CPU ran at 31\.0\s°C on average/,
+  );
+  assert.deepEqual(ui.replaced, [], 'a valid shared link is left as it is');
+  ui.click('window', 'all');
+  assert.deepEqual(ui.pressed(), ['all', 'temperature']);
+  assert.equal(ui.location.hash, '#all/temperature');
+  ui.click('metric', 'memory');
+  assert.equal(ui.location.hash, '#all/memory');
+  assert.deepEqual(ui.replaced, ['#all/temperature', '#all/memory']);
+  ui.navigate('#24h/cpu');
+  assert.deepEqual(ui.pressed(), ['24h', 'cpu']);
+  // The skip link's #main is not a view, so it leaves the choice alone.
+  ui.navigate('#main');
+  assert.deepEqual(ui.pressed(), ['24h', 'cpu']);
+  assert.equal(ui.replaced.length, 2);
+});
+
+test('a link to a period the archive does not cover yet falls back quietly and says so in the URL', async (t) => {
+  const payload = reading();
+  const ui = await client(
+    t,
+    async (path) =>
+      Response.json(path === '/api/history' ? weekArchive(payload.data.generatedAt) : payload),
+    { hash: '#365d/memory' },
+  );
+  assert.deepEqual(ui.pressed(), ['24h', 'memory']);
+  assert.deepEqual(ui.replaced, ['#24h/memory']);
+});
+
+test('an unrelated or malformed fragment keeps the default view and is not rewritten', async (t) => {
+  const payload = reading();
+  const ui = await client(
+    t,
+    async (path) =>
+      Response.json(path === '/api/history' ? weekArchive(payload.data.generatedAt) : payload),
+    { hash: '#7d/bogus' },
+  );
+  assert.deepEqual(ui.pressed(), ['24h', 'cpu']);
+  assert.deepEqual(ui.replaced, []);
+});
+
+test('keyboard steps through the chart say when they jump over a gap', async (t) => {
+  const payload = reading();
+  const at = payload.data.generatedAt;
+  const from = at - 50 * MINUTE;
+  const archive = history(at);
+  archive.firstAt = from;
+  const minutes = [...Array(10).keys(), ...Array.from({ length: 10 }, (_, i) => 40 + i)];
+  archive.windows[0] = {
+    ...archive.windows[0],
+    from,
+    to: at,
+    points: minutes.map((m) => ({
+      at: from + m * MINUTE + 30_000,
+      cpu: 3,
+      memory: 12,
+      temperature: 31,
+    })),
+  };
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const keydown = ui.element('chart').listeners.get('keydown');
+  const press = (key) => keydown({ key, preventDefault() {} });
+  press('End');
+  // The same words as the tooltip.
+  assert.match(ui.element('chart-live').textContent, /^.+: CPU 3\.0% · 3\smin average\.$/);
+  for (let i = 0; i < 9; i++) press('ArrowLeft');
+  assert.doesNotMatch(ui.element('chart-live').textContent, /gap/);
+  press('ArrowLeft');
+  assert.match(
+    ui.element('chart-live').textContent,
+    /: CPU 3\.0% · 3\smin average\. Jumped over a gap of 31\smin without readings\.$/,
+  );
+  press('ArrowRight');
+  assert.match(ui.element('chart-live').textContent, /Jumped over a gap of 31\smin/);
+});
+
+test('only a click that starts and ends on the backdrop closes the privacy dialog', async (t) => {
+  const ui = await client(t, async () => Response.json({ data: null }, { status: 503 }));
+  const dialog = ui.element('privacy-dialog');
+  const text = ui.element('privacy-title');
+  const fire = (name, target) => dialog.listeners.get(name)({ target });
+  // Selecting text from one paragraph into the next ends on a common ancestor.
+  fire('pointerdown', text);
+  fire('click', dialog);
+  fire('pointerdown', text);
+  fire('click', text);
+  assert.equal(dialog.closed, 0);
+  fire('pointerdown', dialog);
+  fire('click', dialog);
+  assert.equal(dialog.closed, 1);
+});
+
+test('the initial page shows dashes without bars, and the skip link targets something always shown', async () => {
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
+  const values = [...html.matchAll(/<dd class="value"([^>]*)>/g)];
+  assert.ok(values.length >= 6);
+  for (const [, attributes] of values) assert.match(attributes, /\bdata-empty\b/);
+  const bars = [...html.matchAll(/<progress[^>]*>/g)];
+  assert.ok(bars.length >= 5);
+  for (const [tag] of bars) assert.match(tag, /\shidden[\s>]/);
+  // The temperature bar names its fixed range; its warning mark is drawn, not read out, because
+  // the words beside the bar say where the warning level is.
+  const temperature = html.match(
+    /<span class="bar-scale" id="temp-scale"[^>]*>([\s\S]*?)<\/span>\s*<span id="temp-context">/,
+  );
+  assert.ok(temperature, 'the temperature bar and its mark share a wrapper before the words');
+  assert.match(temperature[0], /^<span class="bar-scale" id="temp-scale" hidden>/);
+  assert.match(
+    temperature[1],
+    /<progress[^>]*\saria-label="Hottest sensor, on a scale from 0 to 100 °C"/,
+  );
+  assert.match(
+    temperature[1],
+    /<span class="warn-tick" id="temp-warn-tick" aria-hidden="true" hidden><\/span>/,
+  );
+  assert.doesNotMatch(html, /share of the warning level/);
+  assert.match(html, /class="skip-link" href="#main"/);
+  assert.match(html, /<main id="main">/);
+  // The link names where it goes, not just the logo letters.
+  assert.match(html, /class="wordmark"[^>]*aria-label="dvc\., the author’s website"/);
+  assert.match(html, /<h3 id="cpu-detail-title">CPU detail<\/h3>/);
+  assert.match(html, /<h3 id="memory-detail-title">Memory detail<\/h3>/);
+  assert.match(html, /8&nbsp;GB of DDR4/);
+  assert.match(html, /256&nbsp;GB\s+SATA SSD/);
+  // The model number does not break at its hyphen in a narrow column.
+  assert.match(html, /<span class="nowrap">i5-8400T<\/span>/);
+  assert.match(html, /<dialog[^>]*>\s*<div class="dialog-body">/);
+  assert.match(html, /class="status-chip" id="status-chip" data-state="loading"/);
+  assert.doesNotMatch(html, /aria-live[^>]*status-chip|status-chip[^>]*aria-live/);
+  assert.doesNotMatch(html, /\bsamples?\b|\bmeasurements?\b/i);
+});
+
+test('the stylesheet keeps focus rings whole, only column headers sticky and contrast themes usable', async () => {
+  const css = await readFile(new URL('../web/dashboard.css', import.meta.url), 'utf8');
+  const rule = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return css.match(new RegExp(`(?:^|\\n)${escaped} \\{([^}]*)\\}`))?.[1] ?? '';
+  };
+  assert.match(rule(':focus-visible'), /outline: 2px solid var\(--live\);\s*outline-offset: 3px;/);
+  assert.match(rule('.segmented'), /border-radius/);
+  assert.doesNotMatch(rule('.segmented'), /overflow/);
+  assert.match(rule('.segmented button:focus-visible'), /position: relative;\s*z-index: 1;/);
+  assert.match(rule('.segmented button:first-child'), /border-radius/);
+  assert.match(rule('.segmented button:last-child'), /border-radius/);
+  assert.doesNotMatch(rule('th'), /sticky/);
+  assert.match(rule('thead th'), /position: sticky;/);
+  assert.match(css, /@media \(forced-colors: active\)/);
+  assert.match(
+    css,
+    /\[aria-pressed='true'\] \{\s*forced-color-adjust: none;\s*background: Highlight;/,
+  );
+  assert.match(css, /@media \(max-height: 500px\) \{\s*\.chart \{\s*height: min\(16rem, 70vh\);/);
+});
+
+test('the warning mark sits on the temperature bar in the warning colour and in contrast themes', async () => {
+  const css = await readFile(new URL('../web/dashboard.css', import.meta.url), 'utf8');
+  const rule = (selector, from = css) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return from.match(new RegExp(`(?:^|\\n)\\s*${escaped} \\{([^}]*)\\}`))?.[1] ?? '';
+  };
+  // The wrapper is as wide as the bar, so a percentage from the left lands on the scale.
+  assert.match(rule('.bar-scale'), /position: relative;/);
+  const tick = rule('.warn-tick');
+  assert.match(tick, /position: absolute;/);
+  assert.match(tick, /background: var\(--warn\);/);
+  // Taller than the bar, so it stays visible where a hot bar fills past it in the same colour.
+  assert.match(tick, /height: 10px;/);
+  assert.match(tick, /translate: -50% -50%;/);
+  assert.match(tick, /box-shadow: 0 0 0 1px var\(--paper\);/);
+  const forced = css.slice(css.indexOf('@media (forced-colors: active)'));
+  const contrast = rule('.warn-tick', forced);
+  assert.match(contrast, /forced-color-adjust: none;/);
+  assert.match(contrast, /background: CanvasText;/);
+  assert.match(contrast, /box-shadow: 0 0 0 1px Canvas;/);
+  assert.match(contrast, /height: 12px;/);
+});
+
+test('each reading row draws its last hour: breaks and hatching at gaps, the warning line, words', async (t) => {
+  const payload = reading(0, { temperatures: [{ label: 'Package id 0', celsius: 70 }] });
+  const archive = weekArchive(payload.data.generatedAt);
+  const [hour] = archive.windows;
+  const missing = (m) => m >= 20 && m < 30;
+  hour.points = Array.from({ length: 60 }, (_, m) => ({
+    at: hour.from + m * MINUTE + 30_000,
+    cpu: missing(m) ? null : 3,
+    memory: null,
+    temperature: missing(m) ? null : 66 + (m % 5),
+  }));
+  hour.cpu = { count: 50, min: 3, mean: 3, max: 3 };
+  hour.memory = null;
+  hour.temperature = { count: 50, min: 66, mean: 68, max: 70 };
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const marks = (metric, name) =>
+    ui.element(`spark-${metric}`).children.filter((c) => c.getAttribute('class') === name);
+  const hatched = (metric) =>
+    ui
+      .element(`spark-${metric}`)
+      .children.filter((c) => c.getAttribute('fill') === `url(#spark-${metric}-hatch)`);
+  // The gap is a break in the line and its fill, and a hatched band; never a line across it.
+  assert.equal(marks('cpu', 'spark-line').length, 2);
+  assert.equal(marks('cpu', 'spark-area').length, 2);
+  assert.equal(hatched('cpu').length, 1);
+  assert.equal(marks('cpu', 'spark-warn').length, 0);
+  assert.equal(marks('temperature', 'spark-warn').length, 1);
+  assert.match(
+    ui.element('spark-temperature-note').textContent,
+    /^\d\d:\d\d–\u2060\d\d:\d\d · peak\s70\.0\s°C · scale\s60\s°C–\u206085\s°C · dashed\sline:\s80\.0\s°C\swarning$/,
+  );
+  assert.match(
+    ui.element('spark-cpu').getAttribute('aria-label'),
+    /^CPU, last hour to \d\d:\d\d: average 3\.0%, peak 3\.0%\. 1 gap without readings\.$/,
+  );
+  assert.match(
+    ui.element('spark-temperature').getAttribute('aria-label'),
+    /^Temperature, last hour to \d\d:\d\d: average 68\.0\s°C, peak 70\.0\s°C\. Warning level 80\.0\s°C\. 1 gap without readings\.$/,
+  );
+  // No memory readings in the hour: nothing drawn, and words that say so.
+  assert.deepEqual(ui.element('spark-memory').children, []);
+  assert.match(
+    ui.element('spark-memory-note').textContent,
+    /^\d\d:\d\d–\u2060\d\d:\d\d · no\sreadings$/,
+  );
+  assert.match(
+    ui.element('spark-memory').getAttribute('aria-label'),
+    /^Memory, last hour to \d\d:\d\d: no readings\.$/,
+  );
+});
+
+test('a young archive draws everything recorded so far, and a lone reading as a dot', async (t) => {
+  const payload = reading();
+  const archive = history(payload.data.generatedAt);
+  const [all] = archive.windows;
+  // Nine minutes apart in a ten-minute archive: more than 1.5 slices, so two lone readings.
+  all.points = [9.5, 0.5].map((ago) => ({
+    at: payload.data.generatedAt - ago * MINUTE,
+    cpu: 4,
+    memory: 12,
+    temperature: 31,
+  }));
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const classes = ui.element('spark-cpu').children.map((c) => c.getAttribute('class'));
+  assert.equal(classes.filter((name) => name === 'spark-line spark-dot').length, 2);
+  assert.match(ui.element('spark-cpu').getAttribute('aria-label'), /^CPU, since \d\d:\d\d: /);
+});
+
+test('the page has no separate trends section; the three rows with history carry a sparkline', async () => {
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /Recent trends|id="trend-|class="trends"/);
+  const rows = Object.fromEntries(
+    [...html.matchAll(/<div class="reading" id="(row-[a-z]+)"[^>]*>([\s\S]*?)<\/div>/g)].map(
+      ([, id, body]) => [id, body],
+    ),
+  );
+  assert.deepEqual(Object.keys(rows), [
+    'row-cpu',
+    'row-memory',
+    'row-temperature',
+    'row-load',
+    'row-swap',
+    'row-disk',
+  ]);
+  for (const [row, metric, name] of [
+    ['row-cpu', 'cpu', 'CPU'],
+    ['row-memory', 'memory', 'Memory'],
+    ['row-temperature', 'temperature', 'Temperature'],
+  ]) {
+    assert.match(
+      rows[row],
+      new RegExp(
+        `<dd class="spark">\\s*<svg\\s+id="spark-${metric}"\\s+viewBox="0 0 300 40"\\s+preserveAspectRatio="none"\\s+role="img"\\s+aria-label="${name}: waiting for history\\."`,
+      ),
+    );
+    assert.match(rows[row], new RegExp(`id="spark-${metric}-note">Waiting for history\\.<`));
+  }
+  // The public history has no load or swap series, so those rows have nothing to draw.
+  for (const row of ['row-load', 'row-swap', 'row-disk']) assert.doesNotMatch(rows[row], /spark/);
+  // The strict CSP allows no inline styles or scripts.
+  assert.doesNotMatch(html, /\sstyle=|<style|<script(?![^>]*\ssrc=)/);
+});
+
+test('wide screens get a wider page, a sparkline column, full bars and a three-column lower part', async () => {
+  const css = await readFile(new URL('../web/dashboard.css', import.meta.url), 'utf8');
+  const wide = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const blocks = [...css.matchAll(/@media \(min-width: 80rem\) \{([\s\S]*?)\n\}/g)].map(
+      ([, body]) => body,
+    );
+    for (const body of blocks) {
+      const match = body.match(new RegExp(`\\n  ${escaped} \\{([^}]*)\\}`));
+      if (match) return match[1];
+    }
+    return '';
+  };
+  assert.match(css, /--column: 68rem;/);
+  assert.match(css, /--measure: 40rem;/);
+  assert.match(wide(':root'), /--column: 90rem;/);
+  assert.match(
+    wide('.reading'),
+    /grid-template-columns: 10rem 13rem minmax\(0, 1fr\) minmax\(0, 1fr\);\s*grid-template-areas: 'label value context spark';/,
+  );
+  assert.match(wide('.spark'), /grid-area: spark;/);
+  assert.match(wide('.lower-sections'), /grid-template-columns: minmax\(0, 1\.4fr\)/);
+  assert.match(css, /'availability notes sensors'\s*'availability hardware sensors'/);
+  const progress = css.match(/\nprogress \{([^}]*)\}/)[1];
+  assert.match(progress, /width: 100%;/);
+  assert.doesNotMatch(progress, /max-width/, 'a bar fills its context column');
+  // Rows without a history use the free column for words; their bars keep the common width.
+  assert.match(wide('.reading:not(:has(.spark)) .context'), /grid-column: 3 \/ -1;/);
+  assert.match(wide('.reading:not(:has(.spark)) progress'), /width: calc\(50% - 0\.75rem\);/);
+  // Phones keep the sparkline under the context line, across the row.
+  assert.match(css, /\n\.spark \{\s*grid-column: 1 \/ -1;/);
+  assert.doesNotMatch(css, /\.trend/);
+  assert.match(css, /\.reading\[data-state='hot'\] \.spark-line \{\s*stroke: var\(--warn\);/);
+  const forced = css.slice(css.indexOf('@media (forced-colors: active)'));
+  assert.match(forced, /\.spark-line,[\s\S]*?\.spark-warn \{\s*stroke: CanvasText;/);
+  assert.match(forced, /\.spark-area,[^{]*\{\s*fill: none;/);
 });

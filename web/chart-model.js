@@ -8,6 +8,73 @@ export const DAY = 24 * HOUR;
 export const SAMPLE_MS = MINUTE;
 /** Keep in step with PUBLIC_STALE_MS in src/dashboard-data.ts. */
 export const STALE_MS = 180_000;
+/** Over 3.5 minutes without readings is a gap, as GAP_THRESHOLD_MS in src/availability.ts. */
+export const GAP_MS = 210_000;
+/** The verdict thresholds: a CPU this busy is working hard, memory this full runs short. */
+export const CPU_BUSY_PERCENT = 80;
+export const MEMORY_SHORT_PERCENT = 90;
+
+// ---------------------------------------------------------------------------------------------
+// Formatting. The page is English, so every number and date uses one fixed locale, never the
+// browser's: a Dutch browser must not mix "24.944" into English sentences.
+// ---------------------------------------------------------------------------------------------
+
+export const LOCALE = 'en-GB';
+const NBSP = '\u00a0';
+const WJ = '\u2060';
+const tenths = new Intl.NumberFormat(LOCALE, {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+const hundredths = new Intl.NumberFormat(LOCALE, {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const whole = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 0 });
+
+/** Counts get thousands separators: 24,944. */
+export const formatCount = (n) => whole.format(n);
+
+/** "1 gap", "2 gaps", "24,944 readings". */
+export function plural(n, singular, many = `${singular}s`) {
+  return `${formatCount(n)} ${n === 1 ? singular : many}`;
+}
+
+/** One decimal: "7.6", "0.0". */
+export const formatTenths = (value) => tenths.format(value + 0);
+
+/** A percentage without its sign: one decimal, except that 0 and 100 need none. */
+export function percentValue(value) {
+  const text = formatTenths(value);
+  return text === '0.0' ? '0' : text === '100.0' ? '100' : text;
+}
+
+/** "0%", "12.5%", "100%". */
+export const formatPercent = (value) => `${percentValue(value)}%`;
+
+/** Temperatures always carry one decimal, so a column never mixes "28 °C" and "28.2 °C". */
+export const formatTemperature = (celsius) => `${formatTenths(celsius)}${NBSP}°C`;
+
+/** Load averages always carry two decimals. */
+export const formatLoad = (value) => hundredths.format(value);
+
+/** Whole MiB below 1024 MiB, otherwise GiB with one decimal. */
+export function formatBytes(bytes) {
+  const mib = bytes / 1024 ** 2;
+  if (Math.round(mib) < 1024) return { value: whole.format(mib), unit: 'MiB' };
+  return { value: formatTenths(mib / 1024), unit: 'GiB' };
+}
+export function formatSize(bytes) {
+  const { value, unit } = formatBytes(bytes);
+  return `${value}${NBSP}${unit}`;
+}
+
+/** The metrics the public history carries: their names, readings and scale ticks. */
+export const METRIC_SPECS = {
+  cpu: { name: 'CPU', format: formatPercent, tick: (v) => `${v}%` },
+  memory: { name: 'Memory', format: formatPercent, tick: (v) => `${v}%` },
+  temperature: { name: 'Temperature', format: formatTemperature, tick: (v) => `${v}${NBSP}°C` },
+};
 
 export const WINDOWS = [
   { key: '1h', minutes: 60, label: '1h', phrase: 'the last hour' },
@@ -34,6 +101,33 @@ export function availableWindows(history) {
 export function defaultWindow(keys) {
   if (keys.includes('24h')) return '24h';
   return [...keys].reverse().find((key) => key !== 'all') ?? 'all';
+}
+
+export const METRIC_KEYS = ['cpu', 'memory', 'temperature'];
+
+/**
+ * The chosen period and metric live in the URL fragment ("#7d/temperature"), so a link can be
+ * shared and a reload keeps the view. The fragment never reaches the server. Anything that is
+ * not exactly a known period, a known metric or "period/metric" is ignored (null), so other
+ * fragments such as "#main" leave the view alone.
+ */
+export function parseViewState(hash) {
+  const parts = String(hash ?? '')
+    .replace(/^#/, '')
+    .split('/');
+  if (parts.length > 2 || !parts[0]) return null;
+  const isWindow = (key) => WINDOWS.some((w) => w.key === key);
+  if (parts.length === 1) {
+    if (isWindow(parts[0])) return { window: parts[0], metric: null };
+    if (METRIC_KEYS.includes(parts[0])) return { window: null, metric: parts[0] };
+    return null;
+  }
+  const [window, metric] = parts;
+  return isWindow(window) && METRIC_KEYS.includes(metric) ? { window, metric } : null;
+}
+
+export function viewStateHash(window, metric) {
+  return window ? `#${window}/${metric}` : `#${metric}`;
 }
 
 /** Round the range outward to tidy tick values. Steps are 1, 2, 5 or 10 times a power of ten. */
@@ -130,13 +224,17 @@ export function timeTicks(from, to, maxTicks = 6) {
 
 /**
  * Split bucket averages into continuous runs and the gaps between them. Points are placed by
- * time, and a gap is a real stretch without readings: longer than 2.5 samples and longer than
- * 1.5 slices. That matters at "1h", where the slices (37.5 s) are shorter than the sample
- * interval, so most of the 96 slices are empty even though nothing is missing.
+ * time, and a gap is a real stretch without readings: longer than the 3.5 minutes the
+ * availability summary counts as a gap, and longer than 1.5 slices. That matters at "1h", where
+ * the slices (37.5 s) are shorter than the sample interval, so most of the 96 slices are empty
+ * even though nothing is missing.
  */
+export function gapLimit(from, to, count) {
+  return Math.max(GAP_MS, ((to - from) / Math.max(1, count)) * 1.5);
+}
+
 export function runsAndGaps(points, key, from, to) {
-  const slice = (to - from) / Math.max(1, points.length);
-  const limit = Math.max(2.5 * SAMPLE_MS, slice * 1.5);
+  const limit = gapLimit(from, to, points.length);
   const runs = [];
   const gaps = [];
   let run = [];
@@ -158,6 +256,140 @@ export function runsAndGaps(points, key, from, to) {
   if (first - from > limit) gaps.unshift({ from, to: first });
   if (to - previous.at > limit) gaps.push({ from: previous.at, to });
   return { runs, gaps };
+}
+
+/** The drawn gaps a keyboard step from one reading to another jumps over, as one total span. */
+export function gapBetween(gaps, fromAt, toAt) {
+  const low = Math.min(fromAt, toAt);
+  const high = Math.max(fromAt, toAt);
+  let total = 0;
+  for (const gap of gaps) if (gap.from >= low && gap.to <= high) total += gap.to - gap.from;
+  return total;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sparklines in the reading rows: the last hour, with the gap rules of the history chart. The
+// coordinates fill a fixed SPARK_WIDTH × SPARK_HEIGHT box; the page stretches it sideways
+// (preserveAspectRatio="none") and keeps the strokes unscaled.
+// ---------------------------------------------------------------------------------------------
+
+export const SPARK_WIDTH = 300;
+export const SPARK_HEIGHT = 40;
+/** Room for half a stroke and a round line end, so nothing is cut off at the edges. */
+const SPARK_PAD = 3;
+
+/** The last hour, or everything recorded while the archive is younger than an hour. */
+export function sparkWindow(history) {
+  const key = availableWindows(history).includes('1h') ? '1h' : 'all';
+  return history?.windows?.find((w) => w.key === key) ?? null;
+}
+
+/**
+ * The period of a sparkline in both forms: shown under the line ("21:07–22:07") and spoken in
+ * its text alternative ("last hour to 22:07"). `clock` formats a time; no window, no period.
+ */
+export function sparkPeriod(window, clock) {
+  if (!window) return { shown: null, spoken: null };
+  const start = clock(window.from);
+  const end = clock(window.to - 1);
+  return {
+    shown: `${start}–${end}`,
+    spoken: window.key === '1h' ? `last hour to ${end}` : `since ${start}`,
+  };
+}
+
+const tenth = (n) => Math.round(n * 10) / 10;
+
+/**
+ * One reading's sparkline: a line and a filled area per continuous run, a dot per lone reading,
+ * a band per gap (never a line across it) and the warning level once the temperature scale
+ * stretches to it. Time before the archive began (`firstAt`) is not a gap.
+ */
+export function sparkline(window, metric, warnC = null, firstAt = null) {
+  const aggregate = window?.[metric] ?? null;
+  const baseline = SPARK_HEIGHT - SPARK_PAD;
+  if (!window || !aggregate || !(window.to > window.from))
+    return {
+      empty: true,
+      aggregate: null,
+      scale: null,
+      warn: null,
+      warnY: null,
+      baseline,
+      lines: [],
+      areas: [],
+      dots: [],
+      gaps: [],
+    };
+  const values = window.points.map((p) => p[metric]).filter((v) => v !== null && v !== undefined);
+  const scale = valueScale(metric, values, warnC);
+  const x = (at) =>
+    SPARK_PAD + ((at - window.from) / (window.to - window.from)) * (SPARK_WIDTH - 2 * SPARK_PAD);
+  const y = (v) =>
+    baseline - ((v - scale.min) / (scale.max - scale.min)) * (SPARK_HEIGHT - 2 * SPARK_PAD);
+  const { runs, gaps } = runsAndGaps(window.points, metric, window.from, window.to);
+  const earliest = Math.max(window.from, firstAt ?? window.from);
+  const warn =
+    metric === 'temperature' && warnC !== null && warnC >= scale.min && warnC <= scale.max
+      ? warnC
+      : null;
+  const lines = runs
+    .filter((run) => run.length > 1)
+    .map((run) => run.map((p) => [tenth(x(p.at)), tenth(y(p.value))]));
+  const path = (line) => line.map(([px, py], i) => `${i ? 'L' : 'M'}${px},${py}`).join('');
+  return {
+    empty: false,
+    aggregate,
+    scale,
+    warn,
+    warnY: warn === null ? null : tenth(y(warn)),
+    baseline,
+    lines: lines.map(path),
+    // The same runs closed down to the bottom of the scale: a soft fill that shows where it is.
+    areas: lines.map(
+      (line) => `${path(line)}L${line.at(-1)[0]},${baseline}L${line[0][0]},${baseline}Z`,
+    ),
+    dots: runs
+      .filter((run) => run.length === 1)
+      .map(([p]) => ({ x: tenth(x(p.at)), y: tenth(y(p.value)) })),
+    gaps: gaps
+      .map((gap) => ({ from: Math.max(gap.from, earliest), to: gap.to }))
+      .filter((gap) => gap.to - gap.from > GAP_MS)
+      .map((gap) => ({ ...gap, x0: tenth(x(gap.from)), x1: tenth(x(gap.to)) })),
+  };
+}
+
+/** No-break spaces, and a word joiner after each en dash, where a line could otherwise break. */
+const together = (text) => text.replaceAll(' ', NBSP).replaceAll('–', `–${WJ}`);
+
+/**
+ * The line under a sparkline: its period ("21:07–22:07"), peak and scale. Each part keeps its
+ * words together. Without a period there is no history yet.
+ */
+export function sparkCaption(metric, model, period) {
+  if (!period) return 'Waiting for history.';
+  if (model.empty) return [period, 'no readings'].map(together).join(' · ');
+  const spec = METRIC_SPECS[metric];
+  const parts = [
+    period,
+    `peak ${spec.format(model.aggregate.max)}`,
+    `scale ${spec.tick(model.scale.min)}–${spec.tick(model.scale.max)}`,
+  ];
+  if (model.warn !== null) parts.push(`dashed line: ${formatTemperature(model.warn)} warning`);
+  return parts.map(together).join(' · ');
+}
+
+/**
+ * The text alternative: the period ("last hour to 22:07") with its average and peak, the warning
+ * line and any gaps.
+ */
+export function sparkLabel(metric, model, period) {
+  const spec = METRIC_SPECS[metric];
+  if (!period) return `${spec.name}: waiting for history.`;
+  if (model.empty) return `${spec.name}, ${period}: no readings.`;
+  const warn = model.warn === null ? '' : ` Warning level ${formatTemperature(model.warn)}.`;
+  const gaps = model.gaps.length ? ` ${plural(model.gaps.length, 'gap')} without readings.` : '';
+  return `${spec.name}, ${period}: average ${spec.format(model.aggregate.mean)}, peak ${spec.format(model.aggregate.max)}.${warn}${gaps}`;
 }
 
 /** Index of the position closest to x. `positions` must be sorted ascending. */
@@ -189,8 +421,6 @@ export function freshness(status, receivedAt, now) {
   };
 }
 
-const plural = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
-
 export function describeAge(ms) {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 5) return 'just now';
@@ -202,7 +432,6 @@ export function describeAge(ms) {
   return `${plural(Math.round(hours / 24), 'day')} ago`;
 }
 
-const NBSP = ' ';
 /** "9 d 23 h", "5 h 14 min", "12 min". Non-breaking spaces keep each figure with its unit. */
 export function formatSpan(ms) {
   const minutes = Math.max(0, Math.round(ms / MINUTE));
@@ -227,14 +456,29 @@ export function summarySentence(metric, windowKey, aggregate, format) {
 }
 
 /** A count alone cannot establish time coverage when the real sampling cadence drifts. */
-export function sampleCountSentence(count, locale = 'en-GB') {
-  if (!count) return 'No archived samples in this period.';
-  const n = new Intl.NumberFormat(locale);
-  return `${n.format(count)} archived sample${count === 1 ? '' : 's'} in this period. Sampling is approximately once a minute; this count is not an uptime measurement.`;
+export function sampleCountSentence(count) {
+  if (!count) return 'No archived readings in this period.';
+  return `${plural(count, 'archived reading')} in this period. Readings are taken about once a minute; this count is not an uptime measurement.`;
 }
 
-// Plain status descriptions belong beside the chart model, so missing readings can be tested.
-const loose = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+/**
+ * One monitoring-coverage window in words. The window is elapsed time since `since` (a
+ * formatted date), not time that was actually observed, so the sentence says how much of it
+ * had no readings.
+ */
+export function coverageSentence(period, since) {
+  if (period?.observedFrom === null || period?.observedFrom === undefined)
+    return 'No archived readings yet.';
+  if (period.coveragePercent === null)
+    return 'First reading archived; waiting for elapsed monitoring time.';
+  const lead = `Over the last ${formatSpan(period.observedMs)} (since ${since})`;
+  const missing =
+    Math.round(period.missingMs / MINUTE) > 0
+      ? `about ${formatSpan(period.missingMs)} had no readings, beyond the 90-second allowance after each reading`
+      : 'readings covered all of it, allowing 90 seconds after each reading';
+  const gaps = period.gapCount ? plural(period.gapCount, 'gap') : 'No gaps';
+  return `${lead}, ${missing}. ${gaps} over 3.5 minutes.`;
+}
 
 export function hottestReading(data) {
   let best = null;
@@ -247,33 +491,67 @@ export function sensorName(label) {
   return label.replace(/^Package id 0$/, 'CPU package').replace(/^Package id /, 'CPU package ');
 }
 
+/** The temperature bar in the reading row always spans this range, whatever the warning level. */
+const TEMPERATURE_BAR = { min: 0, max: 100 };
+
+/**
+ * The temperature bar: the reading as a share of 0 °C–100 °C, its words for a screen reader, where
+ * the warning level `warnC` sits on the bar as a share of its width, and the words that say what
+ * that mark is. A level off the scale gets no mark (null). A reading beyond either end fills or
+ * empties the bar; its words keep the real temperature. No reading, no bar: an empty bar would
+ * announce 0 °C.
+ */
+export function temperatureBar(celsius, warnC) {
+  if (!Number.isFinite(celsius)) return null;
+  const { min, max } = TEMPERATURE_BAR;
+  const share = (value) => ((value - min) / (max - min)) * 100;
+  const warnAt = Number.isFinite(warnC) && warnC >= min && warnC <= max ? share(warnC) : null;
+  return {
+    value: Math.min(100, Math.max(0, share(celsius))),
+    valueText: formatTemperature(celsius),
+    warnAt,
+  };
+}
+
+/** Which current readings are past the same thresholds the verdicts use. */
+export function readingStates(data) {
+  const reading = hottestReading(data);
+  const { live: now } = data;
+  return {
+    cpu: now.cpuPercent !== null && now.cpuPercent >= CPU_BUSY_PERCENT,
+    memory: Boolean(now.memory && now.memory.percent >= MEMORY_SHORT_PERCENT),
+    temperature: Boolean(reading && reading.celsius >= data.thermalWarnC),
+  };
+}
+
 export function describeMachine(data, age) {
   const reading = hottestReading(data);
   const { live: now } = data;
+  const states = readingStates(data);
   const read = `Read ${describeAge(age)}.`;
   const uptime =
     now.hostUptime === null
       ? ''
       : ` Up for ${formatSpan(now.hostUptime * 1000)} without a restart.`;
-  if (reading && reading.celsius >= data.thermalWarnC)
+  if (states.temperature)
     return {
       verdict: 'Running hot.',
-      detail: `${sensorName(reading.label)} is at ${loose.format(reading.celsius)}${NBSP}°C, above the ${data.thermalWarnC}${NBSP}°C warning level. ${read}`,
+      detail: `${sensorName(reading.label)} is at ${formatTemperature(reading.celsius)}, above the ${formatTemperature(data.thermalWarnC)} warning level. ${read}`,
     };
-  if (now.memory && now.memory.percent >= 90)
+  if (states.memory)
     return {
       verdict: 'Short on memory.',
-      detail: `${loose.format(now.memory.percent)}% of memory is in use. ${read}`,
+      detail: `${formatPercent(now.memory.percent)} of memory is in use. ${read}`,
     };
-  if (now.cpuPercent !== null && now.cpuPercent >= 80)
+  if (states.cpu)
     return {
       verdict: 'Working hard.',
-      detail: `The CPU is at ${loose.format(now.cpuPercent)}%. ${read}`,
+      detail: `The CPU is at ${formatPercent(now.cpuPercent)}. ${read}`,
     };
   if (reading && reading.celsius > data.thermalRecoverC)
     return {
       verdict: 'Warm, but within limits.',
-      detail: `The hottest sensor is at ${loose.format(reading.celsius)}${NBSP}°C; the warning level is ${data.thermalWarnC}${NBSP}°C. ${read}`,
+      detail: `The hottest sensor is at ${formatTemperature(reading.celsius)}; the warning level is ${formatTemperature(data.thermalWarnC)}. ${read}`,
     };
   const missing = [
     now.cpuPercent === null ? 'CPU use' : null,
@@ -286,4 +564,42 @@ export function describeMachine(data, age) {
       detail: `${read} Not reported: ${missing.join(', ')}.`,
     };
   return { verdict: 'All quiet.', detail: `${read}${uptime}` };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Status chip and tab title. One vocabulary for the dashboard and the fallback page.
+// ---------------------------------------------------------------------------------------------
+
+export const DEFAULT_TITLE = 'optimon: live readings from a home server';
+const STATUS_LABELS = {
+  loading: 'Loading',
+  live: 'Live',
+  hot: 'Hot',
+  stale: 'Stale',
+  reconnecting: 'Reconnecting',
+  offline: 'Unreachable',
+  unavailable: 'No readings',
+};
+
+/**
+ * The chip next to the wordmark: a state (it picks the dot and its colour) and the words that
+ * carry the same meaning without colour. Only current readings get a temperature.
+ */
+export function statusChip(state, data = null) {
+  const known = Object.hasOwn(STATUS_LABELS, state) ? state : 'loading';
+  const reading = known === 'live' && data ? hottestReading(data) : null;
+  if (!reading) return { state: known, text: STATUS_LABELS[known], temperature: null };
+  const temperature = formatTemperature(reading.celsius);
+  const chip = reading.celsius >= data.thermalWarnC ? 'hot' : 'live';
+  return { state: chip, text: `${STATUS_LABELS[chip]} · ${temperature}`, temperature };
+}
+
+/** "34.0 °C · All quiet · optimon" for current readings, "Stale · optimon" otherwise. */
+export function pageTitle(chip, verdict) {
+  if (chip.state === 'loading') return DEFAULT_TITLE;
+  if (chip.state !== 'live' && chip.state !== 'hot') return `${chip.text} · optimon`;
+  const words = String(verdict ?? '')
+    .trim()
+    .replace(/[.…]+$/, '');
+  return [chip.temperature, words, 'optimon'].filter(Boolean).join(' · ');
 }

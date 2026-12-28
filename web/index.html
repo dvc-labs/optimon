@@ -57,13 +57,22 @@
     <script type="module" src="/assets/dashboard.js?v=__ASSET_VERSION__"></script>
   </head>
   <body>
-    <a class="skip-link" href="#readings-title">Skip to the readings</a>
+    <a class="skip-link" href="#main">Skip to the readings</a>
     <header class="masthead">
-      <a class="wordmark" href="https://www.davevancauwenberghe.be" aria-label="dvc."
+      <a
+        class="wordmark"
+        href="https://www.davevancauwenberghe.be"
+        aria-label="dvc., the author’s website"
         >dvc<span>.</span></a
       >
       <span class="site-name">optimon</span>
-      <a class="plain-link" href="https://github.com/dvc-labs/optimon">Source on GitHub</a>
+      <p class="status-chip" id="status-chip" data-state="loading">
+        <span class="status-dot" aria-hidden="true"></span><span class="sr-only">Status: </span
+        ><span id="status-text">Loading</span>
+      </p>
+      <a class="plain-link source-link" href="https://github.com/dvc-labs/optimon"
+        >Source on GitHub</a
+      >
     </header>
     <main id="main">
       <section class="status" aria-labelledby="verdict">
@@ -88,57 +97,112 @@
         <dl class="readings">
           <div class="reading" id="row-cpu">
             <dt>CPU</dt>
-            <dd class="value">
+            <dd class="value" data-empty>
               <span id="cpu-value">–</span><span class="unit unit-tight">%</span>
             </dd>
             <dd class="context">
-              <progress id="cpu-bar" value="0" max="100" aria-label="CPU use"></progress>
+              <progress id="cpu-bar" value="0" max="100" aria-label="CPU use" hidden></progress>
               <span id="cpu-context"></span>
+            </dd>
+            <dd class="spark">
+              <svg
+                id="spark-cpu"
+                viewBox="0 0 300 40"
+                preserveAspectRatio="none"
+                role="img"
+                aria-label="CPU: waiting for history."
+              ></svg>
+              <p class="spark-note" id="spark-cpu-note">Waiting for history.</p>
             </dd>
           </div>
           <div class="reading" id="row-memory">
             <dt>Memory</dt>
-            <dd class="value"><span id="memory-value">–</span><span class="unit">GiB</span></dd>
+            <dd class="value" data-empty>
+              <span id="memory-value">–</span><span class="unit" id="memory-unit">GiB</span>
+            </dd>
             <dd class="context">
-              <progress id="memory-bar" value="0" max="100" aria-label="Memory in use"></progress>
+              <progress
+                id="memory-bar"
+                value="0"
+                max="100"
+                aria-label="Memory in use"
+                hidden
+              ></progress>
               <span id="memory-context"></span>
+            </dd>
+            <dd class="spark">
+              <svg
+                id="spark-memory"
+                viewBox="0 0 300 40"
+                preserveAspectRatio="none"
+                role="img"
+                aria-label="Memory: waiting for history."
+              ></svg>
+              <p class="spark-note" id="spark-memory-note">Waiting for history.</p>
             </dd>
           </div>
           <div class="reading" id="row-temperature">
             <dt>Temperature</dt>
-            <dd class="value"><span id="temp-value">–</span><span class="unit">°C</span></dd>
+            <dd class="value" data-empty>
+              <span id="temp-value">–</span><span class="unit">°C</span>
+            </dd>
             <dd class="context">
-              <progress
-                id="temp-bar"
-                value="0"
-                max="100"
-                aria-label="Hottest sensor as a share of the warning level"
-              ></progress>
+              <span class="bar-scale" id="temp-scale" hidden>
+                <progress
+                  id="temp-bar"
+                  value="0"
+                  max="100"
+                  aria-label="Hottest sensor, on a scale from 0 to 100 °C"
+                  hidden
+                ></progress>
+                <span class="warn-tick" id="temp-warn-tick" aria-hidden="true" hidden></span>
+              </span>
               <span id="temp-context"></span>
+            </dd>
+            <dd class="spark">
+              <svg
+                id="spark-temperature"
+                viewBox="0 0 300 40"
+                preserveAspectRatio="none"
+                role="img"
+                aria-label="Temperature: waiting for history."
+              ></svg>
+              <p class="spark-note" id="spark-temperature-note">Waiting for history.</p>
             </dd>
           </div>
           <div class="reading" id="row-load">
             <dt>Load</dt>
-            <dd class="value"><span id="load-value">–</span></dd>
+            <dd class="value" data-empty><span id="load-value">–</span></dd>
             <dd class="context"><span id="load-context"></span></dd>
           </div>
           <div class="reading" id="row-swap">
             <dt>Swap</dt>
-            <dd class="value"><span id="swap-value">–</span><span class="unit">GiB</span></dd>
+            <dd class="value" data-empty>
+              <span id="swap-value">–</span><span class="unit" id="swap-unit">GiB</span>
+            </dd>
             <dd class="context">
-              <progress id="swap-bar" value="0" max="100" aria-label="Swap in use"></progress>
+              <progress
+                id="swap-bar"
+                value="0"
+                max="100"
+                aria-label="Swap in use"
+                hidden
+              ></progress>
               <span id="swap-context"></span>
             </dd>
           </div>
           <div class="reading" id="row-disk" hidden>
             <dt>Disk</dt>
-            <dd class="value"><span id="disk-value">–</span><span class="unit">GiB</span></dd>
+            <dd class="value" data-empty>
+              <span id="disk-value">–</span><span class="unit" id="disk-unit">GiB</span>
+            </dd>
             <dd class="context">
               <progress
                 id="disk-bar"
                 value="0"
                 max="100"
                 aria-label="Root filesystem use"
+                hidden
               ></progress>
               <span id="disk-context"></span>
             </dd>
@@ -148,18 +212,18 @@
           <summary>More host detail</summary>
           <div class="lower">
             <section aria-labelledby="cpu-detail-title">
-              <h2 id="cpu-detail-title">CPU detail</h2>
+              <h3 id="cpu-detail-title">CPU detail</h3>
               <p class="fine" id="cpu-detail-note">Waiting for readings.</p>
               <table class="sensors">
                 <caption class="sr-only">
-                  Per-core CPU busy, one-second sample
+                  Per-core CPU busy, one-second reading
                 </caption>
                 <tbody id="cpu-core-rows"></tbody>
               </table>
               <p class="fine" id="process-note"></p>
             </section>
             <section aria-labelledby="memory-detail-title">
-              <h2 id="memory-detail-title">Memory detail</h2>
+              <h3 id="memory-detail-title">Memory detail</h3>
               <table class="sensors">
                 <caption class="sr-only">
                   Host memory counters
@@ -175,53 +239,9 @@
         </details>
       </section>
       <p class="notice" id="offline-readings" hidden>
-        Current readings are unavailable. Any graphs below show previously recorded samples. New
+        Current readings are unavailable. Any graphs below show previously recorded readings. New
         readings will appear when the connection returns.
       </p>
-      <section class="trends" aria-labelledby="trends-title">
-        <div class="trends-heading">
-          <h2 id="trends-title">Recent trends</h2>
-          <p class="fine" id="trends-period">Waiting for history</p>
-        </div>
-        <div class="trend-grid">
-          <figure class="trend">
-            <figcaption>
-              CPU <span><strong id="trend-cpu-average">–</strong> avg</span>
-            </figcaption>
-            <svg
-              id="trend-cpu"
-              viewBox="0 0 320 96"
-              role="img"
-              aria-label="CPU trend, waiting for readings"
-            ></svg>
-            <p class="fine" id="trend-cpu-note">No recorded readings yet.</p>
-          </figure>
-          <figure class="trend">
-            <figcaption>
-              Memory <span><strong id="trend-memory-average">–</strong> avg</span>
-            </figcaption>
-            <svg
-              id="trend-memory"
-              viewBox="0 0 320 96"
-              role="img"
-              aria-label="Memory trend, waiting for readings"
-            ></svg>
-            <p class="fine" id="trend-memory-note">No recorded readings yet.</p>
-          </figure>
-          <figure class="trend">
-            <figcaption>
-              Temperature <span><strong id="trend-temperature-average">–</strong> avg</span>
-            </figcaption>
-            <svg
-              id="trend-temperature"
-              viewBox="0 0 320 96"
-              role="img"
-              aria-label="Temperature trend, waiting for readings"
-            ></svg>
-            <p class="fine" id="trend-temperature-note">No recorded readings yet.</p>
-          </figure>
-        </div>
-      </section>
       <section class="history" aria-labelledby="history-title">
         <div class="history-head">
           <h2 id="history-title">History</h2>
@@ -235,7 +255,7 @@
               <button type="button" data-window="365d" aria-pressed="false">1y</button>
               <button type="button" data-window="all" aria-pressed="false">All</button>
             </div>
-            <div class="segmented" role="group" aria-label="Measurement">
+            <div class="segmented" role="group" aria-label="Metric">
               <button type="button" data-metric="cpu" aria-pressed="true">CPU</button>
               <button type="button" data-metric="memory" aria-pressed="false">Memory</button>
               <button type="button" data-metric="temperature" aria-pressed="false">
@@ -279,12 +299,12 @@
           </div>
         </details>
       </section>
-      <div class="lower">
-        <section aria-labelledby="availability-title">
+      <div class="lower lower-sections">
+        <section class="availability" aria-labelledby="availability-title">
           <h2 id="availability-title">Monitoring availability</h2>
           <p class="fine">
             Estimated coverage of elapsed time since this archive began, allowing 90 seconds after
-            each sample for collection and timing drift. Missing monitoring is not proof that the
+            each reading for collection and timing drift. Missing monitoring is not proof that the
             machine was powered off.
           </p>
           <dl class="availability-grid">
@@ -303,15 +323,16 @@
           <details class="data-table">
             <summary>Recent monitoring gaps</summary>
             <p class="fine">
-              Gaps over 3.5 minutes; missing duration starts after the 90-second sample allowance.
-              Shorter delays beyond 90 seconds also reduce coverage. Boundaries are approximate.
+              Gaps over 3.5 minutes; the time without readings starts after the 90-second allowance
+              per reading. Shorter delays beyond 90 seconds also reduce coverage. Boundaries are
+              approximate.
             </p>
             <ul class="gap-list" id="gap-list">
               <li>Waiting for history.</li>
             </ul>
           </details>
         </section>
-        <section aria-labelledby="coverage-notes-title">
+        <section class="gap-notes" aria-labelledby="coverage-notes-title">
           <h2 id="coverage-notes-title">What gaps mean</h2>
           <p>
             A gap may be a stopped monitor, a failed archive write, a reboot or a powered-off host.
@@ -322,8 +343,6 @@
             its last export; they are not an always-on outage observer.
           </p>
         </section>
-      </div>
-      <div class="lower">
         <section id="temperature-readings" aria-labelledby="sensors-title">
           <h2 id="sensors-title">Temperatures</h2>
           <table class="sensors">
@@ -344,11 +363,12 @@
           </table>
           <p class="fine" id="sensor-note"></p>
         </section>
-        <section aria-labelledby="hardware-title">
+        <section class="hardware" aria-labelledby="hardware-title">
           <h2 id="hardware-title">Hardware</h2>
           <p>
-            A Dell OptiPlex 3060 Micro with an Intel Core i5-8400T (6 cores), 8 GB of DDR4 and a 256
-            GB SATA SSD, running Ubuntu Server.
+            A Dell OptiPlex 3060 Micro with an Intel Core
+            <span class="nowrap">i5-8400T</span> (6&nbsp;cores), 8&nbsp;GB of DDR4 and a 256&nbsp;GB
+            SATA SSD, running Ubuntu Server.
           </p>
           <p class="fine" id="monitor-note">
             A small monitor on the machine itself reads it once a minute.
@@ -360,31 +380,35 @@
       <span id="version">optimon</span>
       <span class="footer-links">
         <button type="button" class="plain-link" id="privacy-open">Privacy</button>
-        <a class="plain-link" href="https://github.com/dvc-labs/optimon">GitHub</a>
+        <a class="plain-link" href="https://github.com/dvc-labs/optimon">Source on GitHub</a>
       </span>
     </footer>
     <dialog id="privacy-dialog" aria-labelledby="privacy-title">
-      <div class="dialog-head">
-        <h2 id="privacy-title">Privacy</h2>
-        <button type="button" class="plain-link" id="privacy-close">Close</button>
+      <div class="dialog-body">
+        <div class="dialog-head">
+          <h2 id="privacy-title">Privacy</h2>
+          <button type="button" class="plain-link" id="privacy-close">Close</button>
+        </div>
+        <p>
+          This page publishes host performance readings and aggregated history. Discord accounts,
+          IDs, commands, IP addresses, tokens and logs are not part of it.
+        </p>
+        <p>
+          It uses no analytics, cookies, local storage or accounts. The period and metric you pick
+          are kept in the address after the #, which stays in your browser. Cloudflare delivers the
+          site and processes connection information, including IP addresses, under its own privacy
+          policy.
+        </p>
+        <p>
+          Readings update about once a minute and history every five minutes. Old readings are
+          marked as such. This is a home lab, not an uptime guarantee.
+        </p>
+        <p>
+          <a class="plain-link" href="https://www.cloudflare.com/privacypolicy/"
+            >Cloudflare's privacy policy</a
+          >
+        </p>
       </div>
-      <p>
-        This page publishes host performance readings and aggregated history. Discord accounts, IDs,
-        commands, IP addresses, tokens and logs are not part of it.
-      </p>
-      <p>
-        It uses no analytics, cookies, local storage or accounts. Cloudflare delivers the site and
-        processes connection information, including IP addresses, under its own privacy policy.
-      </p>
-      <p>
-        Readings update about once a minute and history every five minutes. Old readings are marked
-        as such. This is a home lab, not an uptime guarantee.
-      </p>
-      <p>
-        <a class="plain-link" href="https://www.cloudflare.com/privacypolicy/"
-          >Cloudflare's privacy policy</a
-        >
-      </p>
     </dialog>
   </body>
 </html>

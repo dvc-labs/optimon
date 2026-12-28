@@ -24,6 +24,20 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   server's @everyone role is refused.
 - The bot checks the report channel's permissions at startup, after a failed post and
   for `/diagnostics`, which names any permission that is missing.
+- A status chip in the masthead of the dashboard and the fallback page names the state
+  in words as well as colour: Live or Hot with the hottest temperature, Stale,
+  Reconnecting, Unreachable, No readings or Loading. The tab title follows it, for
+  example "34.0 °C · All quiet · optimon", and the masthead stays in view while
+  scrolling.
+- The dashboard keeps the chosen period and metric in the URL fragment, for example
+  `#7d/temperature`, so a reload keeps the view and a link can be shared. The fragment
+  never reaches the server.
+- The CPU, memory and temperature rows draw the last hour as a sparkline, with gaps
+  hatched and the temperature warning level dashed, and a text alternative that gives
+  the average, peak and gaps.
+- Wide screens, from 1280 px at the default text size, get a wider page, a sparkline
+  column in each reading row and a three-column lower part. Running text keeps its
+  measure.
 
 ### Changed
 
@@ -53,6 +67,17 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
 - Routine Dependabot updates for the Node 24 image, TypeScript, `@types/node`, oxlint,
   oxlint-tsgolint, Prettier and actions/setup-node ([#24], [#26], [#34], [#35], [#36],
   [#37], [#38], [#39], [#41], [#42]).
+- Every number and date on the dashboard uses one en-GB style, whatever the browser
+  language: temperatures and percentages with one decimal (0% and 100% without), load
+  with two decimals, MiB below 1 GiB and GiB above, thousands separators and real
+  plurals. The page says "readings" and "logical CPUs".
+- The history chart counts a gap from 3.5 minutes without readings, as the
+  availability summary does, instead of 2.5 minutes. Gap hatching has at least 3:1
+  contrast, and arrow keys in the chart say when a step jumps over a gap.
+- The temperature bar on the dashboard spans 0–100 °C instead of ending at the warning
+  level, and a small orange mark shows the warning level on it. The bar is labelled with
+  its range and gives the temperature as its value text instead of a share of the
+  warning level, and the text beside it says what the mark is.
 
 ### Removed
 
@@ -61,6 +86,23 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
 - The `CLIENT_ID` alias for `APPLICATION_ID` and the `STATS_INTERVAL_MINUTES` setting.
   Snapshot posts run every 60 minutes. Both variables are ignored if they are still set,
   and Coolify stops listing them once the Compose files no longer pass them.
+- The separate "Recent trends" section of the dashboard. The sparklines in the reading
+  rows replace it, and the phone page is about 500 px shorter.
+
+### Fixed
+
+- Dashboard focus and layout: the period and metric buttons keep their whole focus
+  ring, seven periods fit a 320 px screen, only column headers stick in the data table,
+  the masthead link, disclosures and the dialog's Close button are 44 px touch targets,
+  the skip link targets the main content, and Windows contrast themes keep the pressed
+  choice, the bars and the chart lines visible.
+- A missing reading shows a dash without a bar instead of a bar that announces 0%. Hot
+  CPU, memory and sensor readings are named in words as well as colour, and an
+  unreachable machine no longer shows the uptimes of its last reading.
+- The privacy dialogs on the dashboard and the fallback page close only from their
+  backdrop, not on a click in their padding or a text selection that ends there.
+- The fallback page keeps focus on "Check again" while it checks, and its status line
+  announces only changes instead of repeating itself after every check.
 
 ### Security
 

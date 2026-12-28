@@ -77,6 +77,11 @@ try {
   assert.equal(page.status, 200);
   assert.ok(page.body.includes('https://dashboard.test/assets/preview.png'));
   assert.ok(page.headers['strict-transport-security']);
+  assert.ok(!page.headers['content-security-policy'].includes('unsafe-inline'));
+  // The last hour sits in the reading rows; the separate trends section is gone.
+  for (const metric of ['cpu', 'memory', 'temperature'])
+    assert.match(page.body, new RegExp(`<svg\\s+id="spark-${metric}"[^>]*\\srole="img"`));
+  assert.ok(!page.body.includes('Recent trends'));
   const api = await get('/api/metrics');
   assert.equal(api.status, 200);
   const data = JSON.parse(api.body);

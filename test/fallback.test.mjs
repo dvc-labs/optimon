@@ -45,6 +45,18 @@ test('the VPS serves matching self-hosted branding, valid assets and an uncachea
   assert.ok(response.headers.get('content-security-policy').includes("script-src 'self'"));
   assert.ok(!response.headers.get('content-security-policy').includes('unsafe-inline'));
   assert.ok(html.includes('optiplex is currently unreachable.'));
+  // The same status chip as the dashboard, with the state in words and in the tab title.
+  assert.match(html, /<title>Unreachable · optimon<\/title>/);
+  assert.match(html, /<body data-state="offline">/);
+  assert.match(
+    html,
+    /<p class="status-chip" data-state="offline">\s*<span class="status-dot" aria-hidden="true"><\/span\s*>\s*<span class="sr-only">Status: <\/span\s*>\s*Unreachable\s*<\/p>/,
+  );
+  assert.match(html, /class="wordmark"[^>]*aria-label="dvc\., the author’s website"/);
+  assert.match(html, /<dialog[^>]*>\s*<div class="dialog-body">/);
+  assert.ok(!html.includes('↗'), 'Check again is not an external link');
+  assert.ok(!html.includes('>Unavailable<'), 'missing readings are a dash, as on the dashboard');
+  assert.doesNotMatch(html, /\bsamples?\b|\bmeasurements?\b/i);
   assert.ok(html.includes('href="https://dashboard.test/"'));
   assert.ok(html.includes('summary_large_image'));
   assert.ok(!html.includes('__ASSET_VERSION__'));
@@ -60,6 +72,10 @@ test('the VPS serves matching self-hosted branding, valid assets and an uncachea
     assert.ok((await asset.arrayBuffer()).byteLength > 0);
   }
   const css = await (await fetch(base + '/assets/dashboard.css')).text();
+  assert.ok(css.includes('.status-chip'), 'the chip is styled by the shared stylesheet');
+  const fallbackCss = await (await fetch(base + '/fallback-assets/fallback.css')).text();
+  assert.ok(!fallbackCss.includes('.status-dot'), 'the fallback has no chip of its own');
+  assert.ok(!fallbackCss.includes(':disabled'), 'a busy retry stays focusable');
   assert.ok(css.includes("font-family: 'League Spartan'"));
   assert.ok(css.includes('letter-spacing: -0.082em'));
   assert.ok(css.includes('--paper: #000000'));

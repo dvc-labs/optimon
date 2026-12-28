@@ -8,20 +8,46 @@ const {
   DAY,
   HOUR,
   MINUTE,
+  GAP_MS,
+  METRIC_SPECS,
+  SPARK_HEIGHT,
+  SPARK_WIDTH,
   availableWindows,
+  coverageSentence,
   sampleCountSentence,
   defaultWindow,
   describeAge,
   describeMachine,
+  formatBytes,
+  formatCount,
+  formatLoad,
+  formatPercent,
+  formatSize,
   formatSpan,
+  formatTemperature,
   freshness,
+  gapBetween,
   nearestIndex,
   niceTicks,
+  pageTitle,
+  parseViewState,
+  plural,
+  readingStates,
   runsAndGaps,
+  sparkCaption,
+  sparkLabel,
+  sparkPeriod,
+  sparkWindow,
+  sparkline,
+  statusChip,
   summarySentence,
+  temperatureBar,
   timeTicks,
   valueScale,
+  viewStateHash,
 } = await import('../web/chart-model.js');
+const NBSP = '\u00a0';
+const WJ = '\u2060';
 
 /** What queryDashboard produces: 96 slice averages that are null where a slice holds no sample. */
 function slices(from, to, present = () => true) {
@@ -113,6 +139,20 @@ test('a one-hour chart is not broken into fragments just because slices are shor
   // One genuinely missing minute is not an outage either.
   const missingMinute = slices(from, to, (i) => i !== 40 && i !== 41);
   assert.equal(runsAndGaps(missingMinute, 'cpu', from, to).gaps.length, 0);
+  // The chart uses the same 3.5-minute gap as the availability summary.
+  assert.equal(GAP_MS, 210_000);
+  const gapsWithout = (missing) => {
+    const points = Array.from({ length: 60 }, (_, n) => ({
+      at: from + n * MINUTE + 30_000,
+      cpu: missing(n) ? null : 3,
+    }));
+    return runsAndGaps(points, 'cpu', from, to).gaps.length;
+  };
+  // Two missing readings leave three minutes between neighbours: not a gap. Three leave four.
+  const twoMissing = (n) => n === 30 || n === 31;
+  const threeMissing = (n) => n >= 30 && n <= 32;
+  assert.equal(gapsWithout(twoMissing), 0);
+  assert.equal(gapsWithout(threeMissing), 1);
 });
 
 test('real outages become gaps, with leading and trailing missing time reported too', () => {
@@ -152,6 +192,161 @@ test('real outages become gaps, with leading and trailing missing time reported 
       gaps: [{ from, to }],
     },
   );
+});
+
+/** One exported window: 96 slices over `minutes`, with an aggregate per metric. */
+function exportedWindow(key, to, minutes, present = () => true, value = (i) => 2 + (i % 5)) {
+  const from = to - minutes * MINUTE;
+  const points = slices(from, to, present).map((p, i) => ({
+    at: p.at,
+    cpu: p.cpu === null ? null : value(i),
+    memory: p.cpu === null ? null : 12,
+    temperature: p.cpu === null ? null : 30 + value(i),
+  }));
+  const aggregate = (metric) => {
+    const values = points.map((p) => p[metric]).filter((v) => v !== null);
+    if (!values.length) return null;
+    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+    return { count: values.length, min: Math.min(...values), mean, max: Math.max(...values) };
+  };
+  return {
+    key,
+    from,
+    to,
+    count: points.length,
+    cpu: aggregate('cpu'),
+    memory: aggregate('memory'),
+    temperature: aggregate('temperature'),
+    points,
+  };
+}
+
+test('the sparklines show the last hour, or all of an archive younger than that', () => {
+  const to = Date.UTC(2026, 9, 24, 20, 43, 30);
+  const week = {
+    firstAt: to - 8 * DAY,
+    lastAt: to,
+    windows: [exportedWindow('1h', to, 60), exportedWindow('all', to, 8 * 1440)],
+  };
+  assert.equal(sparkWindow(week).key, '1h');
+  const young = { firstAt: to - 40 * MINUTE, lastAt: to, windows: week.windows };
+  assert.equal(sparkWindow(young).key, 'all');
+  assert.equal(sparkWindow(null), null);
+  const clock = (at) =>
+    new Date(at).toLocaleTimeString('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'UTC',
+    });
+  assert.deepEqual(sparkPeriod(week.windows[0], clock), {
+    shown: '19:43–20:43',
+    spoken: 'last hour to 20:43',
+  });
+  assert.equal(
+    sparkPeriod({ ...week.windows[1], from: to - 40 * MINUTE }, clock).spoken,
+    'since 20:03',
+  );
+  assert.deepEqual(sparkPeriod(null, clock), { shown: null, spoken: null });
+});
+
+test('a sparkline breaks at gaps instead of bridging them, and dots a lone reading', () => {
+  const to = Date.UTC(2026, 9, 24, 20, 43, 30);
+  // Readings stop for slices 20-31, and slice 62 stands alone between two empty stretches.
+  const present = (i) => !(i >= 20 && i <= 31) && !(i >= 50 && i <= 61) && !(i >= 63 && i <= 74);
+  const window = exportedWindow('1h', to, 60, (i) => present(i) || i === 62);
+  window.points[62] = { ...window.points[62], cpu: 4, memory: 12, temperature: 34 };
+  const model = sparkline(window, 'cpu', 80, to - 8 * DAY);
+  assert.equal(model.empty, false);
+  assert.deepEqual(model.scale.ticks, [0, 5, 10]);
+  assert.equal(model.lines.length, 3);
+  assert.equal(model.dots.length, 1);
+  assert.equal(model.gaps.length, 3);
+  const xs = (d) => [...d.matchAll(/[ML]([\d.]+),/g)].map(([, x]) => Number(x));
+  for (const gap of model.gaps) {
+    assert.ok(gap.x1 > gap.x0);
+    for (const line of model.lines)
+      assert.ok(
+        xs(line).every((x) => x <= gap.x0 || x >= gap.x1),
+        'no line point falls inside a gap',
+      );
+  }
+  assert.ok(model.dots[0].x > model.gaps[1].x0 && model.dots[0].x < model.gaps[2].x1);
+  // Every mark stays inside the box the page stretches.
+  for (const line of model.lines)
+    for (const [, x, y] of line.matchAll(/[ML]([\d.]+),([\d.]+)/g)) {
+      assert.ok(Number(x) >= 0 && Number(x) <= SPARK_WIDTH);
+      assert.ok(Number(y) >= 0 && Number(y) <= SPARK_HEIGHT);
+    }
+  // Each run's fill is the same line closed down to the bottom of the scale.
+  assert.equal(model.areas.length, model.lines.length);
+  model.areas.forEach((area, i) => {
+    assert.ok(area.startsWith(model.lines[i]));
+    assert.match(area.slice(model.lines[i].length), /^L[\d.]+,37L[\d.]+,37Z$/);
+  });
+  assert.equal(model.baseline, SPARK_HEIGHT - 3);
+  assert.equal(model.warn, null, 'only temperature has a warning line');
+});
+
+test('time before the archive began is not a sparkline gap', () => {
+  const to = Date.UTC(2026, 9, 24, 20, 43, 30);
+  // An archive that began 20 minutes into the hour: the first third of the slices is empty.
+  const window = exportedWindow('1h', to, 60, (i) => i >= 32);
+  const firstAt = window.points[32].at - 20_000;
+  assert.equal(sparkline(window, 'cpu', 80, firstAt).gaps.length, 0);
+  assert.equal(sparkline(window, 'cpu', 80).gaps.length, 1, 'without firstAt it would be a gap');
+});
+
+test('the temperature sparkline draws the warning level once its scale stretches to it', () => {
+  const to = Date.UTC(2026, 9, 24, 20, 43, 30);
+  const calm = sparkline(exportedWindow('1h', to, 60), 'temperature', 80);
+  assert.equal(calm.warn, null);
+  assert.equal(calm.warnY, null);
+  const warm = exportedWindow(
+    '1h',
+    to,
+    60,
+    () => true,
+    (i) => 36 + (i % 5),
+  );
+  const model = sparkline(warm, 'temperature', 80);
+  assert.equal(model.warn, 80);
+  assert.ok(model.warnY > 0 && model.warnY < model.baseline);
+  assert.ok(model.scale.max >= 80);
+  assert.match(
+    sparkCaption('temperature', model, '19:43–20:43'),
+    /^19:43–\u206020:43 · peak\s70\.0\s°C · scale\s\d+\s°C–\u2060\d+\s°C · dashed\sline:\s80\.0\s°C\swarning$/,
+  );
+  assert.equal(
+    sparkLabel('temperature', model, 'last hour to 20:43'),
+    `Temperature, last hour to 20:43: average ${METRIC_SPECS.temperature.format(warm.temperature.mean)}, peak 70.0${NBSP}°C. Warning level 80.0${NBSP}°C.`,
+  );
+});
+
+test('sparkline words: period, peak and scale shown; average, peak and gaps spoken', () => {
+  const to = Date.UTC(2026, 9, 24, 20, 43, 30);
+  const window = exportedWindow('1h', to, 60, (i) => i < 20 || i > 31);
+  const model = sparkline(window, 'cpu', 80, to - DAY);
+  const caption = sparkCaption('cpu', model, '19:43–20:43');
+  // No-break spaces and a word joiner after each dash: lines break only between the parts.
+  assert.equal(caption, `19:43–${WJ}20:43 · peak${NBSP}6.0% · scale${NBSP}0%–${WJ}10%`);
+  assert.equal(
+    sparkLabel('cpu', model, 'last hour to 20:43'),
+    `CPU, last hour to 20:43: average ${formatPercent(window.cpu.mean)}, peak 6.0%. 1 gap without readings.`,
+  );
+  const none = sparkline({ ...window, memory: null }, 'memory', 80);
+  assert.equal(none.empty, true);
+  assert.deepEqual(
+    [none.lines, none.areas, none.dots, none.gaps, none.warnY],
+    [[], [], [], [], null],
+  );
+  assert.equal(sparkCaption('memory', none, '19:43–20:43'), `19:43–${WJ}20:43 · no${NBSP}readings`);
+  assert.equal(
+    sparkLabel('memory', none, 'last hour to 20:43'),
+    'Memory, last hour to 20:43: no readings.',
+  );
+  const waiting = sparkline(null, 'cpu', 80);
+  assert.equal(sparkCaption('cpu', waiting, null), 'Waiting for history.');
+  assert.equal(sparkLabel('cpu', waiting, null), 'CPU: waiting for history.');
 });
 
 test('the pointer picks the closest drawn point', () => {
@@ -208,12 +403,13 @@ test('summary and sample-count sentences do not infer uptime from a nominal cade
   assert.match(summarySentence('cpu', '7d', null, format), /no readings/);
   for (const count of [1260, 1404, 1440]) {
     const text = sampleCountSentence(count);
-    assert.ok(text.startsWith(`${count.toLocaleString('en-GB')} archived samples`));
+    assert.ok(text.startsWith(`${count.toLocaleString('en-GB')} archived readings`));
     assert.match(text, /this count is not an uptime measurement/);
-    assert.doesNotMatch(text, /%|minutes in this period have/);
+    assert.doesNotMatch(text, /%|minutes in this period have|samples/);
   }
-  assert.match(sampleCountSentence(1), /^1 archived sample in/);
-  assert.equal(sampleCountSentence(0), 'No archived samples in this period.');
+  assert.match(sampleCountSentence(1), /^1 archived reading in/);
+  assert.match(sampleCountSentence(24944), /^24,944 archived readings in/);
+  assert.equal(sampleCountSentence(0), 'No archived readings in this period.');
 });
 
 test('spring clock-change ticks are unique and ordered when a missing hour normalizes forward', () => {
@@ -261,4 +457,189 @@ test('status verdicts do not call missing core readings quiet, and alarms keep p
     describeMachine({ ...partial, live: { ...partial.live, cpuPercent: 90 } }, 1000).verdict,
     'Working hard.',
   );
+  assert.match(
+    describeMachine(hot, 1000).detail,
+    /^Core 0 is at 82\.0\s°C, above the 80\.0\s°C warning/,
+  );
+  assert.deepEqual(readingStates(hot), { cpu: false, memory: false, temperature: true });
+  assert.deepEqual(
+    readingStates({ ...data, live: { ...data.live, cpuPercent: 80, memory: { percent: 90 } } }),
+    { cpu: true, memory: true, temperature: false },
+  );
+});
+
+test('numbers follow one en-GB convention whatever the browser language', () => {
+  assert.equal(formatPercent(0), '0%');
+  assert.equal(formatPercent(100), '100%');
+  assert.equal(formatPercent(12.34), '12.3%');
+  assert.equal(formatPercent(99.96), '100%', 'never "100.0%" next to "100%"');
+  assert.equal(formatPercent(0.04), '0%');
+  assert.equal(formatPercent(0.06), '0.1%');
+  assert.equal(formatTemperature(28), `28.0${NBSP}°C`);
+  assert.equal(formatTemperature(41.56), `41.6${NBSP}°C`);
+  assert.equal(formatLoad(0.08), '0.08');
+  assert.equal(formatLoad(1234.5), '1,234.50');
+  assert.equal(formatCount(24944), '24,944');
+  assert.deepEqual(formatBytes(0), { value: '0', unit: 'MiB' });
+  assert.deepEqual(formatBytes(1_002_000_000), { value: '956', unit: 'MiB' });
+  assert.deepEqual(formatBytes(1023.4 * 1024 ** 2), { value: '1,023', unit: 'MiB' });
+  // 1023.6 MiB would round to "1,024 MiB"; it is 1.0 GiB instead.
+  assert.deepEqual(formatBytes(1023.6 * 1024 ** 2), { value: '1.0', unit: 'GiB' });
+  assert.deepEqual(formatBytes(6_800_000_000), { value: '6.3', unit: 'GiB' });
+  assert.equal(formatSize(8 * 1024 ** 3), `8.0${NBSP}GiB`);
+  assert.equal(formatSize(4000 * 1024 ** 3), `4,000.0${NBSP}GiB`);
+  assert.equal(plural(1, 'gap'), '1 gap');
+  assert.equal(plural(2, 'gap'), '2 gaps');
+  assert.equal(plural(0, 'runnable task'), '0 runnable tasks');
+  assert.equal(plural(6, 'logical CPU'), '6 logical CPUs');
+  assert.equal(plural(24944, 'reading'), '24,944 readings');
+  assert.equal(describeAge(1000 * 1000), '17 minutes ago');
+  assert.equal(describeAge(65 * 1000), '1 minute ago');
+});
+
+test('coverage sentences describe elapsed time without readings, with real plurals', () => {
+  const base = {
+    observedFrom: 1,
+    observedMs: 7 * DAY,
+    coveragePercent: 17.3,
+    missingMs: 5 * DAY + 19 * HOUR,
+    gapCount: 1,
+  };
+  assert.equal(
+    coverageSentence(base, '21 Dec, 19:45'),
+    `Over the last 7${NBSP}d 0${NBSP}h (since 21 Dec, 19:45), about 5${NBSP}d 19${NBSP}h had no readings, beyond the 90-second allowance after each reading. 1 gap over 3.5 minutes.`,
+  );
+  assert.match(coverageSentence({ ...base, gapCount: 4 }, 'x'), /\. 4 gaps over 3\.5 minutes\.$/);
+  assert.equal(
+    coverageSentence({ ...base, missingMs: 10_000, gapCount: 0 }, 'x'),
+    `Over the last 7${NBSP}d 0${NBSP}h (since x), readings covered all of it, allowing 90 seconds after each reading. No gaps over 3.5 minutes.`,
+  );
+  assert.equal(coverageSentence(undefined, ''), 'No archived readings yet.');
+  assert.equal(
+    coverageSentence({ ...base, coveragePercent: null }, ''),
+    'First reading archived; waiting for elapsed monitoring time.',
+  );
+});
+
+test('the URL fragment carries only a known period and metric, and round-trips', () => {
+  assert.deepEqual(parseViewState('#7d/temperature'), { window: '7d', metric: 'temperature' });
+  assert.deepEqual(parseViewState('#all/cpu'), { window: 'all', metric: 'cpu' });
+  assert.deepEqual(parseViewState('#365d'), { window: '365d', metric: null });
+  assert.deepEqual(parseViewState('#memory'), { window: null, metric: 'memory' });
+  for (const hash of [
+    '',
+    '#',
+    '#main',
+    '#readings-title',
+    '#7d/bogus',
+    '#1y/cpu',
+    '#7D/cpu',
+    '#7d/cpu/extra',
+    '#/cpu',
+    '#cpu/7d',
+    '#7d%2Fcpu',
+    '#constructor',
+    '#__proto__/cpu',
+    null,
+    undefined,
+  ])
+    assert.equal(parseViewState(hash), null, String(hash));
+  for (const { key } of [
+    { key: '1h' },
+    { key: '24h' },
+    { key: '30d' },
+    { key: '365d' },
+    { key: 'all' },
+  ])
+    for (const metric of ['cpu', 'memory', 'temperature'])
+      assert.deepEqual(parseViewState(viewStateHash(key, metric)), { window: key, metric });
+  assert.equal(viewStateHash('7d', 'temperature'), '#7d/temperature');
+  assert.equal(viewStateHash(null, 'memory'), '#memory');
+  // A shared period the archive does not cover yet is simply not offered.
+  const young = { firstAt: Date.UTC(2026, 9, 24), lastAt: Date.UTC(2026, 10, 3) };
+  assert.equal(availableWindows(young).includes(parseViewState('#365d/cpu').window), false);
+  assert.equal(defaultWindow(availableWindows(young)), '24h');
+});
+
+test('keyboard steps report the drawn gaps they jump over, in either direction', () => {
+  const gaps = [
+    { from: 100, to: 400 },
+    { from: 900, to: 1000 },
+  ];
+  assert.equal(gapBetween(gaps, 50, 90), 0);
+  assert.equal(gapBetween(gaps, 100, 400), 300);
+  assert.equal(gapBetween(gaps, 400, 100), 300);
+  assert.equal(gapBetween(gaps, 0, 2000), 400);
+  assert.equal(gapBetween(gaps, 150, 2000), 100, 'a gap only partly crossed is not counted');
+  assert.equal(gapBetween([], 0, 10), 0);
+});
+
+test('the status chip and tab title share one vocabulary for every state', () => {
+  const data = {
+    thermalWarnC: 80,
+    live: { temperatures: [{ label: 'Package id 0', celsius: 41.56 }] },
+  };
+  const hot = { ...data, live: { temperatures: [{ label: 'Core 1', celsius: 80 }] } };
+  const live = statusChip('live', data);
+  assert.deepEqual(live, {
+    state: 'live',
+    text: `Live · 41.6${NBSP}°C`,
+    temperature: `41.6${NBSP}°C`,
+  });
+  assert.equal(pageTitle(live, 'All quiet.'), `41.6${NBSP}°C · All quiet · optimon`);
+  const burning = statusChip('live', hot);
+  assert.equal(burning.state, 'hot');
+  assert.equal(burning.text, `Hot · 80.0${NBSP}°C`);
+  assert.equal(pageTitle(burning, 'Running hot.'), `80.0${NBSP}°C · Running hot · optimon`);
+  const noSensors = statusChip('live', { ...data, live: { temperatures: [] } });
+  assert.deepEqual(noSensors, { state: 'live', text: 'Live', temperature: null });
+  assert.equal(
+    pageTitle(noSensors, 'Some readings unavailable.'),
+    'Some readings unavailable · optimon',
+  );
+  for (const [state, text] of [
+    ['stale', 'Stale'],
+    ['reconnecting', 'Reconnecting'],
+    ['offline', 'Unreachable'],
+    ['unavailable', 'No readings'],
+  ]) {
+    // Old readings never lend the chip a temperature.
+    const chip = statusChip(state, hot);
+    assert.deepEqual(chip, { state, text, temperature: null });
+    assert.equal(pageTitle(chip, 'Whatever the verdict says.'), `${text} · optimon`);
+  }
+  const loading = statusChip('loading');
+  assert.equal(loading.text, 'Loading');
+  assert.equal(pageTitle(loading, 'optimon'), 'optimon: live readings from a home server');
+  assert.equal(statusChip('toString').state, 'loading', 'unknown states fall back to loading');
+});
+
+test('the temperature bar spans 0 °C to 100 °C and marks the warning level it is given', () => {
+  assert.deepEqual(temperatureBar(46, 80), {
+    value: 46,
+    valueText: `46.0${NBSP}°C`,
+    warnAt: 80,
+  });
+  // The mark follows the published warning level; nothing assumes 80 °C.
+  assert.equal(temperatureBar(46, 72.5).warnAt, 72.5);
+  // A hot reading fills the bar past the mark instead of stopping at it.
+  assert.equal(temperatureBar(82, 80).value, 82);
+  // Beyond either end the bar is full or empty, and the words keep the real reading.
+  assert.deepEqual(
+    [temperatureBar(104.6, 80).value, temperatureBar(104.6, 80).valueText],
+    [100, `104.6${NBSP}°C`],
+  );
+  assert.deepEqual(
+    [temperatureBar(-3, 80).value, temperatureBar(-3, 80).valueText],
+    [0, `-3.0${NBSP}°C`],
+  );
+  // Both ends of the scale can carry the mark; a level off the scale has none.
+  assert.equal(temperatureBar(46, 100).warnAt, 100);
+  assert.equal(temperatureBar(46, 0).warnAt, 0);
+  assert.equal(temperatureBar(46, 120).warnAt, null);
+  assert.equal(temperatureBar(46, null).warnAt, null);
+  assert.equal(temperatureBar(46, Number.NaN).warnAt, null);
+  // No reading, no bar: an empty bar would announce 0 °C.
+  for (const missing of [null, undefined, Number.NaN])
+    assert.equal(temperatureBar(missing, 80), null);
 });

@@ -2,21 +2,7 @@
 .fallback-status {
   padding-block: 4.5rem 3.5rem;
 }
-.eyebrow {
-  color: var(--quiet);
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  font-size: 0.9375rem;
-  margin-bottom: 1.5rem;
-}
-.status-dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  background: var(--warn);
-  border-radius: 50%;
-  flex: none;
-}
+/* The status chip, headings and reading labels come from the dashboard stylesheet. */
 .fallback-status h1 {
   max-width: 15ch;
   margin-bottom: 1.5rem;
@@ -48,7 +34,8 @@
 .retry-button:hover {
   background: var(--wash);
 }
-.retry-button:disabled {
+/* Busy, but still focusable: a disabled button would drop keyboard focus to the page. */
+.retry-button[aria-disabled='true'] {
   cursor: wait;
   color: var(--quiet);
   border-color: var(--rule);
@@ -83,8 +70,6 @@
   min-width: 0;
 }
 .offline-grid dt {
-  color: var(--quiet);
-  font-size: 0.9375rem;
   margin-bottom: 0.375rem;
 }
 .offline-grid dd {
@@ -92,15 +77,12 @@
   font-weight: 600;
   letter-spacing: -0.02em;
 }
-.offline-grid .sample-note {
+.offline-grid .reading-note {
   color: var(--quiet);
   font-size: 0.875rem;
   margin-top: 0.375rem;
   font-weight: 400;
   letter-spacing: 0;
-}
-.fallback-details h2 {
-  font-size: 1.1875rem;
 }
 .fallback-details p {
   color: var(--quiet);
@@ -109,12 +91,6 @@
 @media (max-width: 639px) {
   .fallback-status {
     padding-block: 3rem;
-  }
-  .masthead {
-    flex-wrap: wrap;
-  }
-  .masthead .plain-link {
-    font-size: 0.875rem;
   }
   .offline-grid {
     grid-template-columns: 1fr;
@@ -130,7 +106,7 @@
   .offline-grid dt {
     margin: 0;
   }
-  .offline-grid .sample-note {
+  .offline-grid .reading-note {
     grid-column: 1 / -1;
     margin: 0;
   }

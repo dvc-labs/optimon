@@ -10,19 +10,42 @@ async function client(t, fetcher) {
   const destinations = [];
   let next = 0;
   const element = (id) => {
-    if (!elements.has(id))
+    if (!elements.has(id)) {
+      let text = '';
       elements.set(id, {
         hidden: true,
         disabled: false,
-        textContent: '',
         innerHTML: '',
+        writes: [],
+        closed: 0,
+        attributes: new Map(),
         listeners: new Map(),
+        // Every write to a live region can be spoken, so the fake counts them.
+        get textContent() {
+          return text;
+        },
+        set textContent(value) {
+          text = value;
+          this.writes.push(value);
+        },
+        setAttribute(name, value) {
+          this.attributes.set(name, String(value));
+        },
+        removeAttribute(name) {
+          this.attributes.delete(name);
+        },
+        getAttribute(name) {
+          return this.attributes.get(name) ?? null;
+        },
         addEventListener(name, fn) {
           this.listeners.set(name, fn);
         },
         showModal() {},
-        close() {},
+        close() {
+          this.closed++;
+        },
       });
+    }
     return elements.get(id);
   };
   const document = {
@@ -113,7 +136,10 @@ test('the fallback client bounds requests, avoids overlapping checks and stops w
   const pending = ui.check();
   await ui.check();
   assert.equal(calls, 1);
-  assert.equal(ui.element('retry').disabled, true);
+  // Busy, but still focusable: disabling the focused button would send focus to the page.
+  assert.equal(ui.element('retry').disabled, false);
+  assert.equal(ui.element('retry').getAttribute('aria-disabled'), 'true');
+  assert.equal(ui.element('retry').textContent, 'Checking…');
   assert.ok([...ui.scheduled.values()].some((timer) => timer.ms === 8000));
   ui.document.hidden = true;
   ui.listeners.get('visibilitychange')();
@@ -132,7 +158,46 @@ test('failed recovery checks show a safe message and keep the retry available', 
   });
   await ui.check();
   assert.equal(ui.element('retry').disabled, false);
+  assert.equal(ui.element('retry').getAttribute('aria-disabled'), null);
+  assert.equal(ui.element('retry').textContent, 'Check again');
   assert.ok(ui.element('retry-status').textContent.includes('Checking again in 30 seconds'));
   assert.ok(!ui.element('retry-status').textContent.includes('private-network-detail'));
   assert.ok([...ui.scheduled.values()].some((timer) => timer.ms === 30_000));
+});
+
+test('automatic checks never disable the focused button and repeat no unchanged announcement', async (t) => {
+  const ui = await client(
+    t,
+    async () => new Response('{"status":{"state":"stale","ageSeconds":900},"data":{"schema":1}}'),
+  );
+  const status = ui.element('retry-status');
+  const retry = ui.element('retry');
+  for (let i = 0; i < 3; i++) {
+    const automatic = [...ui.scheduled].find(([, timer]) => timer.ms === 30_000);
+    ui.scheduled.delete(automatic[0]);
+    await automatic[1].fn();
+    assert.equal(retry.disabled, false);
+    assert.equal(retry.getAttribute('aria-disabled'), null);
+  }
+  assert.deepEqual(status.writes, [
+    'Checking automatically every 30 seconds.',
+    'No fresh readings yet. Checking again in 30 seconds.',
+  ]);
+  assert.equal(retry.innerHTML, '', 'the button text is plain text, without a ↗ arrow');
+  assert.equal(retry.textContent, 'Check again');
+});
+
+test('only a click that starts and ends on the backdrop closes the fallback privacy dialog', async (t) => {
+  const ui = await client(t, async () => new Response('{}'));
+  const dialog = ui.element('privacy-dialog');
+  const inside = ui.element('privacy-title');
+  const fire = (name, target) => dialog.listeners.get(name)({ target });
+  fire('pointerdown', inside);
+  fire('click', dialog);
+  fire('pointerdown', inside);
+  fire('click', inside);
+  assert.equal(dialog.closed, 0);
+  fire('pointerdown', dialog);
+  fire('click', dialog);
+  assert.equal(dialog.closed, 1);
 });
