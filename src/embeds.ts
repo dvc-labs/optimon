@@ -483,7 +483,7 @@ export function historyEmbed(history: HistorySummary): EmbedBuilder {
   embed.setDescription(
     `${plural(history.count, READING)} in this window.\n` +
       '24 equal time buckets, oldest → newest; `·` means no reading. ' +
-      'Graph scale: 0–100% or 0–100 °C (higher temperatures saturate the graph).',
+      `Graph scale: 0–100% or 0–100${NBSP}°C (higher temperatures saturate the graph).`,
   );
   function field(name: string, summary: MetricSummary | null, format: (v: number) => string) {
     embed.addFields({
@@ -640,7 +640,7 @@ export function diagnosticsEmbed(
           `Channel post failures: ${failures.join(' · ')}`,
           `Report channel: ${channelText(data.channel)}`,
           `Thermal alerts: ${config.thermalAlerts ? `On · ${formatTemperature(THERMAL_WARN_C)} warning / ${formatTemperature(THERMAL_RECOVER_C)} recovery` : STATES.off}`,
-          `Disk alerts: ${!config.diskAlerts ? STATES.off : !config.diskPath ? 'Inactive (no disk mount)' : `On · ${DISK_WARN_PERCENT}% warning / ${DISK_RECOVER_PERCENT}% recovery`}`,
+          `Disk alerts: ${!config.diskAlerts ? STATES.off : !config.diskPath ? 'Inactive (no disk mount)' : `On · ${formatPercent(DISK_WARN_PERCENT)} warning / ${formatPercent(DISK_RECOVER_PERCENT)} recovery`}`,
           `Alert mentions: ${config.alertRoleId ? `<@&${config.alertRoleId}> on warnings` : STATES.off}`,
         ].join('\n'),
       },
@@ -783,8 +783,8 @@ export function diskEmbed(event: ThermalEvent, snapshot: Snapshot, config: Confi
   )
     .setDescription(
       event === 'hot'
-        ? `Root filesystem use on **${config.hostName}** reached at least **${DISK_WARN_PERCENT}%** in two background readings in a row.`
-        : `Root filesystem use on **${config.hostName}** stayed at or below **${DISK_RECOVER_PERCENT}%** in two background readings in a row.`,
+        ? `Root filesystem use on **${config.hostName}** reached at least **${formatPercent(DISK_WARN_PERCENT)}** in two background readings in a row.`
+        : `Root filesystem use on **${config.hostName}** stayed at or below **${formatPercent(DISK_RECOVER_PERCENT)}** in two background readings in a row.`,
     )
     .addFields(
       {
@@ -823,8 +823,8 @@ export function alertText(
     ? formatPercent(snapshot.disk.percent)
     : STATES.notReported.toLowerCase();
   return event === 'hot'
-    ? `Warning: ${host} root filesystem ${used} used, at or above the ${DISK_WARN_PERCENT}% warning level for two readings in a row.`
-    : `Recovered: ${host} root filesystem back at ${used} used, at or below ${DISK_RECOVER_PERCENT}%.`;
+    ? `Warning: ${host} root filesystem ${used} used, at or above the ${formatPercent(DISK_WARN_PERCENT)} warning level for two readings in a row.`
+    : `Recovered: ${host} root filesystem back at ${used} used, at or below ${formatPercent(DISK_RECOVER_PERCENT)}.`;
 }
 
 // Replies for refused, waiting and failed commands. Grey means "not now", red means "broken".

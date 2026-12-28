@@ -347,6 +347,76 @@ test('stats lead with short inline readings and name the hottest sensor that set
   assert.ok(!result.fields.some((item) => item.name === 'Not reported'));
 });
 
+test('readings that round to 0 or 100 and sizes near 1 GiB print what the dashboard prints', () => {
+  const MIB = 1024 ** 2;
+  const edge = snapshot({
+    cpuPercent: 99.96,
+    memory: { total: 8 * 1024 ** 3, used: 3 * MIB, available: 8189 * MIB, percent: 0.04 },
+    swap: { total: 4 * 1024 ** 3, free: 3 * 1024 ** 3, used: 1023.4 * MIB, percent: 24.98 },
+    cpuDetails: {
+      iowaitPercent: 0.04,
+      stealPercent: 0,
+      perCore: [
+        { id: 0, percent: 99.96 },
+        { id: 1, percent: 99.94 },
+      ],
+    },
+    disk: { total: 2048 * MIB, used: 1023.5 * MIB, available: 1024.5 * MIB, percent: 49.98 },
+  });
+  const result = statsEmbed(edge, config()).toJSON();
+  assert.equal(field(result, 'CPU'), '100%');
+  assert.equal(field(result, 'Memory'), '0% used');
+  assert.equal(
+    plain(field(result, 'Memory and swap')),
+    'Memory: 3 MiB of 8.0 GiB used · 8.0 GiB available\nSwap: 1,023 MiB of 4.0 GiB used (25.0%)',
+  );
+  assert.equal(
+    plain(field(result, 'Root filesystem')),
+    '50.0% of usable space used · 1.0 GiB used · 1.0 GiB available',
+  );
+  const detail = plain(field(result, 'CPU detail'));
+  assert.match(detail, /I\/O wait 0% · steal 0%/);
+  assert.match(detail, /^CPU 0 +100% +Package 31\.0 °C$/m);
+  assert.match(detail, /^CPU 1 +99\.9%$/m);
+  assert.equal(
+    plain(field(vibeEmbed(edge, config()).toJSON(), 'The actual readings')),
+    'CPU: 100%\nMemory: 0% used\nHottest CPU sensor: 31.0 °C · Package',
+  );
+  const history = historyEmbed(
+    historySummary({
+      cpu: { count: 3, min: 0.04, mean: 50, max: 99.96, graph: '▁'.repeat(24) },
+    }),
+  ).toJSON();
+  assert.match(
+    field(history, 'CPU'),
+    /Min \*\*0%\*\* · average \*\*50\.0%\*\* · peak \*\*100%\*\*/,
+  );
+  const previous = historySummary({
+    cpu: { count: 1, min: 0, mean: 99.96, max: 99.96, graph: '' },
+  });
+  const current = historySummary({ cpu: { count: 1, min: 0, mean: 0.04, max: 0.04, graph: '' } });
+  assert.equal(
+    plain(field(comparisonEmbed({ current, previous }).toJSON(), 'CPU')),
+    '100% → 0% · Δ \u221299.9 percentage points',
+  );
+});
+
+test('spans round once, straight to minutes, and never group days', () => {
+  const gap = {
+    lastSeenAt: at - DAY,
+    resumedAt: at - DAY + 269_500,
+    durationMs: 4 * 60_000 + 29_500,
+  };
+  const result = outagesEmbed(
+    window(7, { coveragePercent: 99.9, gapCount: 1, missingMs: 89_500, recentGaps: [gap] }),
+  ).toJSON();
+  // Rounding to seconds first turned 4 min 29.5 s into "5 min" and 89.5 s into "2 min".
+  assert.match(plain(field(result, 'Gap 1 of 1')), / · about 4 min missing$/);
+  assert.match(plain(field(result, 'Monitoring coverage')), / · about 1 min missing · /);
+  const old = snapshot({ hostUptime: (1000 * 24 + 5) * 3600 });
+  assert.equal(plain(field(statsEmbed(old, config()).toJSON(), 'Host uptime')), '1000 d 5 h');
+});
+
 test('stats colour, server mood, thermal notices and diagnostics share the alert thresholds', () => {
   const hot = snapshot({ temperatures: [{ label: 'Package id 0', celsius: THERMAL_WARN_C }] });
   const below = snapshot({
@@ -466,7 +536,7 @@ test('owner diagnostics group status into sections and count each failed channel
   ).toJSON();
   assert.match(
     field(mounted, 'Reports and alerts'),
-    /Disk alerts: On · 90% warning \/ 85% recovery/,
+    /Disk alerts: On · 90\.0% warning \/ 85\.0% recovery/,
   );
   assert.match(
     field(mounted, 'Reports and alerts'),
@@ -611,6 +681,7 @@ test('history uses readings, counts with separators and an honest empty state', 
   const result = historyEmbed(one).toJSON();
   assert.equal(result.title, 'History · last hour');
   assert.match(result.description, /^1 reading in this window\./);
+  assert.match(result.description, /Graph scale: 0–100% or 0–100\u00a0°C \(/);
   assert.match(
     field(result, 'CPU'),
     /Min \*\*5\.0%\*\* · average \*\*5\.0%\*\* · peak \*\*5\.0%\*\*\n1 reading$/,
@@ -772,6 +843,11 @@ test('alerts start with Warning or Recovered and carry a plain-text line for not
   });
   const disk = diskEmbed('hot', full, config({ ALERT_ROLE_ID: '444444444444444444' })).toJSON();
   assert.equal(disk.title, 'Warning · Disk space');
+  assert.match(disk.description, /reached at least \*\*90\.0%\*\* in two background readings/);
+  assert.match(
+    diskEmbed('recovered', full, cfg).toJSON().description,
+    /stayed at or below \*\*85\.0%\*\* in two background readings/,
+  );
   assert.equal(
     plain(field(disk, 'Root filesystem')),
     '91.0% of usable space used · 91.0 GiB used · 9.0 GiB available',
@@ -787,11 +863,11 @@ test('alerts start with Warning or Recovered and carry a plain-text line for not
   );
   assert.equal(
     alertText('disk', 'hot', full, cfg),
-    'Warning: optiplex root filesystem 91.0% used, at or above the 90% warning level for two readings in a row.',
+    'Warning: optiplex root filesystem 91.0% used, at or above the 90.0% warning level for two readings in a row.',
   );
   assert.equal(
     alertText('disk', 'recovered', full, cfg),
-    'Recovered: optiplex root filesystem back at 91.0% used, at or below 85%.',
+    'Recovered: optiplex root filesystem back at 91.0% used, at or below 85.0%.',
   );
 });
 

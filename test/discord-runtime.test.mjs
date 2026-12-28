@@ -281,7 +281,7 @@ test('disk warnings use the same text and mention rules', async (t) => {
   const warning = f.sent.at(-1);
   assert.equal(warning.embed.title, 'Warning · Disk space');
   assert.deepEqual(warning.alert, {
-    text: 'Warning: optiplex root filesystem 92.0% used, at or above the 90% warning level for two readings in a row.',
+    text: 'Warning: optiplex root filesystem 92.0% used, at or above the 90.0% warning level for two readings in a row.',
     mention: true,
   });
 });
@@ -382,4 +382,21 @@ test('the Discord activity uses the shared labels and number formats', async (t)
   await f.runtime.start();
   await f.runtime.discordReady();
   assert.equal(f.activities.at(-1), 'optiplex · 31.0\u00a0°C · CPU 5.0% · Memory 12.5%');
+});
+
+test('the Discord activity rounds 0 and 100 the way the dashboard does', async (t) => {
+  const f = await fixture(t, {
+    reading: () => ({
+      cpuPercent: 99.96,
+      memory: {
+        total: 8 * 1024 ** 3,
+        used: 3 * 1024 ** 2,
+        available: 8 * 1024 ** 3,
+        percent: 0.04,
+      },
+    }),
+  });
+  await f.runtime.start();
+  await f.runtime.discordReady();
+  assert.equal(f.activities.at(-1), 'optiplex · 31.0\u00a0°C · CPU 100% · Memory 0%');
 });

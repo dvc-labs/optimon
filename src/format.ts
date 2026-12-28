@@ -1,8 +1,8 @@
 /**
  * One fixed locale for every number Optimon prints in Discord, so a reading looks the same for
- * every viewer and matches the dashboard: en-GB grouping ("24,944"), one decimal for
- * temperatures and percentages, two for load, MiB below 1 GiB and GiB with one decimal above.
- * Discord <t:…> timestamps already follow each viewer's own language and time zone.
+ * every viewer and matches the dashboard (web/chart-model.js): en-GB grouping ("24,944"), one
+ * decimal for temperatures and percentages, two for load, whole MiB below 1 GiB and GiB with one
+ * decimal above. Discord <t:…> timestamps follow each viewer's own language and time zone.
  */
 export const LOCALE = 'en-GB';
 /** Keeps a figure and its unit on one line ("45.0 °C", "7.6 GiB", "5 d 18 h"). */
@@ -39,10 +39,14 @@ export function plural(count: number, singular: string, pluralForm = `${singular
   return `${formatCount(count)} ${count === 1 ? singular : pluralForm}`;
 }
 
-/** One decimal, except exactly 0 and 100: "0%", "16.5%", "100%". */
+/**
+ * One decimal, except where the rounded value is 0 or 100: "0%", "16.5%", "99.9%", "100%". The
+ * rounded text decides, as on the dashboard, so 99.96 prints "100%" and 0.04 prints "0%", never
+ * "100.0%" or "0.0%". Thresholds keep their decimal: 90 prints "90.0%", like "80.0 °C".
+ */
 export function formatPercent(value: number): string {
-  if (value === 0 || value === 100) return `${whole.format(value)}%`;
-  return `${signed(oneDecimal.format(value), value)}%`;
+  const text = signed(oneDecimal.format(value), value);
+  return `${text === '0.0' ? '0' : text === '100.0' ? '100' : text}%`;
 }
 
 /** One decimal with a no-break space before the unit: "45.0 °C". */
@@ -72,18 +76,21 @@ export function formatDelta(value: number): string {
 }
 
 /**
- * The dashboard's span format: "5 d 18 h", "4 h 12 min", "12 min". Spans round to the nearest
- * minute; less than a minute reads "under a minute" and nothing at all reads "none".
+ * The dashboard's span format: "5 d 18 h", "4 h 12 min", "12 min". Spans round once, straight
+ * to the nearest minute, and days are not grouped ("1000 d"), as on the dashboard. Discord adds
+ * words where the dashboard prints no span: under a minute reads "under a minute" and nothing at
+ * all reads "none".
  */
 export function formatSpan(ms: number): string {
   const seconds = Math.round(ms / 1000);
   if (!Number.isFinite(seconds) || seconds <= 0) return 'none';
   if (seconds < 60) return 'under a minute';
-  const minutes = Math.round(seconds / 60);
+  // Rounding to seconds first would turn 4 min 29.5 s into "5 min"; the dashboard says "4 min".
+  const minutes = Math.round(ms / 60_000);
   const days = Math.floor(minutes / 1440);
   const hours = Math.floor((minutes % 1440) / 60);
   const rest = minutes % 60;
-  if (days) return `${formatCount(days)}${NBSP}d ${hours}${NBSP}h`;
+  if (days) return `${days}${NBSP}d ${hours}${NBSP}h`;
   if (hours) return `${hours}${NBSP}h ${rest}${NBSP}min`;
   return `${rest}${NBSP}min`;
 }
