@@ -134,15 +134,19 @@ test('every embed has the shared footer, a timestamp and Discord-valid field len
 });
 
 test('every embed stays within Discord limits in its largest form', () => {
-  const cfg = config({
-    HOST_NAME: 'h'.repeat(64),
-    DASHBOARD_PUBLIC_URL: 'https://dashboard.test',
-    HEARTBEAT_URL: 'https://example.invalid/fixture',
-    HOST_DISK_PATH: '/host-metrics/disk',
-    ALERT_ROLE_ID: '444444444444444444',
-    STATS_INTERVAL_MINUTES: '1440',
-    AUDIT_RETENTION_DAYS: '3650',
-  });
+  // The report interval is fixed at 60 minutes and the environment cannot change it, so set a
+  // day-long interval on the object to keep the longest schedule wording within the limits.
+  const cfg = {
+    ...config({
+      HOST_NAME: 'h'.repeat(64),
+      DASHBOARD_PUBLIC_URL: 'https://dashboard.test',
+      HEARTBEAT_URL: 'https://example.invalid/fixture',
+      HOST_DISK_PATH: '/host-metrics/disk',
+      ALERT_ROLE_ID: '444444444444444444',
+      AUDIT_RETENTION_DAYS: '3650',
+    }),
+    intervalMinutes: 1440,
+  };
   const temperatures = Array.from({ length: 12 }, (_, i) => ({
     label: `${i ? `Core ${i}` : 'Package id 0'} ${'x'.repeat(50)}`.slice(0, 64),
     celsius: 99.9 + i,
@@ -776,7 +780,8 @@ test('about and help follow the configuration: host name, cadence, pause end and
     field(disk, 'How monitoring works'),
     /Sampling, thermal alerts, disk alerts and the external heartbeat continue during a report pause/,
   );
-  const about = aboutEmbed(config({ HOST_NAME: 'lab-box', STATS_INTERVAL_MINUTES: '1' })).toJSON();
+  // Only the config object can hold a one-minute interval; it keeps the singular wording tested.
+  const about = aboutEmbed({ ...config({ HOST_NAME: 'lab-box' }), intervalMinutes: 1 }).toJSON();
   assert.match(about.description, /companion for \*\*lab-box\*\*/);
   assert.doesNotMatch(about.description, /optiplex/);
   assert.match(field(about, 'Scheduled reports'), /^Every minute in <#\d+>$/);
@@ -953,10 +958,30 @@ test('pause and resume replies match what keeps running and whether anything was
   );
   assert.equal(resumedEmbed(config(), true).toJSON().title, 'Scheduled reports resumed');
   assert.match(
-    resumedEmbed(config({ STATS_INTERVAL_MINUTES: '1' }), true).toJSON().description,
+    resumedEmbed({ ...config(), intervalMinutes: 1 }, true).toJSON().description,
     /post every minute again/,
   );
   const notPaused = resumedEmbed(config(), false).toJSON();
   assert.equal(notPaused.title, 'Reports were not paused');
   assert.match(notPaused.description, /already post every 60 minutes/);
+});
+
+test('the real configuration always reports every 60 minutes, whatever a leftover setting says', () => {
+  for (const leftover of [
+    {},
+    { STATS_INTERVAL_MINUTES: '1' },
+    { STATS_INTERVAL_MINUTES: '1440' },
+  ]) {
+    const cfg = config(leftover);
+    assert.equal(cfg.intervalMinutes, 60);
+    assert.equal(
+      field(aboutEmbed(cfg).toJSON(), 'Scheduled reports'),
+      `Every 60 minutes in <#${cfg.channelId}>`,
+    );
+    assert.match(
+      resumedEmbed(cfg, true).toJSON().description,
+      /^Reports post every 60 minutes again,/,
+    );
+    assert.match(resumedEmbed(cfg, false).toJSON().description, /already post every 60 minutes\./);
+  }
 });
