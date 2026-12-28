@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import {
   ApplicationCommand,
   ApplicationCommandType,
@@ -8,7 +9,12 @@ import {
   MessageFlags,
   PermissionFlagsBits,
 } from 'discord.js';
-import { commandDefinitions, registerCommands, handleCommand } from '../dist/commands.js';
+import {
+  commandDefinitions,
+  registerCommands,
+  handleCommand,
+  OWNER_PREFIX,
+} from '../dist/commands.js';
 import { STATUS_COLORS } from '../dist/embeds.js';
 import { Cooldown, ReportControls } from '../dist/controls.js';
 import { MetricsCache } from '../dist/monitoring.js';
@@ -99,9 +105,14 @@ test('command registration exposes a bounded set of options and defaults owner c
   );
   const ownerNames = ['diagnostics', 'snapshot', 'pause', 'resume', 'audit'];
   for (const definition of definitions) {
-    if (ownerNames.includes(definition.name))
+    assert.ok(definition.description.length <= 100, definition.name);
+    if (ownerNames.includes(definition.name)) {
       assert.equal(definition.default_member_permissions, '0');
-    else assert.equal(definition.default_member_permissions, undefined);
+      assert.ok(definition.description.startsWith(OWNER_PREFIX), definition.name);
+    } else {
+      assert.equal(definition.default_member_permissions, undefined);
+      assert.ok(!definition.description.includes('Owner'), definition.name);
+    }
     assert.ok(
       !definition.options.some((option) => option.type === 1 || option.type === 2),
       'all commands must be directly invokable without a subcommand or group',
@@ -115,6 +126,45 @@ test('command registration exposes a bounded set of options and defaults owner c
     hours.choices.map((choice) => choice.value),
     [1, 6, 24, 168, 720, 8760],
   );
+});
+
+test('owner commands are not registered without ADMIN_ID, and earlier ones are retired', async () => {
+  const names = commandDefinitions({ owner: false }).map((command) => command.name);
+  assert.deepEqual(names, [
+    'about',
+    'stats',
+    'uptime',
+    'outages',
+    'history',
+    'compare',
+    'ping',
+    'vibe',
+    'help',
+  ]);
+  const guildId = config().guildId;
+  const registered = new Map([
+    ['owner', { id: 'owner', name: 'diagnostics', type: ApplicationCommandType.ChatInput }],
+    ['legacy', { id: 'legacy', name: 'optiplex', type: ApplicationCommandType.ChatInput }],
+    ['context', { id: 'context', name: 'audit', type: ApplicationCommandType.User }],
+  ]);
+  const created = [];
+  const deleted = [];
+  await registerCommands(
+    {
+      fetch: async () => registered,
+      create: async (definition) => {
+        created.push(definition.name);
+      },
+      delete: async (id) => {
+        assert.equal(created.length, 9, 'replacements first');
+        deleted.push(id);
+      },
+    },
+    guildId,
+    { owner: false },
+  );
+  assert.deepEqual(created, names);
+  assert.deepEqual(deleted, ['owner', 'legacy'], 'other command types are left alone');
 });
 
 test('registration retires only the old slash-command groups and is safe to repeat', async () => {
@@ -382,4 +432,31 @@ test('unknown commands are ignored instead of acknowledging another handler’s 
   const { context, interaction, events } = harness();
   assert.equal(await handleCommand(interaction('another-bot-command'), context), false);
   assert.deepEqual(events, []);
+});
+
+test('the README command tables match the picker descriptions and mark every owner command', async () => {
+  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+  const section = readme.slice(readme.indexOf('## Commands'), readme.indexOf('## Setup'));
+  const owner = section.indexOf('### Owner-only commands');
+  assert.ok(owner > 0);
+  const rows = (text) =>
+    new Map(
+      [...text.matchAll(/^\| `\/([a-z-]+)[^`]*` \| (.+) \|$/gm)].map((match) => [
+        match[1],
+        match[2],
+      ]),
+    );
+  const publicRows = rows(section.slice(0, owner));
+  const ownerRows = rows(section.slice(owner));
+  for (const command of commandDefinitions().map((definition) => definition.toJSON())) {
+    const isOwner = command.default_member_permissions === '0';
+    const table = isOwner ? ownerRows : publicRows;
+    const row = table.get(command.name);
+    assert.ok(row, `/${command.name} is in the ${isOwner ? 'owner-only' : 'public'} table`);
+    assert.ok(
+      row.startsWith(command.description.replace(OWNER_PREFIX, '')),
+      `/${command.name}: "${row}" starts with the picker text`,
+    );
+  }
+  assert.equal(publicRows.size + ownerRows.size, commandDefinitions().length);
 });

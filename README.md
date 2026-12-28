@@ -27,20 +27,33 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 
 | Command | What it does |
 | --- | --- |
-| `/about` | Bot version, features and reporting schedule. |
-| `/stats` | Host snapshot, including swap usage. |
-| `/uptime` | Host/bot uptimes, boot/start times and 7/30-day monitoring coverage. |
-| `/outages days:7` | Recent monitoring gaps and sample coverage over 7 or 30 days. |
-| `/history hours:1` | CPU, RAM and temperature trends: 1h, 6h, 24h, 7d, 30d or 365d. |
-| `/compare hours:24` | Compare averages and recorded coverage with the preceding window. |
-| `/ping` | Discord heartbeat and API acknowledgement latency. |
-| `/vibe` | The tiny Dell's current mood, based on actual readings. |
-| `/help` | A command and sampling guide. |
-| `/diagnostics` | Private resources, storage, report delivery, dashboard export health and Discord session status. |
-| `/snapshot` | Post a snapshot to the configured reporting channel now. |
-| `/pause minutes:60` | Pause scheduled reports for 5–1440 minutes; default `60`. |
-| `/resume` | Resume reports at the next normal reporting tick. |
-| `/audit limit:10` | Owner-only execution times, user IDs and outcomes; up to 20 records. |
+| `/about` | About Optimon: version, features and the report schedule. |
+| `/stats` | Live CPU, memory, swap, load, temperatures, disk and per-CPU detail. |
+| `/uptime` | Host and monitor uptimes, boot time and 7/30-day monitoring coverage. |
+| `/outages days:7` | Recent monitoring gaps, with 7/30-day coverage. Choose 7 or 30 days. |
+| `/history hours:1` | CPU, memory and temperature trends over a chosen window. Choices: 1, 6 or 24 hours, or 7, 30 or 365 days. |
+| `/compare hours:24` | Compare a window with the window just before it. Same choices as `/history`. |
+| `/ping` | Discord gateway and API latency. |
+| `/vibe` | A playful take on the current readings. |
+| `/help` | Commands, sampling and alerts, as a private reply. |
+
+### Owner-only commands
+
+All replies are private.
+
+| Command | What it does |
+| --- | --- |
+| `/diagnostics` | Bot resources, storage, delivery and Discord session status. |
+| `/snapshot` | Post a host snapshot to the report channel now. At most once a minute. |
+| `/pause minutes:60` | Pause scheduled reports; sampling and alerts continue. 5–1440 minutes, default `60`; a restart clears the pause. |
+| `/resume` | Resume scheduled reports at their usual cadence. |
+| `/audit limit:10` | Recent command records with users and outcomes. Up to 20 records. |
+
+Owner-only commands are registered only when `ADMIN_ID` is set; with a blank
+`ADMIN_ID` they are removed from the server. Optimon runs one only for that user in the
+configured server, whatever Discord shows. By default Discord shows them only to members
+with Administrator, so the owner must be a server admin or be granted these commands under
+**Server Settings → Integrations → Optimon**. Other admins see them too, but are refused.
 
 ## Setup
 

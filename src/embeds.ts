@@ -365,15 +365,16 @@ export function helpEmbed(config: Config): EmbedBuilder {
         ].join('\n'),
       },
     );
-  embed.addFields({
-    name: 'Owner only · private replies',
-    value: [
-      '`/diagnostics` — resources, storage, delivery and Discord session status.',
-      '`/audit` — recent command records with users and outcomes.',
-      '`/snapshot` — post a host snapshot to the report channel now.',
-      '`/pause` / `/resume` — pause or resume scheduled reports.',
-    ].join('\n'),
-  });
+  if (config.adminId)
+    embed.addFields({
+      name: 'Owner only · private replies',
+      value: [
+        '`/diagnostics` — resources, storage, delivery and Discord session status.',
+        '`/audit` — recent command records with users and outcomes.',
+        '`/snapshot` — post a host snapshot to the report channel now.',
+        '`/pause` / `/resume` — pause or resume scheduled reports.',
+      ].join('\n'),
+    });
   embed.addFields({
     name: 'How monitoring works',
     value: [

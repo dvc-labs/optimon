@@ -36,23 +36,26 @@ import type { ExternalHeartbeatStatus } from './heartbeat.js';
 import type { ExportStatus } from './dashboard-publisher.js';
 import type { ConnectionStatus } from './discord-connection.js';
 
+/** Picker descriptions; the README command table mirrors them. */
 const PUBLIC_COMMANDS = [
-  ['about', 'About the Optimon bot and its version.'],
-  ['stats', 'Current host CPU, RAM, swap and temperatures.'],
-  ['uptime', 'Host and bot uptimes, with estimated start times.'],
-  ['outages', 'Recent gaps in recorded monitoring, with 7/30-day coverage.'],
-  ['history', 'Recorded CPU, RAM and temperature trends.'],
-  ['compare', 'Compare two consecutive recorded time windows.'],
-  ['ping', 'Measure this bot’s connection to Discord.'],
-  ['vibe', 'Ask how the tiny Dell is feeling.'],
-  ['help', 'Commands, sampling and owner controls.'],
+  ['about', 'About Optimon: version, features and the report schedule.'],
+  ['stats', 'Live CPU, memory, swap, load, temperatures, disk and per-CPU detail.'],
+  ['uptime', 'Host and monitor uptimes, boot time and 7/30-day monitoring coverage.'],
+  ['outages', 'Recent monitoring gaps, with 7/30-day coverage.'],
+  ['history', 'CPU, memory and temperature trends over a chosen window.'],
+  ['compare', 'Compare a window with the window just before it.'],
+  ['ping', 'Discord gateway and API latency.'],
+  ['vibe', 'A playful take on the current readings.'],
+  ['help', 'Commands, sampling and alerts, as a private reply.'],
 ] as const;
+/** The picker shows the same "Owner only" marker as the README and /help. */
+export const OWNER_PREFIX = 'Owner only · ';
 const OWNER_COMMANDS = [
-  ['diagnostics', 'Private bot resource and reporting diagnostics.'],
-  ['snapshot', 'Post a snapshot to the configured reporting channel.'],
-  ['pause', 'Temporarily pause scheduled reports; thermal alerts continue.'],
-  ['resume', 'Resume scheduled reports at their usual cadence.'],
-  ['audit', 'Private timestamped command execution log.'],
+  ['diagnostics', `${OWNER_PREFIX}Bot resources, storage, delivery and Discord session status.`],
+  ['snapshot', `${OWNER_PREFIX}Post a host snapshot to the report channel now.`],
+  ['pause', `${OWNER_PREFIX}Pause scheduled reports; sampling and alerts continue.`],
+  ['resume', `${OWNER_PREFIX}Resume scheduled reports at their usual cadence.`],
+  ['audit', `${OWNER_PREFIX}Recent command records with users and outcomes.`],
 ] as const;
 type CommandName = (typeof PUBLIC_COMMANDS)[number][0] | (typeof OWNER_COMMANDS)[number][0];
 const ownerNames = new Set<string>(OWNER_COMMANDS.map(([name]) => name));
@@ -63,8 +66,10 @@ export function isKnownCommand(name: string): boolean {
   return commandNames.has(name);
 }
 
-export function commandDefinitions(): SlashCommandBuilder[] {
-  return [...PUBLIC_COMMANDS, ...OWNER_COMMANDS].map(([name, description]) => {
+/** Owner commands are left out entirely when no owner is configured. */
+export function commandDefinitions(options: { owner?: boolean } = {}): SlashCommandBuilder[] {
+  const owner = options.owner ?? true;
+  return [...PUBLIC_COMMANDS, ...(owner ? OWNER_COMMANDS : [])].map(([name, description]) => {
     const command = new SlashCommandBuilder()
       .setName(name)
       .setDescription(description)
@@ -116,9 +121,11 @@ export function commandDefinitions(): SlashCommandBuilder[] {
 export async function registerCommands(
   manager: ApplicationCommandManager,
   guildId: string,
+  options: { owner?: boolean } = {},
 ): Promise<void> {
+  const owner = options.owner ?? true;
   const registered = await manager.fetch({ guildId });
-  for (const command of commandDefinitions()) {
+  for (const command of commandDefinitions({ owner })) {
     const current = [...registered.values()].find(
       (item) => item.type === ApplicationCommandType.ChatInput && item.name === command.name,
     );
@@ -137,10 +144,14 @@ export async function registerCommands(
     )
       await manager.create(definition, guildId);
   }
-  // Retire only our old slash-command groups after all replacements are registered.
-  // Fetching through this application manager scopes cleanup to this bot and guild.
+  // Retire only our old slash-command groups after all replacements are registered, and owner
+  // commands once ADMIN_ID is blank. Fetching through this application manager scopes cleanup to
+  // this bot and guild.
   for (const command of registered.values()) {
-    if (command.type === ApplicationCommandType.ChatInput && legacyNames.has(command.name)) {
+    if (
+      command.type === ApplicationCommandType.ChatInput &&
+      (legacyNames.has(command.name) || (!owner && ownerNames.has(command.name)))
+    ) {
       await manager.delete(command.id, guildId);
     }
   }

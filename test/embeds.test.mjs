@@ -677,6 +677,9 @@ test('about and help follow the configuration: host name, cadence, pause end and
     /Sampling and thermal alerts continue during a report pause/,
   );
   assert.equal(field(owner, 'Dashboard'), '[Live readings and history](https://dashboard.test/)');
+  const publicOnly = helpEmbed(config({ ADMIN_ID: '' })).toJSON();
+  assert.ok(!publicOnly.fields.some((item) => item.name.startsWith('Owner')));
+  assert.ok(!JSON.stringify(publicOnly).includes('/diagnostics'));
   const disk = helpEmbed(
     config({ HOST_DISK_PATH: '/host-metrics/disk', HEARTBEAT_URL: 'https://example.invalid/x' }),
   ).toJSON();
