@@ -140,7 +140,7 @@ test('Discord unavailable at boot never blocks durable samples, public exports o
   const f = await fixture(t, {
     options: {
       publisher: {
-        publish: async (value) => {
+        publishLive: async (value) => {
           published.push(value);
         },
       },
@@ -627,7 +627,7 @@ test('public exporting receives host readings, and export failure does not stop 
   const f = await fixture(t, {
     options: {
       publisher: {
-        publish: async (value) => {
+        publishLive: async (value) => {
           published.push(value);
           throw new Error('export failed');
         },
@@ -644,7 +644,7 @@ test('public exporting receives host readings, and export failure does not stop 
   assert.equal(published.length, 2);
 });
 
-test('a slow public export never delays the heartbeat or Discord activity on a running monitor', async (t) => {
+test('a slow public history export never delays the next sample, the heartbeat or Discord activity', async (t) => {
   let pings = 0;
   const heartbeat = new ExternalHeartbeat('https://example.invalid/fixture', async () => {
     pings++;
@@ -652,14 +652,18 @@ test('a slow public export never delays the heartbeat or Discord activity on a r
   });
   const entered = deferred();
   const release = deferred();
-  let slow = false;
+  let exports = 0;
+  let live = 0;
   const f = await fixture(t, {
     config: { HEARTBEAT_URL: 'https://example.invalid/fixture' },
     options: {
       heartbeat,
       publisher: {
-        publish: async () => {
-          if (slow) {
+        publishLive: async () => {
+          live++;
+        },
+        publishHistory: async () => {
+          if (++exports === 2) {
             entered.resolve();
             await release.promise;
           }
@@ -668,16 +672,41 @@ test('a slow public export never delays the heartbeat or Discord activity on a r
     },
   });
   await boot(f);
-  slow = true;
   f.advance();
-  const sampling = f.runtime.sample();
-  try {
-    await entered.promise;
-    for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(pings, 2, 'heartbeat must not wait for the archive query behind the export');
-    assert.ok(f.events.includes('activity'));
-  } finally {
-    release.resolve();
+  await f.runtime.sample();
+  await entered.promise;
+  for (let i = 0; i < 2; i++) {
+    f.advance();
+    await f.runtime.sample();
   }
-  await sampling;
+  assert.equal(live, 4, 'every sample still writes the live projection');
+  assert.equal(exports, 2, 'one history export at a time; a stuck one is not stacked');
+  assert.equal(pings, 4, 'the heartbeat does not wait for the archive query behind the export');
+  assert.ok(f.events.includes('activity'));
+  assert.equal(f.runtime.healthy, true);
+  release.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  f.advance();
+  await f.runtime.sample();
+  assert.equal(exports, 3, 'the next sample may start a new export once the slow one settles');
+});
+
+test('a failed history export is logged without failing the sample', async (t) => {
+  const f = await fixture(t, {
+    options: {
+      publisher: {
+        publishLive: async () => {},
+        publishHistory: async () => {
+          throw Object.assign(new Error('private archive path'), { name: 'ArchiveQueryTimeout' });
+        },
+      },
+    },
+  });
+  await boot(f);
+  await new Promise((resolve) => setImmediate(resolve));
+  const failure = f.logs.find((entry) => entry.event === 'dashboard_export_failed');
+  assert.equal(failure.export, 'history');
+  assert.equal(failure.name, 'ArchiveQueryTimeout');
+  assert.ok(!JSON.stringify(f.logs).includes('private archive path'));
+  assert.equal(f.runtime.healthy, true);
 });

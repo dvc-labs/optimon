@@ -60,6 +60,7 @@ export class MonitorRuntime {
   private shutdown: Promise<void> | null = null;
   private nextAuditCleanup = 0;
   private readonly now: () => number;
+  private historyExport: Promise<void> | null = null;
   private stopSamples: (() => void) | null = null;
   private stopReports: (() => void) | null = null;
 
@@ -222,9 +223,11 @@ export class MonitorRuntime {
     } catch (error) {
       this.logger('metric_archive_write_failed', safeError(error));
     }
-    // Start the public export now so the page stays fresh, but never make thermal alerts or the
-    // external heartbeat wait for a slow archive query. It is awaited (and cannot reject) below.
-    const exported = this.exportPublic(snapshot);
+    // Start the live projection now and await it last. The history export runs in the
+    // background: a slow archive query cannot delay thermal alerts, the external heartbeat or
+    // the next sample.
+    const live = this.exportLive(snapshot);
+    this.exportHistory();
     if (this.now() >= this.nextAuditCleanup) {
       try {
         const removed = this.options.telemetry.pruneCommands(
@@ -268,7 +271,7 @@ export class MonitorRuntime {
       }
     }
     await this.pingHeartbeat(snapshot);
-    await exported;
+    await live;
     this.lastSampleAt = snapshot.capturedAt.getTime();
   }
 
@@ -302,13 +305,26 @@ export class MonitorRuntime {
     }
   }
 
-  private async exportPublic(snapshot: Snapshot): Promise<void> {
+  private async exportLive(snapshot: Snapshot): Promise<void> {
     if (!this.options.publisher) return;
     try {
-      await this.options.publisher.publish(snapshot);
+      await this.options.publisher.publishLive(snapshot);
     } catch (error) {
-      this.logger('dashboard_export_failed', safeError(error));
+      this.logger('dashboard_export_failed', { export: 'live', ...safeError(error) });
     }
+  }
+
+  private exportHistory(): void {
+    const publisher = this.options.publisher;
+    if (!publisher?.publishHistory || this.historyExport) return;
+    this.historyExport = this.track(
+      publisher.publishHistory().catch((error: unknown) => {
+        if (!this.stopping)
+          this.logger('dashboard_export_failed', { export: 'history', ...safeError(error) });
+      }),
+    ).finally(() => {
+      this.historyExport = null;
+    });
   }
 
   postScheduled(): Promise<void> {

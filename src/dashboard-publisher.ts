@@ -16,9 +16,15 @@ import { THERMAL_RECOVER_C, THERMAL_WARN_C } from './monitoring.js';
 import { VERSION } from './version.js';
 
 export interface SnapshotPublisher {
-  publish(snapshot: Snapshot): Promise<void>;
+  /** Writes the small live projection. It never waits for the archive. */
+  publishLive(snapshot: Snapshot): Promise<void>;
+  /** Refreshes the public history when it is due; concurrent calls share one export. */
+  publishHistory?(): Promise<void>;
   status?(): ExportStatus;
 }
+/** First retry after a failed history export; each further failure doubles the wait. */
+export const HISTORY_RETRY_MS = 60_000;
+export const HISTORY_RETRY_MAX_MS = 15 * 60_000;
 export interface ExportStatus {
   liveHealthy: boolean | null;
   historyHealthy: boolean | null;
@@ -29,7 +35,9 @@ export interface ExportStatus {
 }
 
 export class DashboardPublisher implements SnapshotPublisher {
-  private nextHistory = 0;
+  private nextHistory: number | null = null;
+  private historyFailuresInRow = 0;
+  private historyTask: Promise<void> | null = null;
   private health: ExportStatus = {
     liveHealthy: null,
     historyHealthy: null,
@@ -42,11 +50,13 @@ export class DashboardPublisher implements SnapshotPublisher {
     private readonly directory: string,
     private readonly readHistory: () => Promise<PublicHistory>,
     private readonly now: () => number = Date.now,
+    // Intervals use elapsed time, so a wall-clock step back cannot postpone the next export.
+    private readonly monotonic: () => number = () => performance.now(),
   ) {}
   status(): ExportStatus {
     return { ...this.health };
   }
-  async publish(snapshot: Snapshot): Promise<void> {
+  async publishLive(snapshot: Snapshot): Promise<void> {
     // Explicit selection is the privacy boundary. No Config, TelemetryStatus, audit or environment spread.
     try {
       const data: PublicData = parsePublicData({
@@ -97,19 +107,32 @@ export class DashboardPublisher implements SnapshotPublisher {
       this.health.liveFailures++;
       throw error;
     }
-    if (this.now() >= this.nextHistory) {
-      // Publish live data first. A failed/slow archive query cannot hide a fresh host snapshot.
-      try {
-        const history = parsePublicHistory(await this.readHistory());
-        await this.write('history.json', history);
-        this.nextHistory = this.now() + PUBLIC_HISTORY_MS;
-        this.health.historyHealthy = true;
-        this.health.lastHistoryAt = this.now();
-      } catch (error) {
-        this.health.historyHealthy = false;
-        this.health.historyFailures++;
-        throw error;
-      }
+  }
+  publishHistory(): Promise<void> {
+    if (this.historyTask) return this.historyTask;
+    if (this.nextHistory !== null && this.monotonic() < this.nextHistory) return Promise.resolve();
+    this.historyTask = this.exportHistory().finally(() => {
+      this.historyTask = null;
+    });
+    return this.historyTask;
+  }
+  private async exportHistory(): Promise<void> {
+    try {
+      const history = parsePublicHistory(await this.readHistory());
+      await this.write('history.json', history);
+      this.historyFailuresInRow = 0;
+      this.nextHistory = this.monotonic() + PUBLIC_HISTORY_MS;
+      this.health.historyHealthy = true;
+      this.health.lastHistoryAt = this.now();
+    } catch (error) {
+      // Back off instead of re-running a failing archive query on every sample.
+      this.historyFailuresInRow++;
+      this.nextHistory =
+        this.monotonic() +
+        Math.min(HISTORY_RETRY_MAX_MS, HISTORY_RETRY_MS * 2 ** (this.historyFailuresInRow - 1));
+      this.health.historyHealthy = false;
+      this.health.historyFailures++;
+      throw error;
     }
   }
   private async write(name: string, data: PublicData | PublicHistory): Promise<void> {

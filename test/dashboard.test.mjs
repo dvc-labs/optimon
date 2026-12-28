@@ -21,6 +21,11 @@ import { createDashboard } from '../dist/dashboard-server.js';
 import { loadDashboardConfig } from '../dist/dashboard-config.js';
 import { snapshot } from './fixtures.mjs';
 
+// The bot writes the two halves separately so a sample never waits for the archive; tests run both.
+async function publish(publisher, sample) {
+  await publisher.publishLive(sample);
+  await publisher.publishHistory();
+}
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'optiplex-public-'));
   const dataPath = join(directory, 'public');
@@ -30,6 +35,7 @@ async function fixture(t) {
   const publisher = new DashboardPublisher(
     dataPath,
     async () => queryDashboard(store.db, now),
+    () => now,
     () => now,
   );
   const sample = () => snapshot({ capturedAt: new Date(now) });
@@ -80,7 +86,7 @@ test('public projection excludes audit IDs, credentials, addresses and unknown n
     startedAt: f.now(),
   });
   f.store.recordMetrics([{ at: f.now(), cpu: 10, memory: 20, temperature: 30 }]);
-  await f.publisher.publish({
+  await publish(f.publisher, {
     ...f.sample(),
     token: 'private-token',
     address: '192.168.1.184',
@@ -137,36 +143,37 @@ test('failed first history read retries on the next sample, while live exports a
       return queryDashboard(f.store.db, f.now());
     },
     f.now,
+    f.now,
   );
-  await assert.rejects(publisher.publish(f.sample()), /cold archive/);
+  await assert.rejects(publish(publisher, f.sample()), /cold archive/);
   assert.equal(publisher.status().liveHealthy, true);
   assert.equal(publisher.status().historyHealthy, false);
   assert.equal(publisher.status().historyFailures, 1);
   assert.ok((await readFile(join(f.dataPath, 'metrics.json'), 'utf8')).includes('"schema":1'));
   f.advance(60_000);
-  await publisher.publish(f.sample());
+  await publish(publisher, f.sample());
   assert.equal(attempts, 2);
   assert.equal(publisher.status().historyHealthy, true);
   assert.equal(publisher.status().lastHistoryAt, f.now());
   assert.ok(await readFile(join(f.dataPath, 'history.json'), 'utf8'));
   f.advance(60_000);
-  await publisher.publish(f.sample());
+  await publish(publisher, f.sample());
   assert.equal(attempts, 2, 'five-minute cadence begins only after a successful export');
 });
 
 test('failed history file promotion retries without waiting five minutes; live validation failures are counted too', async (t) => {
   const f = await fixture(t);
   await mkdir(join(f.dataPath, 'history.json'), { recursive: true });
-  await assert.rejects(f.publisher.publish(f.sample()));
+  await assert.rejects(publish(f.publisher, f.sample()));
   assert.equal(f.publisher.status().historyFailures, 1);
   await rm(join(f.dataPath, 'history.json'), { recursive: true });
   f.advance(60_000);
-  await f.publisher.publish(f.sample());
+  await publish(f.publisher, f.sample());
   assert.equal(f.publisher.status().historyHealthy, true);
-  await assert.rejects(f.publisher.publish({ ...f.sample(), cpuPercent: 101 }));
+  await assert.rejects(publish(f.publisher, { ...f.sample(), cpuPercent: 101 }));
   assert.equal(f.publisher.status().liveFailures, 1);
   assert.equal(f.publisher.status().liveHealthy, false);
-  await f.publisher.publish(f.sample());
+  await publish(f.publisher, f.sample());
   assert.equal(f.publisher.status().liveHealthy, true);
 });
 test('public archive keeps bounded chart points, missing buckets and all-time data older than a year', async (t) => {
@@ -278,7 +285,7 @@ test('window aggregates come from the bucket reads, match a direct scan and read
 test('the export keeps exactly the CPU sensor labels the public validator accepts', async (t) => {
   const f = await fixture(t);
   const labels = ['Package id 0', 'Core 3', 'temp1', 'Composite', 'Core 0 extra', 'nvme temp1'];
-  await f.publisher.publish({
+  await f.publisher.publishLive({
     ...f.sample(),
     temperatures: labels.map((label, index) => ({ label, celsius: 30 + index })),
   });
@@ -316,7 +323,7 @@ test('drift-tolerant time coverage survives publication, validation and the publ
       temperature: null,
     })),
   );
-  await f.publisher.publish(f.sample());
+  await publish(f.publisher, f.sample());
   const { url } = await serve(t, f);
   const response = await fetch(`${url}/api/history`);
   assert.equal(response.status, 200);
@@ -334,32 +341,104 @@ test('drift-tolerant time coverage survives publication, validation and the publ
   assert.equal(all.count, 101, 'all-null samples still establish that monitoring ran');
   assert.equal(all.cpu, null, 'coverage never invents actual sensor measurements');
 });
-test('repeated history failures retry each sample and still publish current live readings', async (t) => {
+test('repeated history failures back off up to fifteen minutes while live readings stay current', async (t) => {
   const f = await fixture(t);
+  let calls = 0;
+  let failing = true;
+  const p = new DashboardPublisher(
+    f.dataPath,
+    async () => {
+      calls++;
+      if (failing) throw new Error('archive unavailable');
+      return queryDashboard(f.store.db, f.now());
+    },
+    f.now,
+    f.now,
+  );
+  const minute = async () => {
+    f.advance(60_000);
+    await p.publishLive(f.sample());
+    await p.publishHistory().catch(() => {});
+    assert.equal(
+      JSON.parse(await readFile(join(f.dataPath, 'metrics.json'), 'utf8')).live.capturedAt,
+      f.now(),
+      'each sample still publishes its live reading',
+    );
+  };
+  await assert.rejects(publish(p, f.sample()), /archive unavailable/);
+  // Retries wait 1, 2, 4, 8, then 15 minutes (the cap), measured from each failure.
+  const attempts = [];
+  for (let minutes = 1; minutes <= 46; minutes++) {
+    const before = calls;
+    await minute();
+    if (calls > before) attempts.push(minutes);
+  }
+  assert.deepEqual(attempts, [1, 3, 7, 15, 30, 45]);
+  assert.equal(p.status().historyFailures, 7);
+  assert.equal(p.status().historyHealthy, false);
+  failing = false;
+  for (let minutes = 47; minutes <= 60; minutes++) await minute();
+  assert.equal(p.status().historyHealthy, true, 'the capped retry recovers on its own');
+  const recovered = calls;
+  for (let minutes = 0; minutes < 4; minutes++) await minute();
+  assert.equal(calls, recovered, 'success returns to the five-minute cadence');
+  await minute();
+  assert.equal(calls, recovered + 1);
+});
+
+test('history export intervals follow elapsed time, so a wall-clock step back does not postpone them', async (t) => {
+  const f = await fixture(t);
+  let wall = f.now();
+  let elapsed = 0;
   let calls = 0;
   const p = new DashboardPublisher(
     f.dataPath,
     async () => {
       calls++;
-      throw new Error('archive unavailable');
+      return queryDashboard(f.store.db, wall);
+    },
+    () => wall,
+    () => elapsed,
+  );
+  await publish(p, f.sample());
+  assert.equal(calls, 1);
+  wall -= 3600_000;
+  elapsed += PUBLIC_HISTORY_MS - 1;
+  await publish(p, f.sample());
+  assert.equal(calls, 1);
+  elapsed += 1;
+  await publish(p, f.sample());
+  assert.equal(calls, 2, 'due after five minutes of elapsed time despite the step back');
+  assert.equal(p.status().lastHistoryAt, wall, 'reported times stay wall-clock times');
+});
+
+test('concurrent history refreshes share one archive query', async (t) => {
+  const f = await fixture(t);
+  let calls = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = new DashboardPublisher(
+    f.dataPath,
+    async () => {
+      calls++;
+      await gate;
+      return queryDashboard(f.store.db, f.now());
     },
     f.now,
+    f.now,
   );
-  await assert.rejects(p.publish(f.sample()));
-  assert.equal(
-    JSON.parse(await readFile(join(f.dataPath, 'metrics.json'), 'utf8')).live.capturedAt,
-    f.now(),
-  );
-  f.advance(60_000);
-  await assert.rejects(p.publish(f.sample()));
-  assert.equal(calls, 2);
-  f.advance(PUBLIC_HISTORY_MS);
-  await assert.rejects(p.publish(f.sample()));
-  assert.equal(calls, 3);
+  const first = p.publishHistory();
+  const second = p.publishHistory();
+  release();
+  await Promise.all([first, second]);
+  assert.equal(calls, 1);
 });
+
 test('HTTP API reconstructs an allowlist and does not serve private files or arbitrary routes', async (t) => {
   const f = await fixture(t);
-  await f.publisher.publish(f.sample());
+  await publish(f.publisher, f.sample());
   const privateId = 'PRIVATE-IDENTIFIER-12345';
   const file = join(f.dataPath, 'metrics.json');
   const raw = JSON.parse(await readFile(file, 'utf8'));
@@ -399,7 +478,7 @@ test('missing exports return 503, retained values become stale, and an invalid e
   const f = await fixture(t);
   const { url } = await serve(t, f);
   assert.equal((await fetch(`${url}/api/metrics`)).status, 503);
-  await f.publisher.publish(f.sample());
+  await publish(f.publisher, f.sample());
   f.advance(5001);
   assert.equal((await (await fetch(`${url}/api/metrics`)).json()).status.state, 'live');
   await writeFile(join(f.dataPath, 'metrics.json'), 'broken');
@@ -410,7 +489,7 @@ test('missing exports return 503, retained values become stale, and an invalid e
 });
 test('oversized or symlinked exports fail without following a path outside the public volume', async (t) => {
   const f = await fixture(t);
-  await f.publisher.publish(f.sample());
+  await publish(f.publisher, f.sample());
   await writeFile(join(f.dataPath, 'metrics.json'), ' '.repeat(PUBLIC_FILE_LIMIT + 1));
   let endpoint = await serve(t, f);
   assert.equal((await fetch(`${endpoint.url}/api/metrics`)).status, 503);
@@ -459,7 +538,7 @@ test('dashboard configuration rejects incomplete TLS and unsafe canonical URLs',
 });
 test('HTTPS and the healthcheck verify the origin certificate hostname and trust chain', async (t) => {
   const f = await fixture(t);
-  await f.publisher.publish(f.sample());
+  await publish(f.publisher, f.sample());
   const cert = join(f.directory, 'cert.pem'),
     key = join(f.directory, 'key.pem');
   const generated = spawnSync(
@@ -565,7 +644,7 @@ test('the healthcheck verifies an IP-literal public URL against the certificate 
   // Since Node 25 an IP address as TLS ServerName throws (DEP0123), so the probe must not send
   // the IP as SNI, yet it still has to reject a certificate that does not name that address.
   const f = await fixture(t);
-  await f.publisher.publish(f.sample());
+  await publish(f.publisher, f.sample());
   const cert = join(f.directory, 'ip-cert.pem'),
     key = join(f.directory, 'ip-key.pem');
   const generated = spawnSync(
@@ -627,7 +706,7 @@ test('the live endpoint stays small and history is fetched separately with a val
   assert.equal((await fetch(`${url}/api/live`)).status, 503);
   assert.equal((await fetch(`${url}/api/history`)).status, 503);
   f.store.recordMetrics([{ at: f.now(), cpu: 10, memory: 20, temperature: 30 }]);
-  await f.publisher.publish(f.sample());
+  await publish(f.publisher, f.sample());
   f.advance(5001);
   const live = await fetch(`${url}/api/live`);
   assert.equal(live.status, 200);
