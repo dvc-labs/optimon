@@ -342,6 +342,23 @@ progress::-moz-progress-bar {
 .reading[data-state='hot'] .value {
   color: var(--warn);
 }
+/* The temperature bar spans 0–100 °C. The script places a mark at the warning level, as a share
+   of the wrapper, which is exactly as wide as the bar. */
+.bar-scale {
+  position: relative;
+  display: block;
+}
+.warn-tick {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  /* Taller than the bar, so it still shows where a hot bar fills past it in the same colour. */
+  height: 10px;
+  translate: -50% -50%;
+  border-radius: 1px;
+  background: var(--warn);
+  box-shadow: 0 0 0 1px var(--paper);
+}
 /* The last hour of a reading, under its context line until the screen is wide enough to give it
    a column of its own. */
 .spark {
@@ -857,6 +874,12 @@ dialog::backdrop {
   }
   .reading[data-state='hot'] progress::-moz-progress-bar {
     background: CanvasText;
+  }
+  .warn-tick {
+    forced-color-adjust: none;
+    height: 12px;
+    background: CanvasText;
+    box-shadow: 0 0 0 1px Canvas;
   }
   /* As specific as the state rules above, and later, so system colours win. */
   .status-chip[data-state] .status-dot {

@@ -7,6 +7,7 @@ let instance = 0;
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const NBSP = '\u00a0';
+const WJ = '\u2060';
 function reading(ageSeconds = 0, overrides = {}) {
   const at = Date.now() - ageSeconds * 1000;
   return {
@@ -605,7 +606,7 @@ test('hot readings are named in words as well as colour', async (t) => {
   );
   assert.equal(
     ui.element('temp-context').textContent,
-    `CPU package, above the 80.0${NBSP}°C warning level.`,
+    `CPU package, above the 80.0${NBSP}°C warning level marked on the 0${NBSP}°C–${WJ}100${NBSP}°C${NBSP}bar.`,
   );
   const [hot, cool] = ui.element('sensor-rows').children;
   assert.equal(hot.dataset.hot, 'true');
@@ -616,6 +617,65 @@ test('hot readings are named in words as well as colour', async (t) => {
   assert.equal(ui.element('status-text').textContent, `Hot · 82.0${NBSP}°C`);
   assert.equal(ui.document.title, `82.0${NBSP}°C · Running hot · optimon`);
   assert.equal(ui.document.body.dataset.hot, 'true');
+});
+
+test('the temperature bar spans 0 °C to 100 °C with a mark at the published warning level', async (t) => {
+  let payload = reading(0, { temperatures: [{ label: 'Package id 0', celsius: 46 }] });
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload),
+  );
+  const bar = ui.element('temp-bar');
+  const tick = ui.element('temp-warn-tick');
+  const scale = `0${NBSP}°C–${WJ}100${NBSP}°C${NBSP}bar`;
+  // 46 °C fills 46% of the bar, not 46/80 of it, and says so in degrees rather than percent.
+  assert.equal(bar.hidden, false);
+  assert.equal(ui.element('temp-scale').hidden, false);
+  assert.equal(bar.value, 46);
+  assert.equal(bar.getAttribute('aria-valuetext'), `46.0${NBSP}°C`);
+  assert.equal(tick.hidden, false);
+  assert.equal(tick.style.left, '80%');
+  assert.equal(
+    ui.element('temp-context').textContent,
+    `CPU package. Warning level 80.0${NBSP}°C, marked on the ${scale}.`,
+  );
+
+  // The mark and the words follow the level the export publishes.
+  payload = reading(0, { temperatures: [{ label: 'Package id 0', celsius: 71 }] });
+  payload.data.thermalWarnC = 70;
+  await ui.poll();
+  assert.equal(bar.value, 71);
+  assert.equal(tick.style.left, '70%');
+  assert.equal(ui.element('row-temperature').dataset.state, 'hot');
+  assert.equal(
+    ui.element('temp-context').textContent,
+    `CPU package, above the 70.0${NBSP}°C warning level marked on the ${scale}.`,
+  );
+
+  // Past the end of the scale the bar is full and the reading keeps its real value.
+  payload = reading(0, { temperatures: [{ label: 'Core 3', celsius: 104.6 }] });
+  await ui.poll();
+  assert.equal(bar.value, 100);
+  assert.equal(bar.getAttribute('aria-valuetext'), `104.6${NBSP}°C`);
+  assert.equal(tick.style.left, '80%');
+
+  // A level off the scale gets no mark, and the words do not mention one.
+  payload = reading(0, { temperatures: [{ label: 'Package id 0', celsius: 46 }] });
+  payload.data.thermalWarnC = 120;
+  await ui.poll();
+  assert.equal(tick.hidden, true);
+  assert.equal(bar.hidden, false);
+  assert.equal(
+    ui.element('temp-context').textContent,
+    `CPU package. Warning level 120.0${NBSP}°C.`,
+  );
+
+  // No sensor, no bar and no mark.
+  payload = reading(0, { temperatures: [] });
+  await ui.poll();
+  assert.equal(bar.hidden, true);
+  assert.equal(ui.element('temp-scale').hidden, true);
+  assert.equal(tick.hidden, true);
+  assert.equal(ui.element('temp-context').textContent, 'No readable sensors.');
 });
 
 test('the status chip and tab title name every state, and the first load is not announced', async (t) => {
@@ -783,6 +843,22 @@ test('the initial page shows dashes without bars, and the skip link targets some
   const bars = [...html.matchAll(/<progress[^>]*>/g)];
   assert.ok(bars.length >= 5);
   for (const [tag] of bars) assert.match(tag, /\shidden[\s>]/);
+  // The temperature bar names its fixed range; its warning mark is drawn, not read out, because
+  // the words beside the bar say where the warning level is.
+  const temperature = html.match(
+    /<span class="bar-scale" id="temp-scale"[^>]*>([\s\S]*?)<\/span>\s*<span id="temp-context">/,
+  );
+  assert.ok(temperature, 'the temperature bar and its mark share a wrapper before the words');
+  assert.match(temperature[0], /^<span class="bar-scale" id="temp-scale" hidden>/);
+  assert.match(
+    temperature[1],
+    /<progress[^>]*\saria-label="Hottest sensor, on a scale from 0 to 100 °C"/,
+  );
+  assert.match(
+    temperature[1],
+    /<span class="warn-tick" id="temp-warn-tick" aria-hidden="true" hidden><\/span>/,
+  );
+  assert.doesNotMatch(html, /share of the warning level/);
   assert.match(html, /class="skip-link" href="#main"/);
   assert.match(html, /<main id="main">/);
   // The link names where it goes, not just the logo letters.
@@ -819,6 +895,29 @@ test('the stylesheet keeps focus rings whole, only column headers sticky and con
     /\[aria-pressed='true'\] \{\s*forced-color-adjust: none;\s*background: Highlight;/,
   );
   assert.match(css, /@media \(max-height: 500px\) \{\s*\.chart \{\s*height: min\(16rem, 70vh\);/);
+});
+
+test('the warning mark sits on the temperature bar in the warning colour and in contrast themes', async () => {
+  const css = await readFile(new URL('../web/dashboard.css', import.meta.url), 'utf8');
+  const rule = (selector, from = css) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return from.match(new RegExp(`(?:^|\\n)\\s*${escaped} \\{([^}]*)\\}`))?.[1] ?? '';
+  };
+  // The wrapper is as wide as the bar, so a percentage from the left lands on the scale.
+  assert.match(rule('.bar-scale'), /position: relative;/);
+  const tick = rule('.warn-tick');
+  assert.match(tick, /position: absolute;/);
+  assert.match(tick, /background: var\(--warn\);/);
+  // Taller than the bar, so it stays visible where a hot bar fills past it in the same colour.
+  assert.match(tick, /height: 10px;/);
+  assert.match(tick, /translate: -50% -50%;/);
+  assert.match(tick, /box-shadow: 0 0 0 1px var\(--paper\);/);
+  const forced = css.slice(css.indexOf('@media (forced-colors: active)'));
+  const contrast = rule('.warn-tick', forced);
+  assert.match(contrast, /forced-color-adjust: none;/);
+  assert.match(contrast, /background: CanvasText;/);
+  assert.match(contrast, /box-shadow: 0 0 0 1px Canvas;/);
+  assert.match(contrast, /height: 12px;/);
 });
 
 test('each reading row draws its last hour: breaks and hatching at gaps, the warning line, words', async (t) => {

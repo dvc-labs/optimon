@@ -38,6 +38,7 @@ import {
   sparkWindow,
   statusChip,
   summarySentence,
+  temperatureBar,
   timeTicks,
   valueScale,
   viewStateHash,
@@ -92,6 +93,22 @@ function setBar(id, value) {
   const bar = $(id);
   bar.hidden = value === null || value === undefined;
   bar.value = value ?? 0;
+}
+
+/**
+ * The temperature bar on its fixed 0 °C–100 °C scale, with a mark at the warning level. The bar
+ * speaks the temperature, not a percentage; the mark is placed through the CSSOM, which the
+ * strict CSP allows, and is hidden when the level is off the scale.
+ */
+function renderTemperatureBar(celsius, warnC) {
+  const bar = temperatureBar(celsius, warnC);
+  $('temp-scale').hidden = !bar;
+  setBar('temp-bar', bar?.value);
+  if (bar) $('temp-bar').setAttribute('aria-valuetext', bar.valueText);
+  const tick = $('temp-warn-tick');
+  tick.hidden = !bar || bar.warnAt === null;
+  if (!tick.hidden) tick.style.left = `${bar.warnAt}%`;
+  return bar;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -259,14 +276,17 @@ function renderLive() {
   );
 
   setValue('temp-value', reading ? formatTenths(reading.celsius) : null);
-  setBar('temp-bar', reading ? Math.min(100, (reading.celsius / data.thermalWarnC) * 100) : null);
+  const bar = renderTemperatureBar(reading?.celsius, data.thermalWarnC);
+  const level = formatTemperature(data.thermalWarnC);
+  // The words say what the orange mark on the bar is, so it never depends on colour alone.
+  const marked = bar?.mark ? ` ${bar.mark}` : '';
   setText(
     'temp-context',
     !reading
       ? 'No readable sensors.'
       : states.temperature
-        ? `${sensorName(reading.label)}, above the ${formatTemperature(data.thermalWarnC)} warning level.`
-        : `${sensorName(reading.label)}. Warning level ${formatTemperature(data.thermalWarnC)}.`,
+        ? `${sensorName(reading.label)}, above the ${level} warning level${marked}.`
+        : `${sensorName(reading.label)}. Warning level ${level}${marked && `,${marked}`}.`,
   );
 
   const load = now.load;

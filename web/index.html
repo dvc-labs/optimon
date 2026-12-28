@@ -147,13 +147,16 @@
               <span id="temp-value">–</span><span class="unit">°C</span>
             </dd>
             <dd class="context">
-              <progress
-                id="temp-bar"
-                value="0"
-                max="100"
-                aria-label="Hottest sensor as a share of the warning level"
-                hidden
-              ></progress>
+              <span class="bar-scale" id="temp-scale" hidden>
+                <progress
+                  id="temp-bar"
+                  value="0"
+                  max="100"
+                  aria-label="Hottest sensor, on a scale from 0 to 100 °C"
+                  hidden
+                ></progress>
+                <span class="warn-tick" id="temp-warn-tick" aria-hidden="true" hidden></span>
+              </span>
               <span id="temp-context"></span>
             </dd>
             <dd class="spark">

@@ -491,6 +491,30 @@ export function sensorName(label) {
   return label.replace(/^Package id 0$/, 'CPU package').replace(/^Package id /, 'CPU package ');
 }
 
+/** The temperature bar in the reading row always spans this range, whatever the warning level. */
+const TEMPERATURE_BAR = { min: 0, max: 100 };
+
+/**
+ * The temperature bar: the reading as a share of 0 °C–100 °C, its words for a screen reader, where
+ * the warning level `warnC` sits on the bar as a share of its width, and the words that say what
+ * that mark is. A level off the scale gets no mark (null). A reading beyond either end fills or
+ * empties the bar; its words keep the real temperature. No reading, no bar: an empty bar would
+ * announce 0 °C.
+ */
+export function temperatureBar(celsius, warnC) {
+  if (!Number.isFinite(celsius)) return null;
+  const { min, max } = TEMPERATURE_BAR;
+  const share = (value) => ((value - min) / (max - min)) * 100;
+  const tick = METRIC_SPECS.temperature.tick;
+  const warnAt = Number.isFinite(warnC) && warnC >= min && warnC <= max ? share(warnC) : null;
+  return {
+    value: Math.min(100, Math.max(0, share(celsius))),
+    valueText: formatTemperature(celsius),
+    warnAt,
+    mark: warnAt === null ? null : `marked on the ${together(`${tick(min)}–${tick(max)} bar`)}`,
+  };
+}
+
 /** Which current readings are past the same thresholds the verdicts use. */
 export function readingStates(data) {
   const reading = hottestReading(data);

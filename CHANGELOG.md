@@ -59,6 +59,10 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
 - The history chart counts a gap from 3.5 minutes without readings, as the
   availability summary does, instead of 2.5 minutes. Gap hatching has at least 3:1
   contrast, and arrow keys in the chart say when a step jumps over a gap.
+- The temperature bar on the dashboard spans 0–100 °C instead of ending at the warning
+  level, and a small orange mark shows the warning level on it. The bar is labelled with
+  its range and gives the temperature as its value text instead of a share of the
+  warning level, and the text beside it says what the mark is.
 
 ### Removed
 

@@ -41,6 +41,7 @@ const {
   sparkline,
   statusChip,
   summarySentence,
+  temperatureBar,
   timeTicks,
   valueScale,
   viewStateHash,
@@ -611,4 +612,36 @@ test('the status chip and tab title share one vocabulary for every state', () =>
   assert.equal(loading.text, 'Loading');
   assert.equal(pageTitle(loading, 'optimon'), 'optimon: live readings from a home server');
   assert.equal(statusChip('toString').state, 'loading', 'unknown states fall back to loading');
+});
+
+test('the temperature bar spans 0 °C to 100 °C and marks the warning level it is given', () => {
+  // The words for the mark keep the scale and "bar" together, so "bar." never wraps alone.
+  assert.deepEqual(temperatureBar(46, 80), {
+    value: 46,
+    valueText: `46.0${NBSP}°C`,
+    warnAt: 80,
+    mark: `marked on the 0${NBSP}°C–${WJ}100${NBSP}°C${NBSP}bar`,
+  });
+  // The mark follows the published warning level; nothing assumes 80 °C.
+  assert.equal(temperatureBar(46, 72.5).warnAt, 72.5);
+  // A hot reading fills the bar past the mark instead of stopping at it.
+  assert.equal(temperatureBar(82, 80).value, 82);
+  // Beyond either end the bar is full or empty, and the words keep the real reading.
+  assert.deepEqual(
+    [temperatureBar(104.6, 80).value, temperatureBar(104.6, 80).valueText],
+    [100, `104.6${NBSP}°C`],
+  );
+  assert.deepEqual(
+    [temperatureBar(-3, 80).value, temperatureBar(-3, 80).valueText],
+    [0, `-3.0${NBSP}°C`],
+  );
+  // Both ends of the scale can carry the mark; a level off the scale has none.
+  assert.equal(temperatureBar(46, 100).warnAt, 100);
+  assert.equal(temperatureBar(46, 0).warnAt, 0);
+  assert.deepEqual([temperatureBar(46, 120).warnAt, temperatureBar(46, 120).mark], [null, null]);
+  assert.equal(temperatureBar(46, null).warnAt, null);
+  assert.equal(temperatureBar(46, Number.NaN).warnAt, null);
+  // No reading, no bar: an empty bar would announce 0 °C.
+  for (const missing of [null, undefined, Number.NaN])
+    assert.equal(temperatureBar(missing, 80), null);
 });
