@@ -88,6 +88,17 @@ Compose reads `DASHBOARD_PUBLIC_URL` and the three host paths while building as 
 while starting the services, so in Coolify enable both **Available at Buildtime** and
 **Available at Runtime** for each of them that you set.
 
+### Discord invite and channel permissions
+
+Invite the bot with the `bot` and `applications.commands` scopes. In the report channel it
+needs **View Channel**, **Send Messages** and **Embed Links** (in a thread, **Send Messages
+in Threads** instead of Send Messages). Slash-command replies keep working without them,
+so a missing permission would quietly stop startup notices, scheduled reports and alerts.
+The bot therefore checks the channel at startup, after each failed post and for
+`/diagnostics`, logs `report_channel_permissions_missing` and shows the result under
+*Report channel* in `/diagnostics`. No other permission is needed, unless alert mentions
+use a role that is not mentionable (see below).
+
 ## Sampling and alerts
 
 Background samples run about once a minute. Interactive commands share a snapshot

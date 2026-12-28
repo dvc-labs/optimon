@@ -286,6 +286,80 @@ test('disk warnings use the same text and mention rules', async (t) => {
   });
 });
 
+test('report-channel permissions are checked at setup, after a failed post and for diagnostics', async (t) => {
+  const f = await fixture(t);
+  let missing = ['Embed Links'];
+  let checks = 0;
+  f.reporter.missingPermissions = async () => {
+    checks++;
+    return missing;
+  };
+  await f.runtime.start();
+  await f.runtime.discordReady();
+  assert.equal(checks, 1, 'checked once at setup');
+  assert.deepEqual(
+    f.logs.find((entry) => entry.event === 'report_channel_permissions_missing').missing,
+    ['Embed Links'],
+  );
+  f.reporter.send = async () => {
+    throw new Error('Missing Permissions');
+  };
+  await f.jobs[1]();
+  assert.equal(checks, 2, 'a failed post re-checks the channel');
+  assert.deepEqual(f.runtime.reports.status().failures, {
+    scheduled: 1,
+    startup: 0,
+    manual: 0,
+    thermal: 0,
+    disk: 0,
+  });
+  missing = [];
+  const request = f.interaction('diagnostics');
+  await f.runtime.dispatch(request);
+  const reports = request.calls[1][1].embeds[0]
+    .toJSON()
+    .fields.find((field) => field.name === 'Reports and alerts').value;
+  assert.match(reports, /Report channel: View Channel, Send Messages and Embed Links granted/);
+  assert.match(reports, /Channel post failures: scheduled 1 · startup 0/);
+});
+
+test('a report channel that cannot be checked shows why in diagnostics, without details', async (t) => {
+  const f = await fixture(t);
+  f.reporter.missingPermissions = async () => {
+    throw Object.assign(new Error('private-fixture-detail'), { name: 'ReportChannelMismatch' });
+  };
+  await f.runtime.start();
+  await f.runtime.discordReady();
+  const request = f.interaction('diagnostics');
+  await f.runtime.dispatch(request);
+  assert.match(
+    request.calls[1][1].embeds[0]
+      .toJSON()
+      .fields.find((field) => field.name === 'Reports and alerts').value,
+    /Report channel: not found as a text channel in this server/,
+  );
+  assert.ok(f.logs.some((entry) => entry.event === 'report_channel_check_failed'));
+  assert.ok(!JSON.stringify(f.logs).includes('private-fixture-detail'));
+});
+
+test('a report-channel check that hangs gives up at the delivery deadline', async (t) => {
+  const f = await fixture(t, { options: { deliveryTimeoutMs: 40 } });
+  f.reporter.missingPermissions = () => new Promise(() => {});
+  await f.runtime.start();
+  await f.runtime.discordReady();
+  assert.equal(f.sent.length, 1, 'the startup notice still goes out after the deadline');
+  const failure = f.logs.find((entry) => entry.event === 'report_channel_check_failed');
+  assert.equal(failure.name, 'DeadlineExceeded');
+  const request = f.interaction('diagnostics');
+  await f.runtime.dispatch(request);
+  assert.match(
+    request.calls[1][1].embeds[0]
+      .toJSON()
+      .fields.find((field) => field.name === 'Reports and alerts').value,
+    /Report channel: could not be checked; see the bot logs/,
+  );
+});
+
 test('a failed startup notice counts once, as a startup failure', async (t) => {
   const f = await fixture(t);
   f.reporter.send = async () => {

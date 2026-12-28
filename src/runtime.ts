@@ -34,7 +34,7 @@ import {
   ThermalWatch,
   type ThermalEvent,
 } from './monitoring.js';
-import type { AlertMessage, BotReporter } from './reporter.js';
+import type { AlertMessage, BotReporter, ChannelAccess } from './reporter.js';
 import { scheduleReports } from './scheduler.js';
 import type { CommandOutcome, TelemetryStore } from './telemetry.js';
 import { VERSION } from './version.js';
@@ -61,7 +61,7 @@ interface RuntimeOptions {
   gateway: RuntimeGateway;
   telemetry: TelemetryStore;
   archive: HistoryReader;
-  reporter: Pick<BotReporter, 'send'>;
+  reporter: Pick<BotReporter, 'send'> & Partial<Pick<BotReporter, 'missingPermissions'>>;
   collect: () => Promise<Snapshot>;
   heartbeat?: ExternalHeartbeat;
   publisher?: SnapshotPublisher;
@@ -105,6 +105,7 @@ export class MonitorRuntime {
   private historyExport: Promise<void> | null = null;
   private stopSamples: (() => void) | null = null;
   private stopReports: (() => void) | null = null;
+  private channel: ChannelAccess = { checkedAt: null, missing: [], error: null };
 
   constructor(
     private readonly config: Config,
@@ -144,6 +145,7 @@ export class MonitorRuntime {
       heartbeatStatus: () => this.heartbeat.status(),
       exportStatus: () => options.publisher?.status?.() ?? null,
       connectionStatus: () => options.connectionStatus?.() ?? null,
+      channelAccess: () => this.checkChannel(),
     };
   }
 
@@ -230,6 +232,8 @@ export class MonitorRuntime {
       heartbeatEnabled: this.config.heartbeatUrl !== null,
       alertMentionsEnabled: this.config.alertRoleId !== null,
     });
+    // Slash-command replies work without channel permissions; channel posts do not. Say so early.
+    await this.checkChannel();
     try {
       const snapshot = await this.cache.getSnapshot();
       this.updateActivity(snapshot);
@@ -246,6 +250,32 @@ export class MonitorRuntime {
     }
   }
 
+  /** Re-reads the report channel's permissions; never throws. */
+  private async checkChannel(): Promise<ChannelAccess> {
+    const check = this.options.reporter.missingPermissions;
+    if (!check) return this.channel;
+    try {
+      // The same deadline and shutdown abort as channel posts: a hung channel fetch cannot hold
+      // the startup notice, a /diagnostics reply or shutdown open.
+      const missing = await withDeadline(
+        () => check.call(this.options.reporter),
+        this.deliveryTimeoutMs,
+        this.halt.signal,
+      );
+      this.channel = { checkedAt: this.now(), missing, error: null };
+      if (missing.length) this.logger('report_channel_permissions_missing', { missing });
+    } catch (error) {
+      if (this.halt.signal.aborted) return this.channel;
+      this.channel = {
+        checkedAt: this.now(),
+        missing: [],
+        error: error instanceof Error ? error.name : 'Error',
+      };
+      this.logger('report_channel_check_failed', safeError(error));
+    }
+    return this.channel;
+  }
+
   private postFailed(
     kind: PostKind,
     event: string,
@@ -254,6 +284,12 @@ export class MonitorRuntime {
   ): void {
     this.reports.recordFailure(kind);
     this.logger(event, { ...details, ...safeError(error) });
+    // A lost permission is the usual cause; refresh what /diagnostics shows, without making
+    // sampling, alerts or the heartbeat wait for Discord.
+    if (!this.stopping && this.options.gateway.isReady())
+      this.track(this.checkChannel()).catch((failure: unknown) =>
+        this.logger('report_channel_check_failed', safeError(failure)),
+      );
   }
 
   sample(): Promise<void> {

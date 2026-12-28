@@ -29,7 +29,7 @@ import {
   vibeEmbed,
 } from './embeds.js';
 import type { MetricsCache } from './monitoring.js';
-import type { BotReporter } from './reporter.js';
+import type { BotReporter, ChannelAccess } from './reporter.js';
 import type { TelemetryStatus } from './telemetry.js';
 import type { HistoryReader } from './history-query.js';
 import type { CommandOutcome, TelemetryStore } from './telemetry.js';
@@ -177,6 +177,7 @@ export interface CommandContext {
   heartbeatStatus: () => ExternalHeartbeatStatus;
   exportStatus?: () => ExportStatus | null;
   connectionStatus?: () => ConnectionStatus | null;
+  channelAccess?: () => Promise<ChannelAccess>;
   auditOutcome?: (outcome: CommandOutcome) => void;
 }
 
@@ -279,6 +280,7 @@ export async function handleCommand(
           heartbeat: context.heartbeatStatus(),
           dashboard: context.exportStatus?.() ?? null,
           connection: context.connectionStatus?.() ?? null,
+          channel: (await context.channelAccess?.()) ?? null,
         }),
       );
     }

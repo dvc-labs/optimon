@@ -10,6 +10,7 @@ import type { HistoryComparison } from './history-query.js';
 import type { ExternalHeartbeatStatus } from './heartbeat.js';
 import type { ExportStatus } from './dashboard-publisher.js';
 import type { ConnectionStatus } from './discord-connection.js';
+import type { ChannelAccess } from './reporter.js';
 import {
   GAP_THRESHOLD_MS,
   type StartupContext,
@@ -579,6 +580,7 @@ export interface Diagnostics {
   heartbeat?: ExternalHeartbeatStatus;
   dashboard?: ExportStatus | null;
   connection?: ConnectionStatus | null;
+  channel?: ChannelAccess | null;
 }
 
 function savedAt(ms: number | null): string {
@@ -587,6 +589,17 @@ function savedAt(ms: number | null): string {
 function exportHealth(healthy: boolean | null): string {
   return healthy === null ? STATES.waiting : healthy ? 'Healthy' : 'Failed';
 }
+function channelText(access: ChannelAccess | null | undefined): string {
+  if (!access || access.checkedAt === null) return 'not checked yet';
+  if (access.error)
+    return access.error === 'ReportChannelMismatch'
+      ? 'not found as a text channel in this server'
+      : 'could not be checked; see the bot logs';
+  return access.missing.length
+    ? `missing ${list.format(access.missing)}`
+    : 'View Channel, Send Messages and Embed Links granted';
+}
+
 export function diagnosticsEmbed(
   snapshot: Snapshot,
   config: Config,
@@ -625,6 +638,7 @@ export function diagnosticsEmbed(
           `Scheduled reports: ${schedule(config, data.reports.pausedUntil)}`,
           `Last successful post: ${savedAt(data.reports.lastReportAt)}`,
           `Channel post failures: ${failures.join(' · ')}`,
+          `Report channel: ${channelText(data.channel)}`,
           `Thermal alerts: ${config.thermalAlerts ? `On · ${formatTemperature(THERMAL_WARN_C)} warning / ${formatTemperature(THERMAL_RECOVER_C)} recovery` : STATES.off}`,
           `Disk alerts: ${!config.diskAlerts ? STATES.off : !config.diskPath ? 'Inactive (no disk mount)' : `On · ${DISK_WARN_PERCENT}% warning / ${DISK_RECOVER_PERCENT}% recovery`}`,
           `Alert mentions: ${config.alertRoleId ? `<@&${config.alertRoleId}> on warnings` : STATES.off}`,

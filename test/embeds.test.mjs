@@ -421,6 +421,7 @@ test('owner diagnostics group status into sections and count each failed channel
       lastDisconnectAt: at - 60_000,
       lastResumeAt: at,
     },
+    channel: { checkedAt: at, missing: ['Embed Links'], error: null },
   }).toJSON();
   assert.deepEqual(
     result.fields.map((item) => item.name),
@@ -441,6 +442,7 @@ test('owner diagnostics group status into sections and count each failed channel
     reports,
     /Channel post failures: scheduled 0 · startup 2 · manual 0 · thermal 1 · disk 3/,
   );
+  assert.match(reports, /Report channel: missing Embed Links/);
   assert.match(reports, /Scheduled reports: Every 60 minutes/);
   assert.match(reports, /Thermal alerts: On · 80\.0 °C warning \/ 75\.0 °C recovery/);
   assert.match(reports, /Disk alerts: Inactive \(no disk mount\)/, 'no mount means no disk alerts');
@@ -470,12 +472,17 @@ test('owner diagnostics group status into sections and count each failed channel
     field(mounted, 'Reports and alerts'),
     /Alert mentions: <@&444444444444444444> on warnings/,
   );
+  assert.match(field(mounted, 'Reports and alerts'), /Report channel: not checked yet/);
   const off = diagnosticsEmbed(
     data,
     config({ DISK_ALERTS_ENABLED: 'false', THERMAL_ALERTS_ENABLED: 'false' }),
-    diagnostics(),
+    {
+      ...diagnostics(),
+      channel: { checkedAt: at, missing: [], error: 'ReportChannelMismatch' },
+    },
   ).toJSON();
   assert.match(field(off, 'Reports and alerts'), /Thermal alerts: Off\nDisk alerts: Off/);
+  assert.match(field(off, 'Reports and alerts'), /Report channel: not found as a text channel/);
 });
 
 test('owner diagnostics distinguish retained history from transient process state and report failed saves', () => {
