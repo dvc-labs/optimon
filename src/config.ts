@@ -6,6 +6,8 @@ export interface Config {
   guildId: string;
   channelId: string;
   adminId: string | null;
+  /** Optional role mentioned by thermal and disk warnings; null mentions nobody. */
+  alertRoleId: string | null;
   thermalAlerts: boolean;
   hostName: string;
   intervalMinutes: number;
@@ -87,6 +89,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       );
     }
   }
+  const guildId = snowflake(required(env, 'GUILD_ID'), 'GUILD_ID');
+  const alertRoleId = env.ALERT_ROLE_ID?.trim()
+    ? snowflake(env.ALERT_ROLE_ID.trim(), 'ALERT_ROLE_ID')
+    : null;
+  // A guild's @everyone role has the guild's own ID: never let a warning ping the whole server.
+  if (alertRoleId === guildId)
+    throw new Error('ALERT_ROLE_ID must name a role, not the server-wide @everyone role.');
   const hostName = env.HOST_NAME?.trim() || 'optiplex';
   if (hostName.length > 64 || !/^[A-Za-z0-9 ._-]+$/.test(hostName)) {
     throw new Error(
@@ -130,9 +139,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     token: required(env, 'DISCORD_TOKEN'),
     applicationId: snowflake(applicationId, 'APPLICATION_ID'),
-    guildId: snowflake(required(env, 'GUILD_ID'), 'GUILD_ID'),
+    guildId,
     channelId: snowflake(required(env, 'CHANNEL_ID'), 'CHANNEL_ID'),
     adminId: env.ADMIN_ID?.trim() ? snowflake(env.ADMIN_ID.trim(), 'ADMIN_ID') : null,
+    alertRoleId,
     thermalAlerts: alerts === 'true',
     hostName,
     intervalMinutes: Number(interval),
