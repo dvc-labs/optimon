@@ -9,9 +9,9 @@ import { BotReporter } from '../dist/reporter.js';
 
 const config = loadConfig({
   DISCORD_TOKEN: 'not-a-real-token',
-  APPLICATION_ID: '1562643787510063217',
-  GUILD_ID: '1562082957022204006',
-  CHANNEL_ID: '1562960345860153444',
+  APPLICATION_ID: '111111111111111111',
+  GUILD_ID: '222222222222222222',
+  CHANNEL_ID: '333333333333333333',
 });
 const snapshot = {
   capturedAt: new Date('2026-10-23T00:00:00Z'),
@@ -61,8 +61,8 @@ test('bot delivery rejects missing, mismatched, DM and unsendable channels befor
   };
   for (const invalid of [
     null,
-    { ...channel, id: '1562960345860153445' },
-    { ...channel, guildId: '1562082957022204007' },
+    { ...channel, id: '777777777777777777' },
+    { ...channel, guildId: '666666666666666666' },
     { ...channel, isDMBased: () => true },
     { ...channel, isSendable: () => false },
   ]) {

@@ -69,7 +69,7 @@ async function serve(t, f, overrides = {}) {
 }
 test('public projection excludes audit IDs, credentials, addresses and unknown nested fields', async (t) => {
   const f = await fixture(t);
-  const secret = 'DO-NOT-PUBLISH-actor-1562643787510063219';
+  const secret = 'DO-NOT-PUBLISH-actor-555555555555555555';
   f.store.startCommand({
     id: 'audit-secret',
     command: 'audit',
