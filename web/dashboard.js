@@ -20,6 +20,7 @@ import {
   gapBetween,
   hottestReading,
   nearestIndex,
+  parseViewState,
   percentValue,
   plural,
   readingStates,
@@ -29,6 +30,7 @@ import {
   summarySentence,
   timeTicks,
   valueScale,
+  viewStateHash,
 } from './chart-model.js?v=__ASSET_VERSION__';
 import { isFallbackResponse } from './availability.js?v=__ASSET_VERSION__';
 
@@ -106,9 +108,12 @@ function setBar(id, value) {
 // ---------------------------------------------------------------------------------------------
 
 let live = null; // { data, status, receivedAt, preview }
+// The public archive. It shadows window.history, so the URL is always written through window.
 let history = null;
 let failures = 0;
 let windowKey = null;
+// A period asked for by the URL. It waits for the archive, which decides what is offered.
+let requestedWindow = null;
 let metric = 'cpu';
 let selectedAt = null; // survives a history refresh, so the tooltip does not jump
 let view = null; // geometry of the chart as last drawn
@@ -832,13 +837,41 @@ function renderTable() {
   );
 }
 
+// ---------------------------------------------------------------------------------------------
+// Period and metric, mirrored in the URL fragment
+// ---------------------------------------------------------------------------------------------
+
+/** Take the period and metric from a shared link. Other fragments (#main) are not views. */
+function readViewState() {
+  const state = parseViewState(window.location.hash);
+  if (!state) return false;
+  if (state.metric) metric = state.metric;
+  if (state.window) requestedWindow = state.window;
+  return true;
+}
+
+/** Keep the URL in step with the view. replaceState adds no history entry and never reloads. */
+function writeViewState() {
+  const hash = viewStateHash(windowKey ?? requestedWindow, metric);
+  if (window.location.hash !== hash) window.history.replaceState(window.history.state, '', hash);
+}
+
 function syncControls() {
   const keys = availableWindows(history);
   for (const button of document.querySelectorAll('[data-window]'))
     button.hidden = !keys.includes(button.dataset.window);
   // One option is not a choice: a young archive only offers "All", so show no control at all.
   $('windows').hidden = keys.length < 2;
+  // A shared period is applied once the archive is known. One it does not cover yet (a link
+  // to "1y" while the archive is young) falls back quietly, and the URL says what is shown.
+  let resolved = false;
+  if (requestedWindow && keys.length) {
+    if (keys.includes(requestedWindow)) windowKey = requestedWindow;
+    requestedWindow = null;
+    resolved = true;
+  }
   if (!keys.includes(windowKey)) windowKey = keys.length ? defaultWindow(keys) : null;
+  if (resolved && parseViewState(window.location.hash)) writeViewState();
   for (const button of document.querySelectorAll('[data-window]'))
     button.setAttribute('aria-pressed', String(button.dataset.window === windowKey));
   for (const button of document.querySelectorAll('[data-metric]'))
@@ -858,14 +891,22 @@ function renderHistory() {
 for (const button of document.querySelectorAll('[data-window]'))
   button.addEventListener('click', () => {
     windowKey = button.dataset.window;
+    requestedWindow = null;
     selectedAt = null;
     renderHistory();
+    writeViewState();
   });
 for (const button of document.querySelectorAll('[data-metric]'))
   button.addEventListener('click', () => {
     metric = button.dataset.metric;
     renderHistory();
+    writeViewState();
   });
+window.addEventListener('hashchange', () => {
+  if (!readViewState()) return;
+  selectedAt = null;
+  renderHistory();
+});
 
 const chartBox = $('chart');
 chartBox.addEventListener('pointerdown', pointAt);
@@ -1028,6 +1069,7 @@ setInterval(() => {
   if (!document.hidden) renderStatus();
 }, 10_000);
 
+readViewState();
 renderStatus();
 renderHistory();
 restart();

@@ -26,12 +26,14 @@ const {
   gapBetween,
   nearestIndex,
   niceTicks,
+  parseViewState,
   plural,
   readingStates,
   runsAndGaps,
   summarySentence,
   timeTicks,
   valueScale,
+  viewStateHash,
 } = await import('../web/chart-model.js');
 const NBSP = '\u00a0';
 
@@ -350,6 +352,46 @@ test('coverage sentences describe elapsed time without readings, with real plura
     coverageSentence({ ...base, coveragePercent: null }, ''),
     'First reading archived; waiting for elapsed monitoring time.',
   );
+});
+
+test('the URL fragment carries only a known period and metric, and round-trips', () => {
+  assert.deepEqual(parseViewState('#7d/temperature'), { window: '7d', metric: 'temperature' });
+  assert.deepEqual(parseViewState('#all/cpu'), { window: 'all', metric: 'cpu' });
+  assert.deepEqual(parseViewState('#365d'), { window: '365d', metric: null });
+  assert.deepEqual(parseViewState('#memory'), { window: null, metric: 'memory' });
+  for (const hash of [
+    '',
+    '#',
+    '#main',
+    '#readings-title',
+    '#7d/bogus',
+    '#1y/cpu',
+    '#7D/cpu',
+    '#7d/cpu/extra',
+    '#/cpu',
+    '#cpu/7d',
+    '#7d%2Fcpu',
+    '#constructor',
+    '#__proto__/cpu',
+    null,
+    undefined,
+  ])
+    assert.equal(parseViewState(hash), null, String(hash));
+  for (const { key } of [
+    { key: '1h' },
+    { key: '24h' },
+    { key: '30d' },
+    { key: '365d' },
+    { key: 'all' },
+  ])
+    for (const metric of ['cpu', 'memory', 'temperature'])
+      assert.deepEqual(parseViewState(viewStateHash(key, metric)), { window: key, metric });
+  assert.equal(viewStateHash('7d', 'temperature'), '#7d/temperature');
+  assert.equal(viewStateHash(null, 'memory'), '#memory');
+  // A shared period the archive does not cover yet is simply not offered.
+  const young = { firstAt: Date.UTC(2026, 9, 24), lastAt: Date.UTC(2026, 10, 3) };
+  assert.equal(availableWindows(young).includes(parseViewState('#365d/cpu').window), false);
+  assert.equal(defaultWindow(availableWindows(young)), '24h');
 });
 
 test('keyboard steps report the drawn gaps they jump over, in either direction', () => {

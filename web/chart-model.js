@@ -95,6 +95,33 @@ export function defaultWindow(keys) {
   return [...keys].reverse().find((key) => key !== 'all') ?? 'all';
 }
 
+export const METRIC_KEYS = ['cpu', 'memory', 'temperature'];
+
+/**
+ * The chosen period and metric live in the URL fragment ("#7d/temperature"), so a link can be
+ * shared and a reload keeps the view. The fragment never reaches the server. Anything that is
+ * not exactly a known period, a known metric or "period/metric" is ignored (null), so other
+ * fragments such as "#main" leave the view alone.
+ */
+export function parseViewState(hash) {
+  const parts = String(hash ?? '')
+    .replace(/^#/, '')
+    .split('/');
+  if (parts.length > 2 || !parts[0]) return null;
+  const isWindow = (key) => WINDOWS.some((w) => w.key === key);
+  if (parts.length === 1) {
+    if (isWindow(parts[0])) return { window: parts[0], metric: null };
+    if (METRIC_KEYS.includes(parts[0])) return { window: null, metric: parts[0] };
+    return null;
+  }
+  const [window, metric] = parts;
+  return isWindow(window) && METRIC_KEYS.includes(metric) ? { window, metric } : null;
+}
+
+export function viewStateHash(window, metric) {
+  return window ? `#${window}/${metric}` : `#${metric}`;
+}
+
 /** Round the range outward to tidy tick values. Steps are 1, 2, 5 or 10 times a power of ten. */
 export function niceTicks(min, max, count = 4) {
   const span = max - min || 1;

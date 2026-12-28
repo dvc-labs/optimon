@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 
 let instance = 0;
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const NBSP = '\u00a0';
 function reading(ageSeconds = 0, overrides = {}) {
   const at = Date.now() - ageSeconds * 1000;
@@ -56,6 +57,34 @@ function history(at) {
           temperature: 31,
         })),
       },
+    ],
+  };
+}
+
+/** An eight-day archive: it offers 1h, 6h, 24h, 7d and All, but not 30d or 1y. */
+function weekArchive(at) {
+  const aggregate = { count: 2, min: 30, mean: 31, max: 32 };
+  const window = (key, minutes) => ({
+    key,
+    from: at - minutes * MINUTE,
+    to: at + 1,
+    count: 2,
+    cpu: aggregate,
+    memory: aggregate,
+    temperature: aggregate,
+    points: [1, 0].map((i) => ({ at: at - i * MINUTE, cpu: 4 + i, memory: 12, temperature: 31 })),
+  });
+  return {
+    generatedAt: at,
+    firstAt: at - 8 * DAY,
+    lastAt: at,
+    totalSamples: 24944,
+    windows: [
+      window('1h', 60),
+      window('6h', 360),
+      window('24h', 1440),
+      window('7d', 10080),
+      window('all', 8 * 1440),
     ],
   };
 }
@@ -583,6 +612,67 @@ test('hot readings are named in words as well as colour', async (t) => {
   assert.equal(hot.children[0].children[0].textContent, ' · above warning');
   assert.equal(cool.dataset.hot, 'false');
   assert.equal(cool.children[0].children.length, 0);
+});
+
+test('a shared link selects its period once history arrives, and choices rewrite the fragment', async (t) => {
+  const payload = reading();
+  let archiveReady = false;
+  const ui = await client(
+    t,
+    async (path) => {
+      if (path !== '/api/history') return Response.json(payload);
+      return archiveReady
+        ? Response.json(weekArchive(payload.data.generatedAt))
+        : new Response('', { status: 500 });
+    },
+    { hash: '#7d/temperature' },
+  );
+  // No archive yet, so no period can be chosen; the request waits instead of being reset.
+  assert.deepEqual(ui.pressed(), ['temperature']);
+  archiveReady = true;
+  await ui.poll();
+  assert.deepEqual(ui.pressed(), ['7d', 'temperature']);
+  assert.match(
+    ui.element('summary').textContent,
+    /^Over the last 7 days, the CPU ran at 31\.0\s°C on average/,
+  );
+  assert.deepEqual(ui.replaced, [], 'a valid shared link is left as it is');
+  ui.click('window', 'all');
+  assert.deepEqual(ui.pressed(), ['all', 'temperature']);
+  assert.equal(ui.location.hash, '#all/temperature');
+  ui.click('metric', 'memory');
+  assert.equal(ui.location.hash, '#all/memory');
+  assert.deepEqual(ui.replaced, ['#all/temperature', '#all/memory']);
+  ui.navigate('#24h/cpu');
+  assert.deepEqual(ui.pressed(), ['24h', 'cpu']);
+  // The skip link's #main is not a view, so it leaves the choice alone.
+  ui.navigate('#main');
+  assert.deepEqual(ui.pressed(), ['24h', 'cpu']);
+  assert.equal(ui.replaced.length, 2);
+});
+
+test('a link to a period the archive does not cover yet falls back quietly and says so in the URL', async (t) => {
+  const payload = reading();
+  const ui = await client(
+    t,
+    async (path) =>
+      Response.json(path === '/api/history' ? weekArchive(payload.data.generatedAt) : payload),
+    { hash: '#365d/memory' },
+  );
+  assert.deepEqual(ui.pressed(), ['24h', 'memory']);
+  assert.deepEqual(ui.replaced, ['#24h/memory']);
+});
+
+test('an unrelated or malformed fragment keeps the default view and is not rewritten', async (t) => {
+  const payload = reading();
+  const ui = await client(
+    t,
+    async (path) =>
+      Response.json(path === '/api/history' ? weekArchive(payload.data.generatedAt) : payload),
+    { hash: '#7d/bogus' },
+  );
+  assert.deepEqual(ui.pressed(), ['24h', 'cpu']);
+  assert.deepEqual(ui.replaced, []);
 });
 
 test('keyboard steps through the chart say when they jump over a gap', async (t) => {
