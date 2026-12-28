@@ -2,7 +2,8 @@
  * One fixed locale for every number Optimon prints in Discord, so a reading looks the same for
  * every viewer and matches the dashboard (web/chart-model.js): en-GB grouping ("24,944"), one
  * decimal for temperatures and percentages, two for load, whole MiB below 1 GiB and GiB with one
- * decimal above. Discord <t:…> timestamps follow each viewer's own language and time zone.
+ * decimal above. test/format-fixtures.mjs holds the dashboard's own outputs, and both surfaces
+ * are tested against it. Discord <t:…> timestamps follow each viewer's own language and time zone.
  */
 export const LOCALE = 'en-GB';
 /** Keeps a figure and its unit on one line ("45.0 °C", "7.6 GiB", "5 d 18 h"). */
