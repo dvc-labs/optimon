@@ -7,6 +7,7 @@ import {
   type HistorySummary,
   type MetricSummary,
 } from './history.js';
+import { bucketMean, rangeStats, type MetricColumn } from './range-query.js';
 export interface HistoryComparison {
   current: HistorySummary;
   previous: HistorySummary;
@@ -42,48 +43,24 @@ export function queryComparison(
 function range(db: DatabaseSync, minutes: number, from: number, to: number): HistorySummary {
   if (!(HISTORY_WINDOWS as readonly number[]).includes(minutes))
     throw namedError('UnsupportedHistoryWindow');
-  const columns = ['cpu', 'memory', 'temperature'] as const;
-  const aggregates = columns
-    .map(
-      (column) =>
-        `COUNT(${column}) AS ${column}Count, MIN(${column}) AS ${column}Min, AVG(${column}) AS ${column}Mean, MAX(${column}) AS ${column}Max`,
-    )
-    .join(',');
-  const row = db
-    .prepare(
-      `SELECT COUNT(*) AS n, MIN(at) AS firstAt, MAX(at) AS lastAt, ${aggregates} FROM metrics WHERE at>=? AND at<?`,
-    )
-    .get(from, to)!;
-  // Indexed ranges avoid a GROUP BY sort that could spill a year of data into /tmp.
-  const bucketQuery = db.prepare(
-    'SELECT AVG(cpu) AS cpu, AVG(memory) AS memory, AVG(temperature) AS temperature FROM metrics WHERE at>=? AND at<?',
-  );
-  const bins = Array.from({ length: 24 }, (_, bucket) => {
-    const values = bucketQuery.get(
-      Math.ceil(from + ((to - from) * bucket) / 24),
-      Math.ceil(from + ((to - from) * (bucket + 1)) / 24),
-    )!;
-    return { bucket, cpu: values.cpu, memory: values.memory, temperature: values.temperature };
-  });
-  const metric = (column: (typeof columns)[number]): MetricSummary | null => {
-    const count = Number(row[`${column}Count`]);
-    if (!count) return null;
-    const buckets: (number | null)[] = Array(24).fill(null);
-    for (const bin of bins)
-      buckets[Number(bin.bucket)] = bin[column] === null ? null : Number(bin[column]);
+  // One pass of 24 indexed bucket reads; the window aggregate is derived from the same rows.
+  const stats = rangeStats(db, from, to, 24);
+  const metric = (column: MetricColumn): MetricSummary | null => {
+    const value = stats[column];
+    if (!value) return null;
     return {
-      count,
-      min: Number(row[`${column}Min`]),
-      mean: Number(row[`${column}Mean`]),
-      max: Number(row[`${column}Max`]),
-      graph: historyGraph(buckets),
+      count: value.count,
+      min: value.min,
+      mean: value.mean,
+      max: value.max,
+      graph: historyGraph(stats.buckets.map((bucket) => bucketMean(bucket[column]))),
     };
   };
   return {
     minutes,
-    count: Number(row.n),
-    firstAt: row.firstAt === null ? null : Number(row.firstAt),
-    lastAt: row.lastAt === null ? null : Number(row.lastAt),
+    count: stats.count,
+    firstAt: stats.firstAt,
+    lastAt: stats.lastAt,
     cpu: metric('cpu'),
     memory: metric('memory'),
     temperature: metric('temperature'),

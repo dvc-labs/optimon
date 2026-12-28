@@ -252,6 +252,52 @@ test('all comparison windows have distinct boundaries, bounded graph buckets and
   }
 });
 
+test('history summaries derive their totals from the 24 bucket reads and match a direct scan', async () => {
+  const store = await TelemetryStore.open(':memory:');
+  try {
+    let seed = 11;
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    const reading = (missing) => (random() < missing ? null : Math.round(random() * 1000) / 10);
+    const points = [];
+    for (
+      let at = now - 2 * 525600 * 60_000;
+      at <= now + 120_000;
+      at += 1_200_000 + Math.floor(random() * 900_000)
+    )
+      points.push({ at, cpu: reading(0.1), memory: reading(0.05), temperature: reading(0.2) });
+    store.recordMetrics(points);
+    const columns = ['cpu', 'memory', 'temperature'];
+    const direct = store.db.prepare(
+      `SELECT COUNT(*) AS n, MIN(at) AS firstAt, MAX(at) AS lastAt, ${columns
+        .map(
+          (c) =>
+            `COUNT(${c}) AS ${c}Count, MIN(${c}) AS ${c}Min, AVG(${c}) AS ${c}Mean, MAX(${c}) AS ${c}Max`,
+        )
+        .join(',')} FROM metrics WHERE at>=? AND at<?`,
+    );
+    for (const minutes of HISTORY_WINDOWS) {
+      const summary = querySummary(store.db, minutes, now);
+      const row = direct.get(now - minutes * 60_000, now + 1);
+      assert.equal(summary.count, row.n);
+      assert.equal(summary.firstAt, row.firstAt);
+      assert.equal(summary.lastAt, row.lastAt);
+      for (const c of columns) {
+        if (!row[`${c}Count`]) {
+          assert.equal(summary[c], null);
+          continue;
+        }
+        assert.equal(summary[c].count, row[`${c}Count`]);
+        assert.equal(summary[c].min, row[`${c}Min`]);
+        assert.equal(summary[c].max, row[`${c}Max`]);
+        assert.ok(Math.abs(summary[c].mean - row[`${c}Mean`]) < 1e-9, `${minutes} ${c}`);
+        assert.equal(summary[c].graph.length, 24);
+      }
+    }
+  } finally {
+    store.close();
+  }
+});
+
 test('committed metrics and command starts survive SIGKILL without a shutdown hook', async (t) => {
   const { path } = await fixture(t);
   const child = spawnSync(

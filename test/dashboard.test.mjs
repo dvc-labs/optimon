@@ -190,6 +190,91 @@ test('public archive keeps bounded chart points, missing buckets and all-time da
   assert.ok(hour.points.some((p) => p.cpu === 10));
   assert.equal(result.firstAt, f.now() - 800 * 86400_000);
 });
+// A seeded archive over 400 days with irregular spacing, missing readings and future rows.
+function irregularArchive(end) {
+  let seed = 7;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  const reading = (low, high, missing) =>
+    random() < missing ? null : Math.round((low + random() * (high - low)) * 10) / 10;
+  const points = [];
+  for (
+    let at = end - 400 * 86400_000;
+    at <= end + 180_000;
+    at += 900_000 + Math.floor(random() * 600_000)
+  )
+    points.push({
+      at,
+      cpu: reading(0, 100, 0.1),
+      memory: reading(0, 100, 0.05),
+      temperature: reading(20, 95, 0.2),
+    });
+  return points;
+}
+const RANGE_SQL = /FROM metrics WHERE at>=\? AND at<\?$/;
+// Records every [from, to) range read through the bucket statement.
+function recordRanges(db, ranges) {
+  return new Proxy(db, {
+    get(target, key) {
+      if (key === 'prepare')
+        return (sql) => {
+          const statement = target.prepare(sql);
+          if (!RANGE_SQL.test(sql)) return statement;
+          return {
+            get: (from, to) => {
+              ranges.push([from, to]);
+              return statement.get(from, to);
+            },
+          };
+        };
+      const value = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+test('window aggregates come from the bucket reads, match a direct scan and read each row once', async (t) => {
+  const f = await fixture(t);
+  f.store.recordMetrics(irregularArchive(f.now()));
+  const ranges = [];
+  const result = queryDashboard(recordRanges(f.store.db, ranges), f.now());
+  const direct = f.store.db.prepare(
+    `SELECT COUNT(*) AS n, ${['cpu', 'memory', 'temperature']
+      .map(
+        (c) =>
+          `COUNT(${c}) AS ${c}Count, MIN(${c}) AS ${c}Min, AVG(${c}) AS ${c}Mean, MAX(${c}) AS ${c}Max`,
+      )
+      .join(',')} FROM metrics WHERE at>=? AND at<?`,
+  );
+  for (const window of result.windows) {
+    const row = direct.get(window.from, window.to);
+    assert.equal(window.count, row.n, window.key);
+    for (const c of ['cpu', 'memory', 'temperature']) {
+      if (!row[`${c}Count`]) {
+        assert.equal(window[c], null);
+        continue;
+      }
+      assert.equal(window[c].count, row[`${c}Count`]);
+      assert.equal(window[c].min, row[`${c}Min`]);
+      assert.equal(window[c].max, row[`${c}Max`]);
+      assert.ok(Math.abs(window[c].mean - row[`${c}Mean`]) <= 0.05 + 1e-9, `${window.key} ${c}`);
+    }
+  }
+  const total = f.store.db
+    .prepare('SELECT COUNT(*) AS n, MIN(at) AS firstAt, MAX(at) AS lastAt FROM metrics WHERE at<=?')
+    .get(f.now());
+  assert.equal(result.totalSamples, total.n);
+  assert.equal(result.firstAt, total.firstAt);
+  assert.equal(result.lastAt, total.lastAt);
+  assert.ok(result.windows.at(-1).count > result.windows.find((w) => w.key === '365d').count);
+  const count = f.store.db.prepare('SELECT COUNT(*) AS n FROM metrics WHERE at>=? AND at<?');
+  const rowsRead = ranges.reduce((sum, [from, to]) => sum + count.get(from, to).n, 0);
+  assert.equal(
+    rowsRead,
+    result.windows.reduce((sum, window) => sum + window.count, 0),
+    'no second aggregate scan per window',
+  );
+  assert.equal(ranges.length, result.windows.length * PUBLIC_BUCKETS);
+});
+
 test('the export keeps exactly the CPU sensor labels the public validator accepts', async (t) => {
   const f = await fixture(t);
   const labels = ['Package id 0', 'Core 3', 'temp1', 'Composite', 'Core 0 extra', 'nvme temp1'];
