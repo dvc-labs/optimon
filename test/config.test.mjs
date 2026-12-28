@@ -29,6 +29,20 @@ test('application IDs stay exact strings and the client ID alias cannot conflict
   );
 });
 
+test('a missing application ID names APPLICATION_ID, the documented key, not its alias', () => {
+  for (const blank of [{}, { APPLICATION_ID: '' }, { APPLICATION_ID: ' ', CLIENT_ID: ' ' }]) {
+    const values = { ...env, ...blank };
+    if (!('APPLICATION_ID' in blank)) delete values.APPLICATION_ID;
+    assert.throws(
+      () => loadConfig(values),
+      (error) => {
+        assert.equal(error.message, 'Missing APPLICATION_ID.');
+        return true;
+      },
+    );
+  }
+});
+
 test('missing secrets and invalid report intervals fail clearly without exposing values', () => {
   assert.throws(() => loadConfig({ ...env, DISCORD_TOKEN: '' }), /Missing DISCORD_TOKEN/);
   for (const value of ['0', '-1', '1.5', 'NaN', '1441']) {

@@ -39,7 +39,9 @@ function snowflake(value: string, key: string): string {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const applicationId = env.APPLICATION_ID?.trim() || required(env, 'CLIENT_ID');
+  // APPLICATION_ID is the documented key; CLIENT_ID is only an alias, so name the real key when both are blank.
+  const applicationId = env.APPLICATION_ID?.trim() || env.CLIENT_ID?.trim();
+  if (!applicationId) throw new Error('Missing APPLICATION_ID.');
   if (
     env.APPLICATION_ID?.trim() &&
     env.CLIENT_ID?.trim() &&
