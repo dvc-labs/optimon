@@ -6,6 +6,7 @@ import { parse } from 'yaml';
 const read = (name) => readFile(new URL(`../${name}`, import.meta.url), 'utf8');
 const workflowText = await read('.github/workflows/ci.yml');
 const workflow = parse(workflowText);
+const dependabot = parse(await read('.github/dependabot.yml'));
 const pkg = JSON.parse(await read('package.json'));
 const lock = JSON.parse(await read('package-lock.json'));
 const verify = workflow.jobs.verify;
@@ -87,4 +88,21 @@ test('the Worker is bundled with the locked wrangler from devDependencies', () =
   assert.ok(pkg.devDependencies.wrangler, 'wrangler must be a devDependency');
   assert.ok(lock.packages['node_modules/wrangler'].dev);
   assert.equal(Object.hasOwn(pkg.dependencies, 'wrangler'), false);
+});
+
+test('Dependabot groups every ecosystem and waits out a cooldown', () => {
+  const ecosystems = dependabot.updates.map((update) => update['package-ecosystem']).sort();
+  assert.deepEqual(ecosystems, ['docker', 'github-actions', 'npm']);
+  for (const update of dependabot.updates) {
+    const name = update['package-ecosystem'];
+    assert.ok(update.cooldown['default-days'] >= 7, `${name} needs a cooldown of at least a week`);
+    assert.ok(Object.keys(update.groups ?? {}).length >= 1, `${name} needs a group`);
+    for (const group of Object.keys(update.groups)) assert.ok(group.startsWith(name), group);
+  }
+  const npm = dependabot.updates.find((update) => update['package-ecosystem'] === 'npm');
+  const types = Object.values(npm.groups).map((group) => group['dependency-type']);
+  assert.deepEqual(types.sort(), ['development', 'production']);
+  // Majors stay separate pull requests, so each gets its own review.
+  for (const group of Object.values(npm.groups))
+    assert.deepEqual(group['update-types'].sort(), ['minor', 'patch']);
 });
