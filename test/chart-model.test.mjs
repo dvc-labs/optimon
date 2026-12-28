@@ -9,19 +9,28 @@ const {
   HOUR,
   MINUTE,
   availableWindows,
+  coverageSentence,
   sampleCountSentence,
   defaultWindow,
   describeAge,
   describeMachine,
+  formatBytes,
+  formatCount,
+  formatLoad,
+  formatPercent,
+  formatSize,
   formatSpan,
+  formatTemperature,
   freshness,
   nearestIndex,
   niceTicks,
+  plural,
   runsAndGaps,
   summarySentence,
   timeTicks,
   valueScale,
 } = await import('../web/chart-model.js');
+const NBSP = '\u00a0';
 
 /** What queryDashboard produces: 96 slice averages that are null where a slice holds no sample. */
 function slices(from, to, present = () => true) {
@@ -208,12 +217,13 @@ test('summary and sample-count sentences do not infer uptime from a nominal cade
   assert.match(summarySentence('cpu', '7d', null, format), /no readings/);
   for (const count of [1260, 1404, 1440]) {
     const text = sampleCountSentence(count);
-    assert.ok(text.startsWith(`${count.toLocaleString('en-GB')} archived samples`));
+    assert.ok(text.startsWith(`${count.toLocaleString('en-GB')} archived readings`));
     assert.match(text, /this count is not an uptime measurement/);
-    assert.doesNotMatch(text, /%|minutes in this period have/);
+    assert.doesNotMatch(text, /%|minutes in this period have|samples/);
   }
-  assert.match(sampleCountSentence(1), /^1 archived sample in/);
-  assert.equal(sampleCountSentence(0), 'No archived samples in this period.');
+  assert.match(sampleCountSentence(1), /^1 archived reading in/);
+  assert.match(sampleCountSentence(24944), /^24,944 archived readings in/);
+  assert.equal(sampleCountSentence(0), 'No archived readings in this period.');
 });
 
 test('spring clock-change ticks are unique and ordered when a missing hour normalizes forward', () => {
@@ -260,5 +270,62 @@ test('status verdicts do not call missing core readings quiet, and alarms keep p
   assert.equal(
     describeMachine({ ...partial, live: { ...partial.live, cpuPercent: 90 } }, 1000).verdict,
     'Working hard.',
+  );
+  assert.match(
+    describeMachine(hot, 1000).detail,
+    /^Core 0 is at 82\.0\s°C, above the 80\.0\s°C warning/,
+  );
+});
+
+test('numbers follow one en-GB convention whatever the browser language', () => {
+  assert.equal(formatPercent(0), '0%');
+  assert.equal(formatPercent(100), '100%');
+  assert.equal(formatPercent(12.34), '12.3%');
+  assert.equal(formatPercent(99.96), '100%', 'never "100.0%" next to "100%"');
+  assert.equal(formatPercent(0.04), '0%');
+  assert.equal(formatPercent(0.06), '0.1%');
+  assert.equal(formatTemperature(28), `28.0${NBSP}°C`);
+  assert.equal(formatTemperature(41.56), `41.6${NBSP}°C`);
+  assert.equal(formatLoad(0.08), '0.08');
+  assert.equal(formatLoad(1234.5), '1,234.50');
+  assert.equal(formatCount(24944), '24,944');
+  assert.deepEqual(formatBytes(0), { value: '0', unit: 'MiB' });
+  assert.deepEqual(formatBytes(1_002_000_000), { value: '956', unit: 'MiB' });
+  assert.deepEqual(formatBytes(1023.4 * 1024 ** 2), { value: '1,023', unit: 'MiB' });
+  // 1023.6 MiB would round to "1,024 MiB"; it is 1.0 GiB instead.
+  assert.deepEqual(formatBytes(1023.6 * 1024 ** 2), { value: '1.0', unit: 'GiB' });
+  assert.deepEqual(formatBytes(6_800_000_000), { value: '6.3', unit: 'GiB' });
+  assert.equal(formatSize(8 * 1024 ** 3), `8.0${NBSP}GiB`);
+  assert.equal(formatSize(4000 * 1024 ** 3), `4,000.0${NBSP}GiB`);
+  assert.equal(plural(1, 'gap'), '1 gap');
+  assert.equal(plural(2, 'gap'), '2 gaps');
+  assert.equal(plural(0, 'runnable task'), '0 runnable tasks');
+  assert.equal(plural(6, 'logical CPU'), '6 logical CPUs');
+  assert.equal(plural(24944, 'reading'), '24,944 readings');
+  assert.equal(describeAge(1000 * 1000), '17 minutes ago');
+  assert.equal(describeAge(65 * 1000), '1 minute ago');
+});
+
+test('coverage sentences describe elapsed time without readings, with real plurals', () => {
+  const base = {
+    observedFrom: 1,
+    observedMs: 7 * DAY,
+    coveragePercent: 17.3,
+    missingMs: 5 * DAY + 19 * HOUR,
+    gapCount: 1,
+  };
+  assert.equal(
+    coverageSentence(base, '21 Dec, 19:45'),
+    `Over the last 7${NBSP}d 0${NBSP}h (since 21 Dec, 19:45), about 5${NBSP}d 19${NBSP}h had no readings, beyond the 90-second allowance after each reading. 1 gap over 3.5 minutes.`,
+  );
+  assert.match(coverageSentence({ ...base, gapCount: 4 }, 'x'), /\. 4 gaps over 3\.5 minutes\.$/);
+  assert.equal(
+    coverageSentence({ ...base, missingMs: 10_000, gapCount: 0 }, 'x'),
+    `Over the last 7${NBSP}d 0${NBSP}h (since x), readings covered all of it, allowing 90 seconds after each reading. No gaps over 3.5 minutes.`,
+  );
+  assert.equal(coverageSentence(undefined, ''), 'No archived readings yet.');
+  assert.equal(
+    coverageSentence({ ...base, coveragePercent: null }, ''),
+    'First reading archived; waiting for elapsed monitoring time.',
   );
 });

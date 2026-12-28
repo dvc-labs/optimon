@@ -1,17 +1,27 @@
 import {
   HOUR,
+  LOCALE,
   SAMPLE_MS,
   WINDOWS,
   availableWindows,
-  sampleCountSentence,
+  coverageSentence,
   defaultWindow,
   describeAge,
   describeMachine,
+  formatBytes,
+  formatLoad,
+  formatPercent,
+  formatSize,
   formatSpan,
+  formatTemperature,
+  formatTenths,
   freshness,
   hottestReading,
   nearestIndex,
+  percentValue,
+  plural,
   runsAndGaps,
+  sampleCountSentence,
   sensorName,
   summarySentence,
   timeTicks,
@@ -21,29 +31,24 @@ import { isFallbackResponse } from './availability.js?v=__ASSET_VERSION__';
 
 const POLL_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 8_000;
-const NBSP = ' ';
+const NBSP = '\u00a0';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const $ = (id) => document.getElementById(id);
-const one = new Intl.NumberFormat(undefined, {
-  minimumFractionDigits: 1,
-  maximumFractionDigits: 1,
-});
-const loose = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
-const whole = new Intl.NumberFormat();
-const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
-const dayMonth = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
-const monthOnly = new Intl.DateTimeFormat(undefined, { month: 'short' });
-const monthYear = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric' });
-const dateOnly = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
-const stamp = new Intl.DateTimeFormat(undefined, {
+// Dates use the same fixed locale as the numbers (a 24-hour clock), in the visitor's time zone.
+const clock = new Intl.DateTimeFormat(LOCALE, { hour: '2-digit', minute: '2-digit' });
+const dayMonth = new Intl.DateTimeFormat(LOCALE, { day: 'numeric', month: 'short' });
+const monthOnly = new Intl.DateTimeFormat(LOCALE, { month: 'short' });
+const monthYear = new Intl.DateTimeFormat(LOCALE, { month: 'short', year: 'numeric' });
+const dateOnly = new Intl.DateTimeFormat(LOCALE, { dateStyle: 'medium' });
+const stamp = new Intl.DateTimeFormat(LOCALE, {
   weekday: 'short',
   day: 'numeric',
   month: 'short',
   hour: '2-digit',
   minute: '2-digit',
 });
-const shortStamp = new Intl.DateTimeFormat(undefined, {
+const shortStamp = new Intl.DateTimeFormat(LOCALE, {
   day: 'numeric',
   month: 'short',
   hour: '2-digit',
@@ -53,22 +58,21 @@ const shortStamp = new Intl.DateTimeFormat(undefined, {
 const METRICS = {
   cpu: {
     name: 'CPU',
-    format: (v) => `${one.format(v)}%`,
+    format: formatPercent,
     tick: (v) => `${v}%`,
   },
   memory: {
     name: 'Memory',
-    format: (v) => `${one.format(v)}%`,
+    format: formatPercent,
     tick: (v) => `${v}%`,
   },
   temperature: {
     name: 'Temperature',
-    format: (v) => `${loose.format(v)}${NBSP}°C`,
+    format: formatTemperature,
     tick: (v) => `${v}${NBSP}°C`,
   },
 };
 
-const gib = (bytes) => bytes / 1024 ** 3;
 const setText = (id, value) => {
   $(id).textContent = value;
 };
@@ -78,6 +82,13 @@ function setValue(id, value) {
   const empty = value === null || value === undefined;
   setText(id, empty ? '–' : value);
   $(id).parentElement.toggleAttribute('data-empty', empty);
+}
+
+/** A size in MiB or GiB: the unit beside the value follows the size. */
+function setSize(name, bytes) {
+  const size = bytes === null || bytes === undefined ? null : formatBytes(bytes);
+  setValue(`${name}-value`, size?.value);
+  if (size) setText(`${name}-unit`, size.unit);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -132,11 +143,11 @@ function renderStatus() {
         'The machine, the monitor or its connection may be unavailable. This page will reconnect automatically.',
       );
     } else if (failureReason === 'waiting') {
-      setState('unavailable', 'Waiting for readable measurements.');
+      setState('unavailable', 'Waiting for the first readings.');
       setText('verdict', live ? 'No fresh readings yet.' : 'No readings yet.');
       setText(
         'detail',
-        'The dashboard is responding, but no readable measurements are available yet. This page will keep trying.',
+        'The dashboard is responding, but no readings are available yet. This page will keep trying.',
       );
     } else {
       setState('unavailable', 'Readings cannot be loaded right now.');
@@ -147,9 +158,7 @@ function renderStatus() {
       );
     }
     setNotice(
-      live
-        ? 'Any remaining graphs show previously recorded samples, not current measurements.'
-        : null,
+      live ? 'Any remaining graphs show previously recorded readings, not current ones.' : null,
     );
     return;
   }
@@ -165,7 +174,7 @@ function renderStatus() {
   if (f.state === 'stale' || failures)
     setText(
       'reading-age',
-      `Last recorded readings, received ${describeAge(f.age)}. These are not current measurements.`,
+      `Last recorded readings, received ${describeAge(f.age)}. These are not current readings.`,
     );
   if (f.state === 'stale') {
     setState('stale', 'These readings are out of date.');
@@ -204,43 +213,44 @@ function renderLive() {
   const { data } = live;
   const now = data.live;
   const reading = hottestReading(data);
+  const cpus = now.cores ? plural(now.cores, 'logical CPU') : '';
 
-  setValue('cpu-value', now.cpuPercent === null ? null : one.format(now.cpuPercent));
+  setValue('cpu-value', now.cpuPercent === null ? null : percentValue(now.cpuPercent));
   $('cpu-bar').value = now.cpuPercent ?? 0;
-  setText('cpu-context', now.cores ? `${now.cores} cores` : '');
+  setText('cpu-context', cpus);
 
   const memory = now.memory;
-  setValue('memory-value', memory ? one.format(gib(memory.used)) : null);
+  setSize('memory', memory?.used);
   $('memory-bar').value = memory?.percent ?? 0;
   setText(
     'memory-context',
     memory
-      ? `${loose.format(memory.percent)}% of ${one.format(gib(memory.total))} GiB, ${one.format(gib(memory.available))} GiB available`
+      ? `${formatPercent(memory.percent)} of ${formatSize(memory.total)}, ${formatSize(memory.available)} available`
       : 'Not reported.',
   );
 
-  setValue('temp-value', reading ? loose.format(reading.celsius) : null);
+  setValue('temp-value', reading ? formatTenths(reading.celsius) : null);
   $('temp-bar').value = reading ? Math.min(100, (reading.celsius / data.thermalWarnC) * 100) : 0;
   $('row-temperature').dataset.state =
     reading && reading.celsius >= data.thermalWarnC ? 'hot' : 'ok';
   setText(
     'temp-context',
     reading
-      ? `${sensorName(reading.label)}. Warning level ${data.thermalWarnC}${NBSP}°C.`
+      ? `${sensorName(reading.label)}. Warning level ${formatTemperature(data.thermalWarnC)}.`
       : 'No readable sensors.',
   );
 
   const load = now.load;
-  setValue('load-value', load ? load[0].toFixed(2) : null);
+  setValue('load-value', load ? formatLoad(load[0]) : null);
   setText(
     'load-context',
     load
-      ? `Averages over 1, 5 and 15 minutes: ${load.map((v) => v.toFixed(2)).join(', ')}${now.cores ? `, on ${now.cores} cores` : ''}.`
+      ? `Averages over 1, 5 and 15 minutes: ${load.map(formatLoad).join(', ')}${cpus ? `, on ${cpus}` : ''}.`
       : 'Not reported.',
   );
 
   const swap = now.swap;
-  setValue('swap-value', swap ? one.format(gib(swap.used)) : null);
+  setSize('swap', swap?.used);
   $('swap-bar').value = swap?.percent ?? 0;
   setText(
     'swap-context',
@@ -248,24 +258,24 @@ function renderLive() {
       ? 'Not reported.'
       : swap.total === 0
         ? 'No swap space is set up.'
-        : `${loose.format(swap.percent)}% of ${one.format(gib(swap.total))} GiB`,
+        : `${formatPercent(swap.percent)} of ${formatSize(swap.total)}`,
   );
   const disk = now.disk;
   $('row-disk').hidden = !disk;
-  setValue('disk-value', disk ? one.format(gib(disk.used)) : null);
+  setSize('disk', disk?.used);
   $('disk-bar').value = disk?.percent ?? 0;
   setText(
     'disk-context',
     disk
-      ? `${loose.format(disk.percent)}% of usable root filesystem space; ${one.format(gib(disk.available))} GiB available. Reserved blocks are excluded from the percentage.`
+      ? `${formatPercent(disk.percent)} of usable root filesystem space; ${formatSize(disk.available)} available. Reserved blocks are excluded from the percentage.`
       : 'Not reported.',
   );
   const details = now.cpuDetails;
-  const percent = (v) => (v === null || v === undefined ? 'not reported' : `${one.format(v)}%`);
+  const percent = (v) => (v === null || v === undefined ? 'not reported' : formatPercent(v));
   setText(
     'cpu-detail-note',
     details
-      ? `I/O wait ${percent(details.iowaitPercent)}. Steal ${percent(details.stealPercent)}. One-second samples, not interval averages.`
+      ? `I/O wait ${percent(details.iowaitPercent)}. Steal ${percent(details.stealPercent)}. One-second readings, not interval averages.`
       : 'CPU detail was not reported.',
   );
   const coreRows = $('cpu-core-rows');
@@ -279,9 +289,13 @@ function renderLive() {
     row.append(name, value);
     coreRows.append(row);
   }
+  const tasks =
+    now.runnableTasks === null || now.runnableTasks === undefined
+      ? 'Runnable tasks not reported.'
+      : `${plural(now.runnableTasks, 'runnable task')}.`;
   setText(
     'process-note',
-    `${now.runnableTasks === null || now.runnableTasks === undefined ? 'Runnable tasks not reported.' : `${whole.format(now.runnableTasks)} runnable tasks.`}${now.cores && now.load ? ` One-minute load per logical CPU: ${loose.format(now.load[0] / now.cores)}.` : ''}`,
+    `${tasks}${now.cores && now.load ? ` One-minute load per logical CPU: ${formatLoad(now.load[0] / now.cores)}.` : ''}`,
   );
   const memoryRows = $('memory-detail-rows');
   memoryRows.replaceChildren();
@@ -300,8 +314,7 @@ function renderLive() {
     name.textContent = label;
     const value = document.createElement('td');
     const bytes = now.memoryBreakdown?.[key];
-    value.textContent =
-      bytes === null || bytes === undefined ? '–' : `${one.format(bytes / 1024 ** 2)} MiB`;
+    value.textContent = bytes === null || bytes === undefined ? '–' : formatSize(bytes);
     row.append(name, value);
     memoryRows.append(row);
   }
@@ -309,7 +322,7 @@ function renderLive() {
   const rows = [...now.temperatures].sort(
     (a, b) =>
       Number(b.label.startsWith('Package')) - Number(a.label.startsWith('Package')) ||
-      a.label.localeCompare(b.label, undefined, { numeric: true }),
+      a.label.localeCompare(b.label, LOCALE, { numeric: true }),
   );
   const body = $('sensor-rows');
   body.replaceChildren();
@@ -320,7 +333,7 @@ function renderLive() {
     const label = document.createElement('td');
     label.textContent = sensorName(sensor.label);
     const value = document.createElement('td');
-    value.textContent = `${loose.format(sensor.celsius)}${NBSP}°C`;
+    value.textContent = formatTemperature(sensor.celsius);
     row.append(label, value);
     body.append(row);
   }
@@ -332,7 +345,10 @@ function renderLive() {
     row.append(cell);
     body.append(row);
   }
-  setText('sensor-note', `Counted as cool again at ${data.thermalRecoverC}${NBSP}°C or below.`);
+  setText(
+    'sensor-note',
+    `Counted as cool again at ${formatTemperature(data.thermalRecoverC)} or below.`,
+  );
 
   setText(
     'monitor-note',
@@ -346,7 +362,7 @@ function renderArchiveNote() {
   setText(
     'version',
     history?.firstAt != null
-      ? `optimon v${live.data.version}. ${whole.format(history.totalSamples)} readings since ${dateOnly.format(new Date(history.firstAt))}.`
+      ? `optimon v${live.data.version}. ${plural(history.totalSamples, 'reading')} since ${dateOnly.format(new Date(history.firstAt))}.`
       : `optimon v${live.data.version}`,
   );
 }
@@ -359,15 +375,14 @@ function renderAvailability() {
       `availability-${days}`,
       period?.coveragePercent === null || period?.coveragePercent === undefined
         ? '–'
-        : `${one.format(period.coveragePercent)}%`,
+        : formatPercent(period.coveragePercent),
     );
     setText(
       `availability-${days}-note`,
-      period?.observedFrom === null || period?.observedFrom === undefined
-        ? 'No archived readings yet.'
-        : period.coveragePercent === null
-          ? 'First reading archived; waiting for elapsed monitoring time.'
-          : `${formatSpan(period.observedMs)} observed since ${shortStamp.format(period.observedFrom)}; about ${formatSpan(period.missingMs)} missing after the 90-second sample allowance. ${whole.format(period.gapCount)} gaps over 3.5 minutes.`,
+      coverageSentence(
+        period,
+        period?.observedFrom == null ? '' : shortStamp.format(period.observedFrom),
+      ),
     );
   }
   setText(
@@ -381,7 +396,7 @@ function renderAvailability() {
   const gaps = availability?.windows.find((value) => value.days === 30)?.recentGaps ?? [];
   for (const gap of gaps) {
     const item = document.createElement('li');
-    item.textContent = `Last reading ${stamp.format(gap.lastSeenAt)}; ${gap.resumedAt === null ? 'no newer sample at export time' : `next reading ${stamp.format(gap.resumedAt)}`}. About ${formatSpan(gap.durationMs)} missing within the window.`;
+    item.textContent = `Last reading ${stamp.format(gap.lastSeenAt)}; ${gap.resumedAt === null ? 'no newer reading at export time' : `next reading ${stamp.format(gap.resumedAt)}`}. About ${formatSpan(gap.durationMs)} without readings within the window.`;
     list.append(item);
   }
   if (!gaps.length) {
@@ -597,7 +612,7 @@ function renderChart() {
       svg(
         'text',
         { x: right, y: y(warn) - 6, 'text-anchor': 'end', class: 'warn-label' },
-        `Warning level ${warn}${NBSP}°C`,
+        `Warning level ${formatTemperature(warn)}`,
       ),
     );
   }

@@ -98,7 +98,9 @@
           </div>
           <div class="reading" id="row-memory">
             <dt>Memory</dt>
-            <dd class="value"><span id="memory-value">–</span><span class="unit">GiB</span></dd>
+            <dd class="value">
+              <span id="memory-value">–</span><span class="unit" id="memory-unit">GiB</span>
+            </dd>
             <dd class="context">
               <progress id="memory-bar" value="0" max="100" aria-label="Memory in use"></progress>
               <span id="memory-context"></span>
@@ -124,7 +126,9 @@
           </div>
           <div class="reading" id="row-swap">
             <dt>Swap</dt>
-            <dd class="value"><span id="swap-value">–</span><span class="unit">GiB</span></dd>
+            <dd class="value">
+              <span id="swap-value">–</span><span class="unit" id="swap-unit">GiB</span>
+            </dd>
             <dd class="context">
               <progress id="swap-bar" value="0" max="100" aria-label="Swap in use"></progress>
               <span id="swap-context"></span>
@@ -132,7 +136,9 @@
           </div>
           <div class="reading" id="row-disk" hidden>
             <dt>Disk</dt>
-            <dd class="value"><span id="disk-value">–</span><span class="unit">GiB</span></dd>
+            <dd class="value">
+              <span id="disk-value">–</span><span class="unit" id="disk-unit">GiB</span>
+            </dd>
             <dd class="context">
               <progress
                 id="disk-bar"
@@ -152,7 +158,7 @@
               <p class="fine" id="cpu-detail-note">Waiting for readings.</p>
               <table class="sensors">
                 <caption class="sr-only">
-                  Per-core CPU busy, one-second sample
+                  Per-core CPU busy, one-second reading
                 </caption>
                 <tbody id="cpu-core-rows"></tbody>
               </table>
@@ -175,7 +181,7 @@
         </details>
       </section>
       <p class="notice" id="offline-readings" hidden>
-        Current readings are unavailable. Any graphs below show previously recorded samples. New
+        Current readings are unavailable. Any graphs below show previously recorded readings. New
         readings will appear when the connection returns.
       </p>
       <section class="trends" aria-labelledby="trends-title">
@@ -235,7 +241,7 @@
               <button type="button" data-window="365d" aria-pressed="false">1y</button>
               <button type="button" data-window="all" aria-pressed="false">All</button>
             </div>
-            <div class="segmented" role="group" aria-label="Measurement">
+            <div class="segmented" role="group" aria-label="Metric">
               <button type="button" data-metric="cpu" aria-pressed="true">CPU</button>
               <button type="button" data-metric="memory" aria-pressed="false">Memory</button>
               <button type="button" data-metric="temperature" aria-pressed="false">
@@ -284,7 +290,7 @@
           <h2 id="availability-title">Monitoring availability</h2>
           <p class="fine">
             Estimated coverage of elapsed time since this archive began, allowing 90 seconds after
-            each sample for collection and timing drift. Missing monitoring is not proof that the
+            each reading for collection and timing drift. Missing monitoring is not proof that the
             machine was powered off.
           </p>
           <dl class="availability-grid">
@@ -303,8 +309,9 @@
           <details class="data-table">
             <summary>Recent monitoring gaps</summary>
             <p class="fine">
-              Gaps over 3.5 minutes; missing duration starts after the 90-second sample allowance.
-              Shorter delays beyond 90 seconds also reduce coverage. Boundaries are approximate.
+              Gaps over 3.5 minutes; the time without readings starts after the 90-second allowance
+              per reading. Shorter delays beyond 90 seconds also reduce coverage. Boundaries are
+              approximate.
             </p>
             <ul class="gap-list" id="gap-list">
               <li>Waiting for history.</li>
@@ -360,7 +367,7 @@
       <span id="version">optimon</span>
       <span class="footer-links">
         <button type="button" class="plain-link" id="privacy-open">Privacy</button>
-        <a class="plain-link" href="https://github.com/dvc-labs/optimon">GitHub</a>
+        <a class="plain-link" href="https://github.com/dvc-labs/optimon">Source on GitHub</a>
       </span>
     </footer>
     <dialog id="privacy-dialog" aria-labelledby="privacy-title">

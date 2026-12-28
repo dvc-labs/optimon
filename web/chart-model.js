@@ -9,6 +9,60 @@ export const SAMPLE_MS = MINUTE;
 /** Keep in step with PUBLIC_STALE_MS in src/dashboard-data.ts. */
 export const STALE_MS = 180_000;
 
+// ---------------------------------------------------------------------------------------------
+// Formatting. The page is English, so every number and date uses one fixed locale, never the
+// browser's: a Dutch browser must not mix "24.944" into English sentences.
+// ---------------------------------------------------------------------------------------------
+
+export const LOCALE = 'en-GB';
+const NBSP = '\u00a0';
+const tenths = new Intl.NumberFormat(LOCALE, {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+const hundredths = new Intl.NumberFormat(LOCALE, {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const whole = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 0 });
+
+/** Counts get thousands separators: 24,944. */
+export const formatCount = (n) => whole.format(n);
+
+/** "1 gap", "2 gaps", "24,944 readings". */
+export function plural(n, singular, many = `${singular}s`) {
+  return `${formatCount(n)} ${n === 1 ? singular : many}`;
+}
+
+/** One decimal: "7.6", "0.0". */
+export const formatTenths = (value) => tenths.format(value + 0);
+
+/** A percentage without its sign: one decimal, except that 0 and 100 need none. */
+export function percentValue(value) {
+  const text = formatTenths(value);
+  return text === '0.0' ? '0' : text === '100.0' ? '100' : text;
+}
+
+/** "0%", "12.5%", "100%". */
+export const formatPercent = (value) => `${percentValue(value)}%`;
+
+/** Temperatures always carry one decimal, so a column never mixes "28 °C" and "28.2 °C". */
+export const formatTemperature = (celsius) => `${formatTenths(celsius)}${NBSP}°C`;
+
+/** Load averages always carry two decimals. */
+export const formatLoad = (value) => hundredths.format(value);
+
+/** Whole MiB below 1024 MiB, otherwise GiB with one decimal. */
+export function formatBytes(bytes) {
+  const mib = bytes / 1024 ** 2;
+  if (Math.round(mib) < 1024) return { value: whole.format(mib), unit: 'MiB' };
+  return { value: formatTenths(mib / 1024), unit: 'GiB' };
+}
+export function formatSize(bytes) {
+  const { value, unit } = formatBytes(bytes);
+  return `${value}${NBSP}${unit}`;
+}
+
 export const WINDOWS = [
   { key: '1h', minutes: 60, label: '1h', phrase: 'the last hour' },
   { key: '6h', minutes: 360, label: '6h', phrase: 'the last 6 hours' },
@@ -189,8 +243,6 @@ export function freshness(status, receivedAt, now) {
   };
 }
 
-const plural = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
-
 export function describeAge(ms) {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 5) return 'just now';
@@ -202,7 +254,6 @@ export function describeAge(ms) {
   return `${plural(Math.round(hours / 24), 'day')} ago`;
 }
 
-const NBSP = ' ';
 /** "9 d 23 h", "5 h 14 min", "12 min". Non-breaking spaces keep each figure with its unit. */
 export function formatSpan(ms) {
   const minutes = Math.max(0, Math.round(ms / MINUTE));
@@ -227,14 +278,29 @@ export function summarySentence(metric, windowKey, aggregate, format) {
 }
 
 /** A count alone cannot establish time coverage when the real sampling cadence drifts. */
-export function sampleCountSentence(count, locale = 'en-GB') {
-  if (!count) return 'No archived samples in this period.';
-  const n = new Intl.NumberFormat(locale);
-  return `${n.format(count)} archived sample${count === 1 ? '' : 's'} in this period. Sampling is approximately once a minute; this count is not an uptime measurement.`;
+export function sampleCountSentence(count) {
+  if (!count) return 'No archived readings in this period.';
+  return `${plural(count, 'archived reading')} in this period. Readings are taken about once a minute; this count is not an uptime measurement.`;
 }
 
-// Plain status descriptions belong beside the chart model, so missing readings can be tested.
-const loose = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+/**
+ * One monitoring-coverage window in words. The window is elapsed time since `since` (a
+ * formatted date), not time that was actually observed, so the sentence says how much of it
+ * had no readings.
+ */
+export function coverageSentence(period, since) {
+  if (period?.observedFrom === null || period?.observedFrom === undefined)
+    return 'No archived readings yet.';
+  if (period.coveragePercent === null)
+    return 'First reading archived; waiting for elapsed monitoring time.';
+  const lead = `Over the last ${formatSpan(period.observedMs)} (since ${since})`;
+  const missing =
+    Math.round(period.missingMs / MINUTE) > 0
+      ? `about ${formatSpan(period.missingMs)} had no readings, beyond the 90-second allowance after each reading`
+      : 'readings covered all of it, allowing 90 seconds after each reading';
+  const gaps = period.gapCount ? plural(period.gapCount, 'gap') : 'No gaps';
+  return `${lead}, ${missing}. ${gaps} over 3.5 minutes.`;
+}
 
 export function hottestReading(data) {
   let best = null;
@@ -258,22 +324,22 @@ export function describeMachine(data, age) {
   if (reading && reading.celsius >= data.thermalWarnC)
     return {
       verdict: 'Running hot.',
-      detail: `${sensorName(reading.label)} is at ${loose.format(reading.celsius)}${NBSP}°C, above the ${data.thermalWarnC}${NBSP}°C warning level. ${read}`,
+      detail: `${sensorName(reading.label)} is at ${formatTemperature(reading.celsius)}, above the ${formatTemperature(data.thermalWarnC)} warning level. ${read}`,
     };
   if (now.memory && now.memory.percent >= 90)
     return {
       verdict: 'Short on memory.',
-      detail: `${loose.format(now.memory.percent)}% of memory is in use. ${read}`,
+      detail: `${formatPercent(now.memory.percent)} of memory is in use. ${read}`,
     };
   if (now.cpuPercent !== null && now.cpuPercent >= 80)
     return {
       verdict: 'Working hard.',
-      detail: `The CPU is at ${loose.format(now.cpuPercent)}%. ${read}`,
+      detail: `The CPU is at ${formatPercent(now.cpuPercent)}. ${read}`,
     };
   if (reading && reading.celsius > data.thermalRecoverC)
     return {
       verdict: 'Warm, but within limits.',
-      detail: `The hottest sensor is at ${loose.format(reading.celsius)}${NBSP}°C; the warning level is ${data.thermalWarnC}${NBSP}°C. ${read}`,
+      detail: `The hottest sensor is at ${formatTemperature(reading.celsius)}; the warning level is ${formatTemperature(data.thermalWarnC)}. ${read}`,
     };
   const missing = [
     now.cpuPercent === null ? 'CPU use' : null,

@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 
 let instance = 0;
 const MINUTE = 60_000;
+const NBSP = '\u00a0';
 function reading(ageSeconds = 0, overrides = {}) {
   const at = Date.now() - ageSeconds * 1000;
   return {
@@ -38,6 +39,7 @@ function history(at) {
     generatedAt: at,
     firstAt: at - 10 * MINUTE,
     lastAt: at,
+    totalSamples: 2,
     windows: [
       {
         key: 'all',
@@ -59,10 +61,12 @@ function history(at) {
 }
 
 /** Run the actual entry module: imports, polling, status changes and history rendering. */
-async function client(t, fetcher) {
+async function client(t, fetcher, { hash = '' } = {}) {
   const scheduled = new Map();
   const intervals = new Map();
   const elements = new Map();
+  const windowListeners = new Map();
+  const replaced = [];
   let sequence = 0;
   let now = 1000;
   const node = () => ({
@@ -71,11 +75,21 @@ async function client(t, fetcher) {
     dataset: {},
     style: {},
     children: [],
+    attributes: new Map(),
+    listeners: new Map(),
+    closed: 0,
     parentElement: { toggleAttribute() {} },
     clientWidth: 640,
     clientHeight: 280,
-    addEventListener() {},
-    setAttribute() {},
+    addEventListener(name, fn) {
+      this.listeners.set(name, fn);
+    },
+    setAttribute(name, value) {
+      this.attributes.set(name, String(value));
+    },
+    getAttribute(name) {
+      return this.attributes.get(name) ?? null;
+    },
     toggleAttribute() {},
     replaceChildren(...children) {
       this.children = children;
@@ -84,7 +98,9 @@ async function client(t, fetcher) {
       this.children.push(...children);
     },
     showModal() {},
-    close() {},
+    close() {
+      this.closed++;
+    },
     contains() {
       return false;
     },
@@ -95,18 +111,38 @@ async function client(t, fetcher) {
     assert.ok(elements.has(id), `dashboard element ${id} exists in the real HTML`);
     return elements.get(id);
   };
+  // The real period and metric buttons, so clicks and aria-pressed can be followed.
+  const buttons = [...html.matchAll(/<button[^>]*\bdata-(window|metric)="([^"]+)"/g)].map(
+    ([, kind, key]) => Object.assign(node(), { dataset: { [kind]: key } }),
+  );
+  const button = (kind, key) => buttons.find((b) => b.dataset[kind] === key);
   const document = {
     hidden: false,
+    title: 'optimon: live readings from a home server',
     body: { dataset: {} },
     getElementById: element,
-    querySelectorAll: () => [],
+    querySelectorAll: (selector) =>
+      buttons.filter((b) => b.dataset[selector.match(/^\[data-(window|metric)\]$/)?.[1]]),
     addEventListener() {},
     createElement: node,
     createElementNS: node,
   };
+  const location = { hash };
   const globals = {
     document,
-    window: { addEventListener() {} },
+    window: {
+      location,
+      history: {
+        state: null,
+        replaceState(_state, _title, url) {
+          replaced.push(url);
+          location.hash = url;
+        },
+      },
+      addEventListener(name, fn) {
+        windowListeners.set(name, fn);
+      },
+    },
     ResizeObserver: class {
       observe() {}
     },
@@ -148,6 +184,18 @@ async function client(t, fetcher) {
   return {
     element,
     document,
+    button,
+    location,
+    replaced,
+    pressed: () =>
+      buttons
+        .filter((b) => b.getAttribute('aria-pressed') === 'true')
+        .map((b) => Object.values(b.dataset)[0]),
+    click: (kind, key) => button(kind, key).listeners.get('click')(),
+    navigate(next) {
+      location.hash = next;
+      windowListeners.get('hashchange')();
+    },
     async poll() {
       const timer = [...scheduled].find(([, timer]) => timer.ms === 30_000);
       assert.ok(timer, 'the real client scheduled its next poll');
@@ -257,7 +305,7 @@ test('unreadable metrics display dashes while a measured zero remains a real rea
   assert.match(ui.element('memory-context').textContent, /Not reported/);
   payload = reading(0, { cpuPercent: 0 });
   await ui.poll();
-  assert.equal(ui.element('cpu-value').textContent, '0.0');
+  assert.equal(ui.element('cpu-value').textContent, '0');
 });
 
 test('a new visitor without any successful response immediately sees unavailable readings', async (t) => {
@@ -343,13 +391,14 @@ test('new live details preserve measured zero, unknown per-core values and optio
     Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload),
   );
   assert.equal(ui.element('row-disk').hidden, false);
-  assert.equal(ui.element('disk-value').textContent, '0.0');
-  assert.match(ui.element('cpu-detail-note').textContent, /I\/O wait 0.0%.*Steal not reported/);
+  assert.equal(ui.element('disk-value').textContent, '0');
+  assert.equal(ui.element('disk-unit').textContent, 'MiB');
+  assert.match(ui.element('cpu-detail-note').textContent, /I\/O wait 0%.*Steal not reported/);
   const cores = ui.element('cpu-core-rows').children;
-  assert.equal(cores[0].children[1].textContent, '0.0%');
+  assert.equal(cores[0].children[1].textContent, '0%');
   assert.equal(cores[1].children[1].textContent, 'not reported');
   assert.match(ui.element('process-note').textContent, /^0 runnable tasks/);
-  assert.equal(ui.element('memory-detail-rows').children[0].children[1].textContent, '0.0 MiB');
+  assert.equal(ui.element('memory-detail-rows').children[0].children[1].textContent, '0\u00a0MiB');
   payload = reading(0, { disk: null });
   await ui.poll();
   assert.equal(ui.element('row-disk').hidden, true);
@@ -380,11 +429,18 @@ test('availability renders observed coverage and dated monitoring gaps as histor
     Response.json(path === '/api/history' ? archive : payload),
   );
   assert.equal(ui.element('availability-7').textContent, '50.0%');
-  assert.match(ui.element('availability-30-note').textContent, /1\sh 0\smin observed since/);
-  assert.match(ui.element('availability-30-note').textContent, /30\smin missing.*90-second/);
-  assert.doesNotMatch(ui.element('availability-30-note').textContent, /observed minutes|NaN/);
+  // Elapsed time, not observed time: the sentence says how much of it had no readings.
+  assert.match(
+    ui.element('availability-30-note').textContent,
+    /^Over the last 1\sh 0\smin \(since .+\), about 30\smin had no readings, beyond the 90-second allowance/,
+  );
+  assert.match(ui.element('availability-30-note').textContent, /\. 1 gap over 3\.5 minutes\.$/);
+  assert.doesNotMatch(ui.element('availability-30-note').textContent, /observed|gaps over|NaN/);
   assert.match(ui.element('availability-updated').textContent, /^Archive summary as of/);
-  assert.match(ui.element('gap-list').children[0].textContent, /next reading.*29\smin missing/);
+  assert.match(
+    ui.element('gap-list').children[0].textContent,
+    /next reading.*29\smin without readings/,
+  );
 });
 
 test('first archived reading waits for an elapsed interval without claiming missing history', async (t) => {
@@ -415,5 +471,53 @@ test('first archived reading waits for an elapsed interval without claiming miss
     /waiting for elapsed monitoring time/,
   );
   assert.doesNotMatch(ui.element('availability-7-note').textContent, /No archived readings/);
-  assert.match(ui.element('chart-note').textContent, /archived samples.*not an uptime measurement/);
+  assert.match(
+    ui.element('chart-note').textContent,
+    /archived readings.*not an uptime measurement/,
+  );
+});
+
+test('numbers, sizes and counts use one en-GB style with real plurals and logical CPUs', async (t) => {
+  const payload = reading(0, {
+    cores: 1,
+    runnableTasks: 1,
+    cpuPercent: 100,
+    memory: {
+      used: 512 * 1024 ** 2,
+      total: 8 * 1024 ** 3,
+      available: 7.5 * 1024 ** 3,
+      percent: 6.25,
+    },
+    swap: { used: 0, total: 4 * 1024 ** 3, available: 4 * 1024 ** 3, percent: 0 },
+    load: [0.08, 0.2, 1234.5],
+    temperatures: [{ label: 'Package id 0', celsius: 28 }],
+  });
+  const archive = { ...history(payload.data.generatedAt), totalSamples: 24944 };
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  assert.equal(ui.element('cpu-value').textContent, '100');
+  assert.equal(ui.element('cpu-context').textContent, '1 logical CPU');
+  assert.equal(ui.element('memory-value').textContent, '512');
+  assert.equal(ui.element('memory-unit').textContent, 'MiB');
+  assert.equal(
+    ui.element('memory-context').textContent,
+    `6.3% of 8.0${NBSP}GiB, 7.5${NBSP}GiB available`,
+  );
+  assert.equal(ui.element('swap-value').textContent, '0');
+  assert.equal(ui.element('swap-unit').textContent, 'MiB');
+  assert.equal(ui.element('swap-context').textContent, `0% of 4.0${NBSP}GiB`);
+  assert.equal(ui.element('temp-value').textContent, '28.0');
+  assert.equal(ui.element('sensor-rows').children[0].children[1].textContent, `28.0${NBSP}°C`);
+  assert.equal(ui.element('load-value').textContent, '0.08');
+  assert.equal(
+    ui.element('load-context').textContent,
+    'Averages over 1, 5 and 15 minutes: 0.08, 0.20, 1,234.50, on 1 logical CPU.',
+  );
+  assert.equal(
+    ui.element('process-note').textContent,
+    '1 runnable task. One-minute load per logical CPU: 0.08.',
+  );
+  assert.match(ui.element('version').textContent, /^optimon v0\.3\.1\. 24,944 readings since /);
+  assert.doesNotMatch(ui.element('cpu-context').textContent, /cores/);
 });
