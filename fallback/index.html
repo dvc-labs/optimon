@@ -48,7 +48,10 @@
   <body data-state="offline">
     <a class="skip-link" href="#main">Skip to the status</a>
     <header class="masthead">
-      <a class="wordmark" href="https://www.davevancauwenberghe.be" aria-label="dvc."
+      <a
+        class="wordmark"
+        href="https://www.davevancauwenberghe.be"
+        aria-label="dvc., the author’s website"
         >dvc<span>.</span></a
       >
       <span class="site-name">optimon</span>
@@ -66,9 +69,7 @@
           break. Fresh readings will return when it reconnects.
         </p>
         <div class="fallback-actions">
-          <button type="button" id="retry" class="retry-button" hidden>
-            Check again <span aria-hidden="true">↗</span>
-          </button>
+          <button type="button" id="retry" class="retry-button" hidden>Check again</button>
           <a class="plain-link" href="/" id="refresh">Refresh dashboard</a>
         </div>
         <p class="fine" id="retry-status" role="status" aria-live="polite">
@@ -88,18 +89,18 @@
         <dl class="offline-grid">
           <div>
             <dt>CPU</dt>
-            <dd>Unavailable</dd>
-            <dd class="sample-note">No fresh sample</dd>
+            <dd>–</dd>
+            <dd class="reading-note">No fresh reading</dd>
           </div>
           <div>
             <dt>Memory</dt>
-            <dd>Unavailable</dd>
-            <dd class="sample-note">No fresh sample</dd>
+            <dd>–</dd>
+            <dd class="reading-note">No fresh reading</dd>
           </div>
           <div>
             <dt>Temperature</dt>
-            <dd>Unavailable</dd>
-            <dd class="sample-note">No fresh sample</dd>
+            <dd>–</dd>
+            <dd class="reading-note">No fresh reading</dd>
           </div>
         </dl>
       </section>
@@ -107,8 +108,8 @@
         <section aria-labelledby="history-title">
           <h2 id="history-title">A pause in the readings.</h2>
           <p>
-            The archive stays on optiplex. There are no new measurements while the monitor is away,
-            and missing readings are never replaced with zeroes.
+            The archive stays on optiplex. There are no new readings while the monitor is away, and
+            missing readings are never replaced with zeroes.
           </p>
         </section>
         <section aria-labelledby="reconnect-title">
@@ -127,7 +128,7 @@
       <span>optimon · waiting for optiplex</span
       ><span class="footer-links"
         ><button type="button" class="plain-link" id="privacy-open" hidden>Privacy</button
-        ><a class="plain-link" href="https://github.com/dvc-labs/optimon">GitHub</a></span
+        ><a class="plain-link" href="https://github.com/dvc-labs/optimon">Source on GitHub</a></span
       >
     </footer>
     <dialog id="privacy-dialog" aria-labelledby="privacy-title">
@@ -137,7 +138,7 @@
           <button type="button" class="plain-link" id="privacy-close">Close</button>
         </div>
         <p>
-          This fallback page receives no host measurements, Discord IDs, command records or bot
+          This fallback page receives no host readings, Discord IDs, command records or bot
           credentials. The private archive stays on the home server.
         </p>
         <p>

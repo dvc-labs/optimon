@@ -45,7 +45,11 @@ test('the VPS serves matching self-hosted branding, valid assets and an uncachea
   assert.ok(response.headers.get('content-security-policy').includes("script-src 'self'"));
   assert.ok(!response.headers.get('content-security-policy').includes('unsafe-inline'));
   assert.ok(html.includes('optiplex is currently unreachable.'));
+  assert.match(html, /class="wordmark"[^>]*aria-label="dvc\., the author’s website"/);
   assert.match(html, /<dialog[^>]*>\s*<div class="dialog-body">/);
+  assert.ok(!html.includes('↗'), 'Check again is not an external link');
+  assert.ok(!html.includes('>Unavailable<'), 'missing readings are a dash, as on the dashboard');
+  assert.doesNotMatch(html, /\bsamples?\b|\bmeasurements?\b/i);
   assert.ok(html.includes('href="https://dashboard.test/"'));
   assert.ok(html.includes('summary_large_image'));
   assert.ok(!html.includes('__ASSET_VERSION__'));
@@ -61,6 +65,8 @@ test('the VPS serves matching self-hosted branding, valid assets and an uncachea
     assert.ok((await asset.arrayBuffer()).byteLength > 0);
   }
   const css = await (await fetch(base + '/assets/dashboard.css')).text();
+  const fallbackCss = await (await fetch(base + '/fallback-assets/fallback.css')).text();
+  assert.ok(!fallbackCss.includes(':disabled'), 'a busy retry stays focusable');
   assert.ok(css.includes("font-family: 'League Spartan'"));
   assert.ok(css.includes('letter-spacing: -0.082em'));
   assert.ok(css.includes('--paper: #000000'));
