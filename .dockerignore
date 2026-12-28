@@ -1,37 +1,30 @@
-.git
-.github
-node_modules
-dist
-coverage
-data
-public-data
-tls
-certs
-scripts
-.env
-.env.*
-*.log
-*.tsbuildinfo
-.DS_Store
-.idea
-.vscode
-.secrets
-.wrangler
-deploy
-*.pem
-*.key
-*.csr
-*.crt
-*.p12
-*.pfx
-test
-docs
-CLAUDE.md
-.claude
-.mcp.json
+# Allowlist: the build context holds only what the Dockerfile copies.
+# Anything new in the repository stays out of every image by default.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!src
+!web
+!fallback
 
-*.sqlite
-*.sqlite-wal
-*.sqlite-shm
-*.corrupt-*
-*.migrated
+# Never inside those directories either. A pattern without **/ only
+# matches at the root of the build context.
+**/.DS_Store
+**/Thumbs.db
+**/*.log
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.csr
+**/*.crt
+**/*.p12
+**/*.pfx
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/*.corrupt-*
+**/*.migrated
+**/node_modules
