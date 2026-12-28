@@ -2,8 +2,16 @@ import { MessageFlags, type ChatInputCommandInteraction, type EmbedBuilder } fro
 import type { Config } from './config.js';
 import type { SnapshotPublisher } from './dashboard-publisher.js';
 import { handleCommand, isKnownCommand, type CommandContext } from './commands.js';
-import { Cooldown, ReportControls } from './controls.js';
-import { baseEmbed, statsEmbed, thermalEmbed, diskEmbed } from './embeds.js';
+import { Cooldown, ReportControls, type PostKind } from './controls.js';
+import {
+  diskEmbed,
+  failureEmbed,
+  statsEmbed,
+  storageRecoveryField,
+  thermalEmbed,
+} from './embeds.js';
+import { formatPercent, formatTemperature } from './format.js';
+import { LABELS } from './glossary.js';
 import type { StartupContext } from './availability.js';
 import type { ConnectionStatus } from './discord-connection.js';
 import { withDeadline } from './deadline.js';
@@ -221,19 +229,23 @@ export class MonitorRuntime {
       const embed = statsEmbed(snapshot, this.config, true, this.firstSample);
       if (!this.ready) return;
       const storage = this.options.telemetry.status();
-      if (storage.recoveries)
-        embed.addFields({
-          name: 'Storage recovery',
-          value:
-            'Corrupt data was preserved separately and monitoring resumed. The owner can check diagnostics and backups.',
-        });
+      if (storage.recoveries) embed.addFields(storageRecoveryField());
       await this.deliver(embed);
       this.reports.lastReportAt = Date.now();
     } catch (error) {
       if (this.halt.signal.aborted) return;
-      this.reports.failures++;
-      this.logger('startup_notification_failed', safeError(error));
+      this.postFailed('startup', 'startup_notification_failed', error);
     }
+  }
+
+  private postFailed(
+    kind: PostKind,
+    event: string,
+    error: unknown,
+    details: Record<string, unknown> = {},
+  ): void {
+    this.reports.recordFailure(kind);
+    this.logger(event, { ...details, ...safeError(error) });
   }
 
   sample(): Promise<void> {
@@ -294,7 +306,10 @@ export class MonitorRuntime {
     // transition again, and a second send would duplicate it. hot/recovered stay in order because
     // a watch only reports 'recovered' after 'hot' was confirmed, and vice versa.
     if (!event || !this.ready || this.alerts.has(kind)) return;
-    const embed = kind === 'thermal' ? thermalEmbed(event, snapshot) : diskEmbed(event, snapshot);
+    const embed =
+      kind === 'thermal'
+        ? thermalEmbed(event, snapshot, this.config)
+        : diskEmbed(event, snapshot, this.config);
     const delivery = this.track(this.deliverAlert(kind, event, embed)).finally(() => {
       this.alerts.delete(kind);
     });
@@ -309,20 +324,20 @@ export class MonitorRuntime {
       this.logger(`${kind}_notification_sent`, { state: event });
     } catch (error) {
       if (this.halt.signal.aborted) return;
-      this.reports.failures++;
-      if (kind === 'thermal') this.reports.thermalFailures++;
-      else this.reports.diskFailures++;
-      this.logger(`${kind}_notification_failed`, { state: event, ...safeError(error) });
+      this.postFailed(kind, `${kind}_notification_failed`, error, { state: event });
     }
   }
 
   private updateActivity(snapshot: Snapshot): void {
     if (!this.ready) return;
     const temperature = hottestTemperature(snapshot);
+    // The same names and number formats as /stats and the dashboard.
     const readings = [
-      temperature === null ? null : `${temperature.toFixed(0)} °C`,
-      snapshot.cpuPercent === null ? null : `CPU ${snapshot.cpuPercent.toFixed(0)}%`,
-      snapshot.memory === null ? null : `RAM ${snapshot.memory.percent.toFixed(0)}%`,
+      temperature === null ? null : formatTemperature(temperature),
+      snapshot.cpuPercent === null ? null : `${LABELS.cpu} ${formatPercent(snapshot.cpuPercent)}`,
+      snapshot.memory === null
+        ? null
+        : `${LABELS.memory} ${formatPercent(snapshot.memory.percent)}`,
     ].filter(Boolean);
     try {
       this.options.gateway.activity(
@@ -383,8 +398,7 @@ export class MonitorRuntime {
       this.logger('stats_report_sent');
     } catch (error) {
       if (this.halt.signal.aborted) return;
-      this.reports.failures++;
-      this.logger('stats_report_failed', safeError(error));
+      this.postFailed('scheduled', 'stats_report_failed', error);
     }
   }
 
@@ -424,11 +438,7 @@ export class MonitorRuntime {
       outcome = 'failed';
       this.logger('interaction_failed', safeError(error));
       const payload = {
-        embeds: [
-          baseEmbed('Optimon · Command failed').setDescription(
-            'Please try again later. The owner can check the bot logs.',
-          ),
-        ],
+        embeds: [failureEmbed()],
         allowedMentions: { parse: [] as [] },
       };
       try {

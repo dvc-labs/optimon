@@ -1,17 +1,29 @@
+/** Every kind of post Optimon makes in the report channel (not slash-command replies). */
+export const POST_KINDS = ['scheduled', 'startup', 'manual', 'thermal', 'disk'] as const;
+export type PostKind = (typeof POST_KINDS)[number];
+export type PostFailures = Record<PostKind, number>;
+
 export interface ReportStatus {
   pausedUntil: number | null;
   lastReportAt: number | null;
-  failures: number;
-  thermalFailures: number;
-  diskFailures: number;
+  /** Failed channel posts by kind; each failure is counted once. */
+  failures: PostFailures;
 }
 
 export class ReportControls {
   private pauseUntil = 0;
   lastReportAt: number | null = null;
-  failures = 0;
-  thermalFailures = 0;
-  diskFailures = 0;
+  readonly failures: PostFailures = {
+    scheduled: 0,
+    startup: 0,
+    manual: 0,
+    thermal: 0,
+    disk: 0,
+  };
+
+  recordFailure(kind: PostKind): void {
+    this.failures[kind]++;
+  }
 
   pause(minutes: number, now = Date.now()): number {
     if (!Number.isInteger(minutes) || minutes < 5 || minutes > 1440) {
@@ -30,9 +42,7 @@ export class ReportControls {
     return {
       pausedUntil: this.isPaused(now) ? this.pauseUntil : null,
       lastReportAt: this.lastReportAt,
-      failures: this.failures,
-      thermalFailures: this.thermalFailures,
-      diskFailures: this.diskFailures,
+      failures: { ...this.failures },
     };
   }
 }

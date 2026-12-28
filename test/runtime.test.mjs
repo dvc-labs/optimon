@@ -172,7 +172,7 @@ test('Discord unavailable at boot never blocks durable samples, public exports o
   assert.equal(f.telemetry.status().metricCount, 4);
   assert.equal(published.length, 4);
   assert.equal(
-    f.runtime.reports.failures,
+    f.runtime.reports.failures.scheduled,
     0,
     'skipped disconnected reports are not failed deliveries',
   );
@@ -268,7 +268,7 @@ test('disk delivery failures retry and alerts continue during a scheduled-report
   f.advance();
   await f.jobs[0].task();
   assert.equal(f.runtime.disk.active, false);
-  assert.equal(f.runtime.reports.diskFailures, 1);
+  assert.equal(f.runtime.reports.failures.disk, 1);
   assert.ok(f.logs.some((entry) => entry.event === 'disk_notification_failed'));
   reject = false;
   f.advance();
@@ -280,7 +280,7 @@ test('disk delivery failures retry and alerts continue during a scheduled-report
   f.advance();
   await f.jobs[0].task();
   assert.equal(f.runtime.disk.active, false);
-  assert.match(f.sent.at(-1).title, /Disk space recovered/);
+  assert.equal(f.sent.at(-1).title, 'Recovered · Disk space');
 });
 
 test('sampling starts before Discord setup; ready wiring registers and posts only once', async (t) => {
@@ -302,7 +302,7 @@ test('sampling starts before Discord setup; ready wiring registers and posts onl
   assert.equal(f.telemetry.status().metricCount, 2);
   await f.jobs[1].task();
   assert.equal(f.sent.length, 2);
-  assert.equal(f.sent[1].title, 'Optimon · Host snapshot');
+  assert.equal(f.sent[1].title, 'Host snapshot');
 });
 
 test('thermal send failures have dedicated logs and diagnostic counters and retry before confirmation', async (t) => {
@@ -323,8 +323,8 @@ test('thermal send failures have dedicated logs and diagnostic counters and retr
   f.advance();
   await f.jobs[0].task();
   assert.equal(f.runtime.thermal.active, false);
-  assert.equal(f.runtime.reports.failures, 1);
-  assert.equal(f.runtime.reports.thermalFailures, 1);
+  assert.equal(f.runtime.reports.failures.thermal, 1);
+  assert.equal(f.runtime.reports.failures.scheduled, 0, 'each failed post counts once');
   assert.equal(f.logs.filter((entry) => entry.event === 'thermal_notification_failed').length, 1);
   assert.equal(
     f.logs.some((entry) => entry.event === 'monitor_sample_failed'),
@@ -350,13 +350,16 @@ test('thermal send failures have dedicated logs and diagnostic counters and retr
   f.advance();
   await f.jobs[0].task();
   assert.equal(f.runtime.thermal.active, false);
-  assert.equal(f.runtime.reports.thermalFailures, 2);
+  assert.equal(f.runtime.reports.failures.thermal, 2);
   const diagnostics = f.interaction('diagnostics');
   await f.runtime.dispatch(diagnostics);
   const fields = diagnostics.calls[1][1].embeds[0].toJSON().fields;
-  assert.equal(fields.find((field) => field.name === 'Thermal delivery failures').value, '2');
+  assert.match(
+    fields.find((field) => field.name === 'Reports and alerts').value,
+    /Channel post failures: scheduled 0 · startup 0 · manual 0 · thermal 2 · disk 0/,
+  );
   await f.jobs[1].task();
-  assert.equal(f.sent.at(-1).title, 'Optimon · Host snapshot');
+  assert.equal(f.sent.at(-1).title, 'Host snapshot');
 });
 
 test('pausing channel reports does not pause durable samples, thermal alerts or the external heartbeat', async (t) => {
@@ -531,7 +534,7 @@ test('failed owner interactions keep private replies and audit errors do not dis
   assert.equal(request.calls[1][0], 'edit');
   assert.match(request.calls[1][1].embeds[0].toJSON().title, /Command failed/);
   assert.equal(f.logs.filter((entry) => entry.event === 'command_audit_failed').length, 2);
-  assert.equal(f.runtime.reports.failures, 1);
+  assert.equal(f.runtime.reports.failures.manual, 1);
 });
 
 test('application mismatch and failed registration leave sampling running and setup can retry', async (t) => {
@@ -762,7 +765,7 @@ test('sampling, the heartbeat and health continue while a Discord alert send han
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.equal(attempts[0].signal.aborted, true, 'the deadline aborts the request');
   assert.equal(attempts[0].signal.reason.name, 'DeadlineExceeded');
-  assert.equal(f.runtime.reports.thermalFailures, 1);
+  assert.equal(f.runtime.reports.failures.thermal, 1);
   const failure = f.logs.find((entry) => entry.event === 'thermal_notification_failed');
   assert.equal(failure.name, 'DeadlineExceeded');
   assert.equal(failure.state, 'hot');
@@ -822,7 +825,7 @@ test('shutdown flushes and closes storage before slow tasks, then aborts them', 
     close();
   };
   const report = f.jobs[1].task();
-  const failures = f.runtime.reports.failures;
+  const failures = f.runtime.reports.status().failures;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(attempts.length, 1);
   const started = Date.now();
@@ -833,8 +836,8 @@ test('shutdown flushes and closes storage before slow tasks, then aborts them', 
   assert.equal(attempts[0].signal.aborted, true, 'remaining sends are aborted at shutdown');
   assert.ok(f.logs.some((entry) => entry.event === 'shutdown_tasks_abandoned' && entry.tasks >= 1));
   await report;
-  assert.equal(
-    f.runtime.reports.failures,
+  assert.deepEqual(
+    f.runtime.reports.status().failures,
     failures,
     'a send cancelled by shutdown is not a failure',
   );

@@ -9,6 +9,7 @@ import {
   PermissionFlagsBits,
 } from 'discord.js';
 import { commandDefinitions, registerCommands, handleCommand } from '../dist/commands.js';
+import { STATUS_COLORS } from '../dist/embeds.js';
 import { Cooldown, ReportControls } from '../dist/controls.js';
 import { MetricsCache } from '../dist/monitoring.js';
 import { config, ownerId, snapshot, historySummary, telemetryStatus } from './fixtures.mjs';
@@ -237,6 +238,9 @@ test('owner authorization fails closed even when the caller has Discord Administ
       assert.deepEqual(events, ['reply']);
       assert.equal(request.calls[0][1].flags, MessageFlags.Ephemeral);
       assert.deepEqual(request.calls[0][1].allowedMentions, { parse: [] });
+      const denial = request.calls[0][1].embeds[0].toJSON();
+      assert.equal(denial.title, 'Owner only');
+      assert.equal(denial.color, STATUS_COLORS.muted);
       assert.equal(context.reports.isPaused(), false);
       assert.equal(context.cache.last, null);
       assert.equal(sent.length, 0);
@@ -340,6 +344,24 @@ test('per-user command cooldowns do not block other users', async () => {
   assert.equal(events.filter((event) => event === 'read').length, 1);
 });
 
+test('resume says so when nothing was paused, and pause names what keeps running', async () => {
+  const { context, interaction } = harness();
+  context.cooldown = new Cooldown(0);
+  const idle = interaction('resume');
+  await handleCommand(idle, context);
+  assert.equal(idle.calls[1][1].embeds[0].toJSON().title, 'Reports were not paused');
+  const pause = interaction('pause', { minutes: 30 });
+  await handleCommand(pause, context);
+  assert.match(
+    pause.calls[1][1].embeds[0].toJSON().description,
+    /<t:\d+:f> \(<t:\d+:R>\)\.\nSampling and thermal alerts continue\. A bot restart clears the pause\./,
+  );
+  const resume = interaction('resume');
+  await handleCommand(resume, context);
+  assert.equal(resume.calls[1][1].embeds[0].toJSON().title, 'Scheduled reports resumed');
+  assert.equal(context.reports.isPaused(), false);
+});
+
 test('a failed forced post records a failure without claiming success', async () => {
   const { context, interaction } = harness();
   context.reporter.send = async () => {
@@ -348,7 +370,8 @@ test('a failed forced post records a failure without claiming success', async ()
   const request = interaction('snapshot');
   await assert.rejects(handleCommand(request, context), /fixture permission failure/);
   assert.equal(context.reports.lastReportAt, null);
-  assert.equal(context.reports.failures, 1);
+  assert.equal(context.reports.failures.manual, 1);
+  assert.equal(context.reports.failures.scheduled, 0);
   assert.deepEqual(
     request.calls.map(([method]) => method),
     ['defer'],

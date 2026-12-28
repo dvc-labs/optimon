@@ -42,8 +42,14 @@ test('about, startup and stats share branding and distinguish host and process u
   }
   const startup = embeds[1].toJSON();
   assert.match(startup.description, /first recorded start/);
-  assert.equal(startup.fields.find((field) => field.name === 'Host uptime').value, '1d 1h 0m');
-  assert.equal(startup.fields.find((field) => field.name === 'Bot uptime').value, '0h 0m');
+  assert.equal(
+    startup.fields.find((field) => field.name === 'Host uptime').value,
+    '1\u00a0d 1\u00a0h',
+  );
+  assert.equal(
+    startup.fields.find((field) => field.name === 'Monitor uptime').value,
+    'under a minute',
+  );
   assert.equal(
     embeds[0].toJSON().fields.find((field) => field.name === 'Scheduled reports').value,
     `Every 60 minutes in <#${config.channelId}>`,

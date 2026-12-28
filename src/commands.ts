@@ -2,6 +2,7 @@ import {
   ApplicationCommandType,
   MessageFlags,
   SlashCommandBuilder,
+  type EmbedBuilder,
   type APIApplicationCommand,
   type ApplicationCommandManager,
   type ChatInputCommandInteraction,
@@ -10,14 +11,20 @@ import type { Config } from './config.js';
 import { Cooldown, type ReportControls } from './controls.js';
 import {
   aboutEmbed,
-  baseEmbed,
+  auditEmbed,
+  comparisonEmbed,
+  cooldownEmbed,
+  deniedEmbed,
   diagnosticsEmbed,
   helpEmbed,
   historyEmbed,
+  outagesEmbed,
+  pausedEmbed,
   pingEmbed,
+  resumedEmbed,
+  snapshotPostedEmbed,
   statsEmbed,
   uptimeEmbed,
-  outagesEmbed,
   vibeEmbed,
 } from './embeds.js';
 import type { MetricsCache } from './monitoring.js';
@@ -26,7 +33,6 @@ import type { TelemetryStatus } from './telemetry.js';
 import type { HistoryReader } from './history-query.js';
 import type { CommandOutcome, TelemetryStore } from './telemetry.js';
 import type { ExternalHeartbeatStatus } from './heartbeat.js';
-import { auditEmbed, comparisonEmbed } from './embeds.js';
 import type { ExportStatus } from './dashboard-publisher.js';
 import type { ConnectionStatus } from './discord-connection.js';
 
@@ -48,8 +54,10 @@ const OWNER_COMMANDS = [
   ['resume', 'Resume scheduled reports at their usual cadence.'],
   ['audit', 'Private timestamped command execution log.'],
 ] as const;
+type CommandName = (typeof PUBLIC_COMMANDS)[number][0] | (typeof OWNER_COMMANDS)[number][0];
 const ownerNames = new Set<string>(OWNER_COMMANDS.map(([name]) => name));
 const commandNames = new Set<string>([...PUBLIC_COMMANDS, ...OWNER_COMMANDS].map(([name]) => name));
+/** Retired slash-command groups; stale pickers may still send them for a while. */
 const legacyNames = new Set(['optiplex', 'optiplex-admin']);
 export function isKnownCommand(name: string): boolean {
   return commandNames.has(name);
@@ -61,6 +69,8 @@ export function commandDefinitions(): SlashCommandBuilder[] {
       .setName(name)
       .setDescription(description)
       .setNSFW(false);
+    // Hidden from non-admins by default. This is presentation only: handleCommand still checks
+    // the guild and ADMIN_ID, whatever Discord shows.
     if (ownerNames.has(name)) command.setDefaultMemberPermissions(0);
     if (name === 'history' || name === 'compare')
       command.addIntegerOption((option) =>
@@ -160,95 +170,79 @@ export async function handleCommand(
   const { config, cache, reports, reporter } = context;
   const name = interaction.commandName;
   if (!commandNames.has(name)) return false;
-  async function deny(
-    title: string,
-    description: string,
-    outcome: CommandOutcome = 'denied',
-  ): Promise<boolean> {
+  async function deny(embed: EmbedBuilder, outcome: CommandOutcome = 'denied'): Promise<boolean> {
     context.auditOutcome?.(outcome);
     await interaction.reply({
-      embeds: [baseEmbed(title).setDescription(description)],
+      embeds: [embed],
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
     return true;
   }
-  if (interaction.guildId !== config.guildId)
-    return deny('Unavailable here', 'This bot is configured for a different server.');
+  if (interaction.guildId !== config.guildId) return deny(deniedEmbed('guild'));
   const admin = ownerNames.has(name);
   // User-ID authorization is mandatory even if Discord grants Administrator or a command override.
-  if (admin && (!config.adminId || interaction.user.id !== config.adminId)) {
-    return deny(
-      'Owner controls',
-      config.adminId
-        ? 'This command is reserved for the configured bot owner.'
-        : 'Owner controls are disabled until ADMIN_ID is configured.',
-    );
-  }
+  if (admin && (!config.adminId || interaction.user.id !== config.adminId))
+    return deny(deniedEmbed(config.adminId ? 'owner' : 'owner-disabled'));
   const wait = context.cooldown.take(interaction.user.id);
-  if (wait)
-    return deny('One moment', `Try again in ${Math.ceil(wait / 1000)} seconds.`, 'cooldown');
+  if (wait) return deny(cooldownEmbed(wait), 'cooldown');
   const started = performance.now();
   await interaction.deferReply(admin ? { flags: MessageFlags.Ephemeral } : {});
   const acknowledgementMs = performance.now() - started;
-  const edit = async (
-    embed: ReturnType<typeof baseEmbed>,
-    outcome: CommandOutcome = 'ok',
-  ): Promise<boolean> => {
+  const edit = async (embed: EmbedBuilder, outcome: CommandOutcome = 'ok'): Promise<boolean> => {
     context.auditOutcome?.(outcome);
     await interaction.editReply({ embeds: [embed], allowedMentions: { parse: [] } });
     return true;
   };
-  if (name === 'about') return edit(aboutEmbed(config, reports.status()));
-  if (!admin) {
-    if (name === 'help') return edit(helpEmbed(config));
-    if (name === 'ping') return edit(pingEmbed(context.gatewayPing(), acknowledgementMs));
-    if (name === 'history')
+  const command = name as CommandName;
+  switch (command) {
+    case 'about':
+      return edit(aboutEmbed(config, reports.status()));
+    case 'help':
+      return edit(helpEmbed(config));
+    case 'ping':
+      return edit(pingEmbed(context.gatewayPing(), acknowledgementMs));
+    case 'history':
       return edit(
         historyEmbed(
           await context.archive.summary((interaction.options.getInteger('hours') ?? 1) * 60),
         ),
       );
-    if (name === 'compare')
+    case 'compare':
       return edit(
         comparisonEmbed(
           await context.archive.compare((interaction.options.getInteger('hours') ?? 24) * 60),
         ),
       );
-    if (name === 'outages') {
+    case 'outages': {
       const availability = await context.archive.availability();
       const days = interaction.options.getInteger('days') ?? 7;
       const window = availability.windows.find((value) => value.days === days);
       if (!window) throw new Error('Unsupported availability window.');
       return edit(outagesEmbed(window));
     }
-    const snapshot = await cache.getSnapshot();
-    if (name === 'stats') return edit(statsEmbed(snapshot, config));
-    if (name === 'uptime')
-      return edit(uptimeEmbed(snapshot, config, await context.archive.availability()));
-    if (name === 'vibe') return edit(vibeEmbed(snapshot));
-  } else {
-    if (name === 'audit')
+    case 'stats':
+      return edit(statsEmbed(await cache.getSnapshot(), config));
+    case 'uptime':
+      return edit(
+        uptimeEmbed(await cache.getSnapshot(), config, await context.archive.availability()),
+      );
+    case 'vibe':
+      return edit(vibeEmbed(await cache.getSnapshot(), config));
+    case 'audit':
       return edit(
         auditEmbed(context.archive.recentCommands(interaction.options.getInteger('limit') ?? 10)),
       );
-    if (name === 'pause') {
-      const until = reports.pause(interaction.options.getInteger('minutes') ?? 60);
+    case 'pause':
       return edit(
-        baseEmbed('Optimon · Scheduled reports paused').setDescription(
-          `Paused until <t:${Math.floor(until / 1000)}:F>.\nSensor sampling and thermal alerts continue. A bot restart clears the pause.`,
-        ),
+        pausedEmbed(reports.pause(interaction.options.getInteger('minutes') ?? 60), config),
       );
-    }
-    if (name === 'resume') {
+    case 'resume': {
+      const paused = reports.isPaused();
       reports.resume();
-      return edit(
-        baseEmbed('Optimon · Scheduled reports resumed').setDescription(
-          `Reports will post at the next regular ${config.intervalMinutes}-minute tick. Use \`/snapshot\` for a post now.`,
-        ),
-      );
+      return edit(resumedEmbed(config, paused));
     }
-    if (name === 'diagnostics') {
+    case 'diagnostics': {
       const snapshot = await cache.getSnapshot();
       const memory = process.memoryUsage();
       return edit(
@@ -266,30 +260,21 @@ export async function handleCommand(
         }),
       );
     }
-    if (name === 'snapshot') {
+    case 'snapshot': {
       const remaining = context.manualCooldown.take('snapshot');
-      if (remaining)
-        return edit(
-          baseEmbed('Optimon · Snapshot cooldown').setDescription(
-            `Try again in ${Math.ceil(remaining / 1000)} seconds.`,
-          ),
-          'cooldown',
-        );
+      if (remaining) return edit(cooldownEmbed(remaining, true), 'cooldown');
       try {
         await reporter.send(statsEmbed(await cache.getSnapshot(), config));
         reports.lastReportAt = Date.now();
       } catch (error) {
-        reports.failures++;
+        reports.recordFailure('manual');
         throw error;
       }
-      return edit(
-        baseEmbed('Optimon · Snapshot posted').setDescription(`Sent to <#${config.channelId}>.`),
-      );
+      return edit(snapshotPostedEmbed(config));
+    }
+    default: {
+      const unhandled: never = command;
+      throw new Error(`Unhandled command ${String(unhandled)}.`);
     }
   }
-  return edit(
-    baseEmbed('Command unavailable').setDescription(
-      'Please reopen the command picker to refresh the available commands.',
-    ),
-  );
 }

@@ -137,7 +137,10 @@ test('one-hour and six-hour interruptions in a week lower time coverage by their
       { lastSeenAt: gapStart, resumedAt: gapEnd, durationMs: missing },
     ]);
     const description = outagesEmbed(week).toJSON().fields[0].value;
-    assert.match(description, new RegExp(`${expectedPercent}%.*estimated monitoring coverage`));
+    assert.match(
+      description,
+      new RegExp(`^\\*\\*${expectedPercent}%\\*\\* of 7\u00a0d 0\u00a0h observed`),
+    );
     assert.doesNotMatch(description, /minute buckets|\d+\/\d+/);
   }
 });
@@ -175,9 +178,10 @@ test('recent gaps are bounded and availability does not publish the command audi
   assert.ok(!JSON.stringify(availability).includes('private-actor'));
   assert.match(outagesEmbed(availability.windows[0]).toJSON().description, /no cause is inferred/);
   const uptime = uptimeEmbed(snapshot(), config(), availability).toJSON();
+  assert.match(uptime.description, /not proven host uptime/);
   assert.match(
-    uptime.fields.find((field) => field.name === '7-day monitoring availability').value,
-    /sample coverage, not proven host uptime/,
+    uptime.fields.find((field) => field.name === 'Monitoring coverage · 7 days').value,
+    /· 19 gaps longer than/,
   );
 });
 
@@ -195,15 +199,15 @@ test('startup notices distinguish first start, monitor restart and a boot during
     firstAt: now,
     bootTime: now - DAY,
   }).toJSON();
-  assert.equal(restarted.title, 'Optimon · Monitor restarted');
+  assert.equal(restarted.title, 'Monitor restarted');
   assert.match(restarted.description, /already-running host/);
   const rebooted = statsEmbed(reading, config(), true, {
     previousAt: now - 3 * 3600_000,
     firstAt: now,
     bootTime: now - MINUTE,
   }).toJSON();
-  assert.equal(rebooted.title, 'Optimon · Monitoring resumed');
-  assert.match(rebooted.description, /3h 0m.*reboot since the previous reading/);
+  assert.equal(rebooted.title, 'Monitoring resumed');
+  assert.match(rebooted.description, /3\u00a0h 0\u00a0min.*reboot since the previous reading/);
   assert.match(rebooted.description, /does not prove/);
   const unknown = statsEmbed(reading, config(), true, {
     previousAt: now - DAY,

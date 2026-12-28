@@ -1,8 +1,8 @@
 import { EmbedBuilder } from 'discord.js';
 import type { Config } from './config.js';
-import type { Snapshot } from './metrics.js';
-import { hottestTemperature } from './metrics.js';
+import type { Snapshot, Temperature } from './metrics.js';
 import type { ReportStatus } from './controls.js';
+import { POST_KINDS } from './controls.js';
 import { QUERY_CACHE_MS, type HistorySummary, type MetricSummary } from './history.js';
 import type { TelemetryStatus } from './telemetry.js';
 import type { CommandAudit } from './telemetry.js';
@@ -23,57 +23,122 @@ import {
   DISK_RECOVER_PERCENT,
   type ThermalEvent,
 } from './monitoring.js';
+import {
+  capitalise,
+  everyMinutes,
+  formatBytes,
+  formatCount,
+  formatDelta,
+  formatLoad,
+  formatPercent,
+  formatSpan,
+  formatTemperature,
+  NBSP,
+  plural,
+  timestamp,
+  when,
+} from './format.js';
+import {
+  LABELS,
+  READING,
+  STATES,
+  STATUS_COLORS,
+  sensorName,
+  shortSensorName,
+  unavailableLabels,
+} from './glossary.js';
 import { VERSION } from './version.js';
 
-export const BRAND_COLOR = 0x007db8;
-export const FOOTER = `Optimon • v${VERSION} • dvc.labs`;
+export { STATUS_COLORS } from './glossary.js';
+export const BRAND_COLOR = STATUS_COLORS.brand;
+export const FOOTER = `Optimon · v${VERSION} · dvc.labs`;
+/** Discord's per-field value limit. */
+const FIELD_LIMIT = 1024;
+const GAP_MINUTES = `${GAP_THRESHOLD_MS / 60_000}${NBSP}minutes`;
+const list = new Intl.ListFormat('en-GB', { style: 'long', type: 'conjunction' });
 
-export function baseEmbed(title: string, date = new Date()): EmbedBuilder {
+/**
+ * The shared embed: one colour, title, footer and timestamp. Branding lives in the footer (and
+ * the bot's own name on the message), so titles carry no "Optimon ·" prefix and no author line.
+ */
+export function baseEmbed(
+  title: string,
+  date = new Date(),
+  color: number = STATUS_COLORS.brand,
+): EmbedBuilder {
   return new EmbedBuilder()
-    .setColor(BRAND_COLOR)
-    .setAuthor({ name: 'Optimon' })
+    .setColor(color)
     .setTitle(title)
     .setFooter({ text: FOOTER })
     .setTimestamp(date);
 }
 
-export function formatDuration(seconds: number | null): string {
-  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return 'Unavailable';
-  const minutes = Math.floor(seconds / 60);
-  const days = Math.floor(minutes / 1440);
-  const hours = Math.floor(minutes / 60) % 24;
-  return `${days ? `${days}d ` : ''}${hours}h ${minutes % 60}m`;
+/** An uptime: a fresh process reads "under a minute", never "none". */
+function span(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return STATES.notReported;
+  return seconds < 60 ? 'under a minute' : formatSpan(seconds * 1000);
 }
-
-export function gib(bytes: number): string {
-  return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+function percent(value: number | null | undefined): string {
+  return value === null || value === undefined ? STATES.notReported : formatPercent(value);
 }
-function timestamp(ms: number, style = 'R'): string {
-  return `<t:${Math.floor(ms / 1000)}:${style}>`;
+function missingText(ms: number): string {
+  if (ms <= 0) return 'nothing missing';
+  if (ms < 60_000) return 'under a minute missing';
+  return `about ${formatSpan(ms)} missing`;
 }
-function percentage(value: number | null): string {
-  return value === null ? 'Unavailable' : `${value.toFixed(1)}%`;
+function windowPhrase(minutes: number): string {
+  if (minutes >= 10080) return plural(minutes / 1440, 'day');
+  return minutes === 60 ? 'hour' : plural(minutes / 60, 'hour');
+}
+function hottestSensor(snapshot: Snapshot): Temperature | null {
+  let best: Temperature | null = null;
+  for (const sensor of snapshot.temperatures)
+    if (!best || sensor.celsius > best.celsius) best = sensor;
+  return best;
+}
+function hottestText(sensor: Temperature | null): string {
+  return sensor
+    ? `${formatTemperature(sensor.celsius)} · ${shortSensorName(sensor.label)}`
+    : STATES.notReported;
+}
+/** What keeps running during a report pause, from the configuration. */
+function continuing(config: Config): string[] {
+  return [
+    config.thermalAlerts ? 'thermal alerts' : null,
+    config.diskAlerts && config.diskPath ? 'disk alerts' : null,
+    config.heartbeatUrl ? 'the external heartbeat' : null,
+  ].filter((value) => value !== null);
+}
+/** "Sampling and thermal alerts continue", or "Sampling continues" when nothing else runs. */
+function keepsRunning(config: Config): string {
+  const kept = continuing(config);
+  return `${list.format(['Sampling', ...kept])} ${kept.length ? 'continue' : 'continues'}`;
+}
+function schedule(config: Config, pausedUntil: number | null | undefined): string {
+  return pausedUntil
+    ? `Paused until ${when(pausedUntil)}`
+    : capitalise(everyMinutes(config.intervalMinutes));
 }
 
 export function aboutEmbed(config: Config, reports?: ReportStatus): EmbedBuilder {
   const embed = baseEmbed('About Optimon')
     .setDescription(
-      'A small companion for optiplex: keeping an eye on the home lab, one temperature reading at a time.',
+      `A small companion for **${config.hostName}**: keeping an eye on the home lab, one temperature reading at a time.`,
     )
     .addFields(
       { name: 'Version', value: `v${VERSION}`, inline: true },
       { name: 'Monitoring', value: config.hostName, inline: true },
-      { name: 'Bot uptime', value: formatDuration(process.uptime()), inline: true },
+      { name: LABELS.monitorUptime, value: span(process.uptime()), inline: true },
       {
         name: 'Features',
         value:
-          'Live stats • Swap usage • Uptime • Monitoring gaps • Archived trends • Comparisons • Alerts • Server moods\nTry `/help`.',
+          'Live readings · Swap · Uptime · Monitoring gaps · History · Comparisons · Alerts · Server moods\nTry `/help`.',
       },
       {
         name: 'Scheduled reports',
         value: reports?.pausedUntil
-          ? `Paused until ${timestamp(reports.pausedUntil, 't')}`
-          : `Every ${config.intervalMinutes} minutes in <#${config.channelId}>`,
+          ? schedule(config, reports.pausedUntil)
+          : `${schedule(config, null)} in <#${config.channelId}>`,
       },
       { name: 'Source', value: '[dvc-labs/optimon](https://github.com/dvc-labs/optimon)' },
     );
@@ -85,106 +150,163 @@ export function aboutEmbed(config: Config, reports?: ReportStatus): EmbedBuilder
   return embed;
 }
 
+function startupTitle(context: StartupContext | null): string {
+  if (context?.previousAt === null || context?.previousAt === undefined) return 'Optimon is online';
+  return context.firstAt - context.previousAt > GAP_THRESHOLD_MS
+    ? 'Monitoring resumed'
+    : 'Monitor restarted';
+}
+
+/** Package sensors first, then cores in numeric order, as on the dashboard. */
+function sortedSensors(temperatures: readonly Temperature[]): Temperature[] {
+  return [...temperatures].sort(
+    (a, b) =>
+      Number(b.label.startsWith('Package')) - Number(a.label.startsWith('Package')) ||
+      a.label.localeCompare(b.label, 'en', { numeric: true }),
+  );
+}
+
+interface Column {
+  title: string;
+  rows: (readonly [string, string])[];
+}
+/** A fixed-width column: left-aligned names, right-aligned values. */
+function columnCell(column: Column, index: number): string {
+  const names = Math.max(0, ...column.rows.map(([name]) => name.length));
+  const values = Math.max(0, ...column.rows.map(([, value]) => value.length));
+  const width = Math.max(column.title.length, names + 1 + values);
+  if (index < 0) return column.title.padEnd(width);
+  const row = column.rows[index];
+  return (row ? `${row[0].padEnd(names)} ${row[1].padStart(values)}` : '').padEnd(width);
+}
+
+/**
+ * Per-CPU busy and sensor temperatures in one aligned code block. They stay two columns: logical
+ * CPUs (cpuN) and coretemp's physical "Core N" sensors are not the same thing on every CPU.
+ */
+function cpuDetail(snapshot: Snapshot): string | null {
+  const details = snapshot.cpuDetails;
+  const summary = [
+    snapshot.cores ? plural(snapshot.cores, 'logical CPU') : null,
+    details ? `I/O wait ${percent(details.iowaitPercent)}` : null,
+    details ? `steal ${percent(details.stealPercent)}` : null,
+    snapshot.runnableTasks === null || snapshot.runnableTasks === undefined
+      ? null
+      : plural(snapshot.runnableTasks, 'runnable task'),
+  ]
+    .filter((value) => value !== null)
+    .join(' · ');
+  const busy: Column = {
+    title: 'Busy',
+    rows: (details?.perCore ?? []).map(
+      (core) =>
+        [`CPU ${core.id}`, core.percent === null ? '–' : formatPercent(core.percent)] as const,
+    ),
+  };
+  const sensors: Column = {
+    title: 'Temperature',
+    rows: sortedSensors(snapshot.temperatures).map(
+      (sensor) => [shortSensorName(sensor.label), formatTemperature(sensor.celsius)] as const,
+    ),
+  };
+  const columns = [busy, sensors].filter((column) => column.rows.length);
+  if (!summary && !columns.length) return null;
+  // Stay inside one field even for 128 logical CPUs: keep the summary, fences and a "more" note.
+  const budget = FIELD_LIMIT - summary.length - 64;
+  const rows = Math.max(0, ...columns.map((column) => column.rows.length));
+  const lines: string[] = [];
+  let length = 0;
+  for (let index = -1; index < rows; index++) {
+    const line = columns
+      .map((column) => columnCell(column, index))
+      .join('   ')
+      .trimEnd();
+    if (length + line.length + 1 > budget) break;
+    lines.push(line);
+    length += line.length + 1;
+  }
+  const shown = Math.max(0, lines.length - 1);
+  const hidden = [
+    busy.rows.length > shown ? plural(busy.rows.length - shown, 'more logical CPU') : null,
+    sensors.rows.length > shown ? plural(sensors.rows.length - shown, 'more sensor') : null,
+  ].filter((value) => value !== null);
+  return [
+    summary,
+    shown ? `\`\`\`\n${lines.join('\n')}\n\`\`\`` : null,
+    hidden.length ? `${list.format(hidden)} not shown.` : null,
+  ]
+    .filter((value) => value)
+    .join('\n');
+}
+
 export function statsEmbed(
   snapshot: Snapshot,
   config: Config,
   startup = false,
   context: StartupContext | null = null,
 ): EmbedBuilder {
-  const memory = snapshot.memory;
-  const packageSensor = snapshot.temperatures.find((value) => /^Package/i.test(value.label));
-  const cores = snapshot.temperatures.filter((value) => /^Core\s/i.test(value.label));
-  const hottest = snapshot.temperatures.length
-    ? Math.max(...snapshot.temperatures.map((value) => value.celsius))
-    : null;
-  const embed = baseEmbed(
+  const { memory, swap, disk } = snapshot;
+  const hottest = hottestSensor(snapshot);
+  const hot = hottest !== null && hottest.celsius >= THERMAL_WARN_C;
+  const description = [
     startup
-      ? context?.previousAt !== null && context?.previousAt !== undefined
-        ? context.firstAt - context.previousAt > GAP_THRESHOLD_MS
-          ? 'Optimon · Monitoring resumed'
-          : 'Optimon · Monitor restarted'
-        : 'Optimon is online'
-      : 'Optimon · Host snapshot',
+      ? `Connected to Discord and monitoring **${config.hostName}**. ${startupDescription(context)}`
+      : `A fresh look at **${config.hostName}**.`,
+    // The amber colour is never the only signal: say why, in words.
+    hot
+      ? `**${formatTemperature(hottest.celsius)} on ${sensorName(hottest.label)}**: at or above the ${formatTemperature(THERMAL_WARN_C)} warning level. A channel alert is posted once two readings in a row reach it.`
+      : null,
+  ]
+    .filter((value) => value !== null)
+    .join('\n');
+  const embed = baseEmbed(
+    startup ? startupTitle(context) : 'Host snapshot',
     snapshot.capturedAt,
+    hot ? STATUS_COLORS.warn : STATUS_COLORS.brand,
   )
-    .setDescription(
-      startup
-        ? `Connected to Discord and monitoring **${config.hostName}**. ` +
-            startupDescription(context)
-        : `A fresh look at **${config.hostName}**.`,
-    )
+    .setDescription(description)
     .addFields(
-      { name: 'Host uptime', value: formatDuration(snapshot.hostUptime), inline: true },
-      { name: 'Bot uptime', value: formatDuration(snapshot.botUptime), inline: true },
+      { name: LABELS.cpu, value: percent(snapshot.cpuPercent), inline: true },
       {
-        name: 'CPU busy · 1s sample',
-        value:
-          snapshot.cpuPercent === null
-            ? 'Unavailable'
-            : `${snapshot.cpuPercent.toFixed(1)}%${snapshot.cores ? ` · ${snapshot.cores} logical CPUs` : ''}`,
+        name: LABELS.memory,
+        value: memory ? `${formatPercent(memory.percent)} used` : STATES.notReported,
         inline: true,
       },
+      { name: LABELS.hottest, value: hottestText(hottest), inline: true },
       {
-        name: 'Host memory',
-        value: memory
-          ? `${gib(memory.used)} / ${gib(memory.total)} · ${memory.percent.toFixed(1)}% used\n${gib(memory.available)} available`
-          : 'Unavailable',
+        name: LABELS.load,
+        value: snapshot.load?.map(formatLoad).join(' / ') ?? STATES.notReported,
         inline: true,
       },
+      { name: LABELS.hostUptime, value: span(snapshot.hostUptime), inline: true },
+      { name: LABELS.monitorUptime, value: span(snapshot.botUptime), inline: true },
       {
-        name: 'Host swap',
-        value: snapshot.swap
-          ? snapshot.swap.total === 0
-            ? 'Not configured'
-            : `${gib(snapshot.swap.used)} / ${gib(snapshot.swap.total)} in use`
-          : 'Unavailable',
-        inline: true,
-      },
-      {
-        name: 'Load average · 1 / 5 / 15 min',
-        value: snapshot.load?.map((value) => value.toFixed(2)).join(' / ') ?? 'Unavailable',
-        inline: true,
-      },
-      {
-        name: 'CPU package',
-        value: packageSensor ? `${packageSensor.celsius.toFixed(1)} °C` : 'Unavailable',
-        inline: true,
+        name: `${LABELS.memory} and ${LABELS.swap.toLowerCase()}`,
+        value: [
+          `${LABELS.memory}: ${
+            memory
+              ? `${formatBytes(memory.used)} of ${formatBytes(memory.total)} used · ${formatBytes(memory.available)} available`
+              : STATES.notReported
+          }`,
+          `${LABELS.swap}: ${
+            !swap
+              ? STATES.notReported
+              : swap.total === 0
+                ? `${STATES.off} (no swap space)`
+                : `${formatBytes(swap.used)} of ${formatBytes(swap.total)} used (${formatPercent(swap.percent)})`
+          }`,
+        ].join('\n'),
       },
     );
-  const details = snapshot.cpuDetails;
-  if (details)
+  if (disk)
     embed.addFields({
-      name: 'CPU detail · 1s sample',
-      value:
-        `I/O wait: ${percentage(details.iowaitPercent)} · Steal: ${percentage(details.stealPercent)}\n` +
-        details.perCore
-          .map((core) => `Core ${core.id}: ${percentage(core.percent)}`)
-          .join(' · ')
-          .slice(0, 800),
+      name: LABELS.disk,
+      value: `${formatPercent(disk.percent)} of usable space used · ${formatBytes(disk.used)} used · ${formatBytes(disk.available)} available`,
     });
-  if (snapshot.runnableTasks !== null && snapshot.runnableTasks !== undefined)
-    embed.addFields({
-      name: 'Runnable tasks',
-      value: String(snapshot.runnableTasks),
-      inline: true,
-    });
-  if (snapshot.disk)
-    embed.addFields({
-      name: 'Root filesystem space',
-      value: `${gib(snapshot.disk.used)} used · ${gib(snapshot.disk.available)} available · ${snapshot.disk.percent.toFixed(1)}% of usable space`,
-      inline: true,
-    });
-  if (cores.length)
-    embed.addFields({
-      name: 'CPU cores',
-      value: cores
-        .map((sensor) => `${sensor.label}: **${sensor.celsius.toFixed(1)} °C**`)
-        .join(' · ')
-        .slice(0, 1024),
-    });
-  if (snapshot.unavailable.length)
-    embed.addFields({ name: 'Unavailable readings', value: snapshot.unavailable.join(', ') });
-  if (hottest !== null && hottest >= THERMAL_WARN_C) embed.setColor(0xe6a23c);
+  const detail = cpuDetail(snapshot);
+  if (detail) embed.addFields({ name: 'CPU detail', value: detail });
+  const missing = unavailableLabels(snapshot.unavailable);
+  if (missing.length) embed.addFields({ name: STATES.notReported, value: missing.join(', ') });
   return embed;
 }
 
@@ -202,46 +324,65 @@ function startupDescription(context: StartupContext | null): string {
     : bootKnown
       ? 'The current host boot predates the previous reading; the monitor restarted on an already-running host.'
       : 'The host boot time was not available, so the cause is unknown.';
-  return `${gap > GAP_THRESHOLD_MS ? `Monitoring resumed about **${formatDuration(gap / 1000)}** after the last archived reading. ` : 'The monitor restarted. '}${cause} A gap alone does not prove the host was powered off.`;
+  return `${gap > GAP_THRESHOLD_MS ? `Monitoring resumed about **${formatSpan(gap)}** after the last archived reading. ` : 'The monitor restarted. '}${cause} A gap alone does not prove the host was powered off.`;
 }
 
-export function helpEmbed(config?: Config): EmbedBuilder {
-  const embed = baseEmbed('Optimon · Command guide')
-    .setDescription('A tiny Dell with opinions and telemetry.')
+/** The storage-recovery note the startup notice carries after a corrupt archive was set aside. */
+export function storageRecoveryField(): { name: string; value: string } {
+  return {
+    name: 'Storage recovery',
+    value:
+      'Corrupt data was preserved separately and monitoring resumed. The owner can check diagnostics and backups.',
+  };
+}
+
+export function helpEmbed(config: Config): EmbedBuilder {
+  const embed = baseEmbed('Command guide')
+    .setDescription(`**${config.hostName}**, with opinions and telemetry.`)
     .addFields(
       {
         name: 'Live readings',
-        value:
-          '`/stats` — host CPU, RAM, swap and temperatures.\n`/uptime` — separate host/bot uptime and estimated start times.',
-      },
-      {
-        name: 'Nerd corner',
         value: [
-          '`/history` — 1h, 6h, 24h, 7d, 30d or 365d.',
-          '`/compare` — compare consecutive windows.',
-          '`/outages` — 7/30-day monitoring coverage and recent gaps.',
-          '`/ping` — Discord latency.',
-          '`/vibe` — a playful take on the readings.',
+          '`/stats` — CPU, memory, swap, load, temperatures, disk and per-CPU detail.',
+          '`/uptime` — host and monitor uptimes, boot time and 7/30-day coverage.',
+          '`/vibe` — a playful take on the current readings.',
         ].join('\n'),
       },
       {
-        name: 'Owner controls · private replies',
+        name: 'History',
         value: [
-          '`/diagnostics` — resources, storage and delivery status.',
-          '`/audit` — timestamped command records.',
-          '`/snapshot` — post a snapshot.',
-          '`/pause` / `/resume` — pause scheduled reports.',
+          '`/history` — CPU, memory and temperature trends over 1 hour to 365 days.',
+          '`/compare` — one window against the window just before it.',
+          '`/outages` — recent monitoring gaps and 7/30-day coverage.',
         ].join('\n'),
       },
       {
-        name: 'How monitoring works',
-        value:
-          'One background sample about every minute; interactive readings can be cached for 15 seconds. ' +
-          'Metric history stays on disk. History queries use a worker and a 60-second result cache. ' +
-          'Thermal and disk alerts continue during a report pause. Sampling continues while Discord is disconnected.',
+        name: 'About the bot',
+        value: [
+          '`/about` — version, features and the report schedule.',
+          '`/ping` — Discord gateway and API latency.',
+          '`/help` — this guide.',
+        ].join('\n'),
       },
     );
-  if (config?.dashboardUrl)
+  embed.addFields({
+    name: 'Owner only · private replies',
+    value: [
+      '`/diagnostics` — resources, storage, delivery and Discord session status.',
+      '`/audit` — recent command records with users and outcomes.',
+      '`/snapshot` — post a host snapshot to the report channel now.',
+      '`/pause` / `/resume` — pause or resume scheduled reports.',
+    ].join('\n'),
+  });
+  embed.addFields({
+    name: 'How monitoring works',
+    value: [
+      'One background reading about every minute; commands share a snapshot cached for up to 15 seconds.',
+      'Metric history stays on disk. History queries use a worker and a 60-second result cache.',
+      `${keepsRunning(config)} during a report pause. Sampling also continues while Discord is disconnected.`,
+    ].join('\n'),
+  });
+  if (config.dashboardUrl)
     embed.addFields({
       name: 'Dashboard',
       value: `[Live readings and history](${config.dashboardUrl}/)`,
@@ -257,111 +398,127 @@ export function uptimeEmbed(
   const now = snapshot.capturedAt.getTime();
   const boot =
     snapshot.bootTime ?? (snapshot.hostUptime === null ? null : now - snapshot.hostUptime * 1000);
-  const embed = baseEmbed('Optimon · Uptime', snapshot.capturedAt)
-    .setDescription(`The clocks aboard **${config.hostName}**.`)
+  const embed = baseEmbed('Uptime', snapshot.capturedAt)
+    .setDescription(
+      [
+        `The clocks aboard **${config.hostName}**.`,
+        availability?.windows.length
+          ? 'Coverage counts archived readings, each covering up to 90 seconds. It estimates monitoring, not proven host uptime; `/outages` lists the gaps.'
+          : null,
+      ]
+        .filter((value) => value !== null)
+        .join('\n'),
+    )
     .addFields(
-      { name: 'Host uptime', value: formatDuration(snapshot.hostUptime), inline: true },
-      { name: 'Bot uptime', value: formatDuration(snapshot.botUptime), inline: true },
+      { name: LABELS.hostUptime, value: span(snapshot.hostUptime), inline: true },
+      { name: LABELS.monitorUptime, value: span(snapshot.botUptime), inline: true },
       {
-        name: snapshot.bootTime ? 'Host boot · /proc/stat' : 'Estimated host boot',
-        value: boot === null ? 'Unavailable' : `${timestamp(boot, 'F')}\n${timestamp(boot)}`,
+        name: snapshot.bootTime ? 'Host boot' : 'Estimated host boot',
+        value: boot === null ? STATES.notReported : when(boot),
       },
-      { name: 'Estimated bot start', value: timestamp(now - snapshot.botUptime * 1000, 'F') },
+      { name: 'Monitor started', value: when(now - snapshot.botUptime * 1000) },
     );
   for (const window of availability?.windows ?? [])
     embed.addFields({
-      name: `${window.days}-day monitoring availability`,
-      value: coverageDescription(window),
+      name: `${LABELS.coverage} · ${plural(window.days, 'day')}`,
+      value: coverageSummary(window),
     });
   return embed;
 }
 
-function coverageDescription(window: AvailabilityWindow): string {
-  if (window.observedFrom === null) return 'No archived readings yet.';
+/** One line per window: percentage, observed time, missing time and the gap count. */
+function coverageSummary(window: AvailabilityWindow): string {
+  if (window.observedFrom === null) return 'None yet: no archived readings.';
   if (window.coveragePercent === null)
     return 'First reading archived; waiting for elapsed monitoring time.';
+  const since =
+    window.observedFrom > window.from ? ` since ${timestamp(window.observedFrom, 'f')}` : '';
   return (
-    `**${window.coveragePercent.toFixed(1)}%** estimated monitoring coverage over ${formatDuration(window.observedMs / 1000)}; about ${formatDuration(window.missingMs / 1000)} missing after a 90-second allowance per sample.\n` +
-    `Observed since ${timestamp(window.observedFrom, 'F')}. ${window.gapCount} monitoring gaps over 3.5 minutes. This is sample coverage, not proven host uptime.`
+    `**${formatPercent(window.coveragePercent)}** of ${formatSpan(window.observedMs)} observed${since} · ` +
+    `${missingText(window.missingMs)} · ${plural(window.gapCount, 'gap')} longer than ${GAP_MINUTES}`
   );
 }
+
 export function outagesEmbed(window: AvailabilityWindow): EmbedBuilder {
-  const embed = baseEmbed(`Optimon · Monitoring gaps · ${window.days} days`)
+  const shown = window.recentGaps.length;
+  const total = Math.max(window.gapCount, shown);
+  const embed = baseEmbed(`Monitoring gaps · ${plural(window.days, 'day')}`)
     .setDescription(
-      'Derived from archived timestamps. Missing samples can mean a monitor restart, storage failure, reboot or power-off. Boundaries are approximate to about one sample; no cause is inferred for historical gaps.',
+      [
+        `Derived from archived reading times. A gap is more than ${GAP_MINUTES} without a reading; its missing time starts 90 seconds after the last reading and is clipped to this window. ` +
+          'Missing readings can mean a monitor restart, storage failure, reboot or power-off; no cause is inferred for past gaps. Boundaries are approximate to about one reading.',
+        total > shown ? `Showing the ${shown} most recent of ${plural(total, 'gap')}.` : null,
+      ]
+        .filter((value) => value !== null)
+        .join('\n'),
     )
-    .addFields({ name: 'Monitoring availability', value: coverageDescription(window) });
-  if (!window.recentGaps.length)
+    .addFields({ name: LABELS.coverage, value: coverageSummary(window) });
+  if (!shown)
     return embed.addFields({
-      name: 'Recent gaps',
+      name: 'Gaps',
       value:
         window.observedFrom === null
-          ? 'No recorded history yet.'
-          : 'No gaps over 3.5 minutes in the observed period.',
+          ? 'None yet: no archived readings.'
+          : `No gaps longer than ${GAP_MINUTES} in the observed period.`,
     });
-  for (const gap of window.recentGaps)
+  window.recentGaps.forEach((gap, index) =>
     embed.addFields({
-      name: gap.resumedAt === null ? 'No newer archived sample' : 'Monitoring resumed',
-      value: `Last sample: ${timestamp(gap.lastSeenAt, 'F')}\n${gap.resumedAt === null ? 'Still missing as of this query.' : `Next sample: ${timestamp(gap.resumedAt, 'F')}`}\nAbout ${formatDuration(gap.durationMs / 1000)} missing within this window, after the 90-second sample allowance.`,
-    });
+      name: `Gap ${formatCount(index + 1)} of ${formatCount(total)}`,
+      value: `${timestamp(gap.lastSeenAt, 'f')} → ${gap.resumedAt === null ? 'no reading since' : timestamp(gap.resumedAt, 'f')} · ${missingText(gap.durationMs)}`,
+    }),
+  );
   return embed;
-}
-
-function formatWindow(minutes: number): string {
-  return minutes >= 10080 ? `${minutes / 1440}d` : `${minutes / 60}h`;
-}
-function signedDelta(value: number): string {
-  const rounded = Number(value.toFixed(1));
-  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)}`;
 }
 
 export function historyEmbed(history: HistorySummary): EmbedBuilder {
-  const embed = baseEmbed(`Optimon · Last ${formatWindow(history.minutes)}`).setDescription(
-    history.count
-      ? `${history.count} periodic samples in this window.\n` +
-          '24 equal time buckets, oldest → newest; `·` means no reading. ' +
-          'Graph scale: 0–100% or 0–100 °C (higher temperatures saturate the graph).'
-      : 'No samples in this time window yet. The first sample is collected at startup.',
+  const phrase = windowPhrase(history.minutes);
+  const embed = baseEmbed(`History · last ${phrase}`);
+  if (!history.count)
+    return embed.setDescription(
+      `No readings in the last ${phrase}; monitoring may have been offline. See \`/outages\`.`,
+    );
+  embed.setDescription(
+    `${plural(history.count, READING)} in this window.\n` +
+      '24 equal time buckets, oldest → newest; `·` means no reading. ' +
+      'Graph scale: 0–100% or 0–100 °C (higher temperatures saturate the graph).',
   );
-  function field(name: string, summary: MetricSummary | null, unit: string): void {
+  function field(name: string, summary: MetricSummary | null, format: (v: number) => string) {
     embed.addFields({
       name,
       value: summary
-        ? `\`${summary.graph}\`\nMin **${summary.min.toFixed(1)}${unit}** · ` +
-          `Avg **${summary.mean.toFixed(1)}${unit}** · Peak **${summary.max.toFixed(1)}${unit}**\n` +
-          `${summary.count} readings`
-        : 'Unavailable',
+        ? `\`${summary.graph}\`\nMin **${format(summary.min)}** · average **${format(summary.mean)}** · peak **${format(summary.max)}**\n` +
+          plural(summary.count, READING)
+        : STATES.notReported,
     });
   }
-  field('CPU busy · 1s samples', history.cpu, '%');
-  field('Host memory used', history.memory, '%');
-  field('Hottest CPU sensor', history.temperature, ' °C');
+  field(LABELS.cpu, history.cpu, formatPercent);
+  field(LABELS.memory, history.memory, formatPercent);
+  field(LABELS.hottest, history.temperature, formatTemperature);
   if (history.firstAt !== null && history.lastAt !== null)
     embed.addFields({
-      name: 'Recorded coverage',
+      name: 'First and last reading',
       value:
-        `${timestamp(history.firstAt, 'F')} → ${timestamp(history.lastAt, 'F')}\n` +
+        `${timestamp(history.firstAt, 'f')} → ${timestamp(history.lastAt, 'f')}\n` +
         'Saved history survives restarts. Offline periods appear as gaps; ' +
-        'these are sampled readings, not continuous measurements.',
+        'these are periodic readings, not continuous measurements.',
     });
   return embed;
 }
 
+function gatewayText(ms: number): string {
+  return ms >= 0 && Number.isFinite(ms)
+    ? `${formatCount(Math.round(ms))}${NBSP}ms`
+    : STATES.waiting;
+}
+
 export function pingEmbed(gatewayMs: number, acknowledgementMs: number): EmbedBuilder {
-  return baseEmbed('Optimon · Discord connection')
+  return baseEmbed('Discord connection')
     .setDescription('Timing the trip from this bot to Discord.')
     .addFields(
-      {
-        name: 'Gateway heartbeat',
-        value:
-          gatewayMs >= 0 && Number.isFinite(gatewayMs)
-            ? `${Math.round(gatewayMs)} ms`
-            : 'Waiting for a heartbeat',
-        inline: true,
-      },
+      { name: 'Gateway heartbeat', value: gatewayText(gatewayMs), inline: true },
       {
         name: 'API acknowledgement',
-        value: `${Math.max(0, Math.round(acknowledgementMs))} ms`,
+        value: `${formatCount(Math.max(0, Math.round(acknowledgementMs)))}${NBSP}ms`,
         inline: true,
       },
       {
@@ -373,32 +530,33 @@ export function pingEmbed(gatewayMs: number, acknowledgementMs: number): EmbedBu
     );
 }
 
-export function vibeEmbed(snapshot: Snapshot): EmbedBuilder {
-  const temperature = hottestTemperature(snapshot);
+export function vibeEmbed(snapshot: Snapshot, config: Config): EmbedBuilder {
+  const hottest = hottestSensor(snapshot);
+  const temperature = hottest?.celsius ?? null;
   let mood: string;
   if (temperature !== null && temperature >= THERMAL_WARN_C)
-    mood = 'Toasty. I am an OptiPlex, not an air fryer. Some airflow would be lovely.';
+    mood = `Toasty. I am ${config.hostName}, not an air fryer. Some airflow would be lovely.`;
   else if (snapshot.memory && snapshot.memory.percent >= 85)
-    mood = 'Someone has been collecting containers again. The RAM would like a word.';
+    mood = 'Someone has been collecting containers again. The memory would like a word.';
   else if (snapshot.cpuPercent !== null && snapshot.cpuPercent >= 70)
     mood = 'Finally, some work. These cores were beginning to feel decorative.';
   else if (snapshot.cpuPercent === null && temperature === null && !snapshot.memory)
     mood = 'Discord works, but my sensors are giving me the silent treatment.';
   else if ((snapshot.hostUptime ?? 0) >= 7 * 86400)
-    mood = 'A week on duty. I am now part of the furniture, with slightly better uptime.';
+    mood = `${formatSpan(snapshot.hostUptime! * 1000)} on duty. I am now part of the furniture, with slightly better uptime.`;
   else
     mood =
-      `${snapshot.cores ? `${snapshot.cores} logical CPUs` : 'A tiny chassis'} and an Ethernet cable. ` +
+      `${snapshot.cores ? plural(snapshot.cores, 'logical CPU') : 'A small chassis'} and a network cable. ` +
       'I am dramatically overqualified for watching my own temperature.';
-  return baseEmbed('Optimon · Current mood', snapshot.capturedAt)
+  return baseEmbed('Current mood', snapshot.capturedAt)
     .setDescription(mood)
     .addFields(
       {
         name: 'The actual readings',
         value: [
-          `CPU: ${snapshot.cpuPercent?.toFixed(1) ?? 'Unavailable'}${snapshot.cpuPercent === null ? '' : '%'}`,
-          `Memory: ${snapshot.memory ? `${snapshot.memory.percent.toFixed(1)}% used` : 'Unavailable'}`,
-          `Hottest CPU sensor: ${temperature === null ? 'Unavailable' : `${temperature.toFixed(1)} °C`}`,
+          `${LABELS.cpu}: ${percent(snapshot.cpuPercent)}`,
+          `${LABELS.memory}: ${snapshot.memory ? `${formatPercent(snapshot.memory.percent)} used` : STATES.notReported}`,
+          `${LABELS.hottest}: ${hottestText(hottest)}`,
         ].join('\n'),
       },
       {
@@ -420,142 +578,104 @@ export interface Diagnostics {
   dashboard?: ExportStatus | null;
   connection?: ConnectionStatus | null;
 }
+
+function savedAt(ms: number | null): string {
+  return ms === null ? STATES.noneYet : timestamp(ms);
+}
+function exportHealth(healthy: boolean | null): string {
+  return healthy === null ? STATES.waiting : healthy ? 'Healthy' : 'Failed';
+}
 export function diagnosticsEmbed(
   snapshot: Snapshot,
   config: Config,
   data: Diagnostics,
 ): EmbedBuilder {
-  return baseEmbed('Optimon · Owner diagnostics')
+  const storage = data.historyStorage;
+  const age = Math.max(0, Math.round((data.now - snapshot.capturedAt.getTime()) / 1000));
+  const connection = data.connection;
+  const failures = POST_KINDS.map((kind) => `${kind} ${formatCount(data.reports.failures[kind])}`);
+  const missing = unavailableLabels(snapshot.unavailable);
+  return baseEmbed('Owner diagnostics')
     .setDescription(
-      'Bot process resources, persisted history and telemetry status. Process counters reset when the bot restarts.',
+      'Bot process resources, persisted history and delivery status. Process counters reset when the bot restarts.',
     )
     .addFields(
-      { name: 'Bot RAM · RSS', value: `${(data.rss / 1024 ** 2).toFixed(1)} MiB`, inline: true },
       {
-        name: 'JavaScript heap',
-        value: `${(data.heapUsed / 1024 ** 2).toFixed(1)} / ${(data.heapTotal / 1024 ** 2).toFixed(1)} MiB used / allocated`,
-        inline: true,
-      },
-      { name: 'Bot uptime', value: formatDuration(process.uptime()), inline: true },
-      {
-        name: 'History queries',
-        value: `Read-only worker · cache up to ${QUERY_CACHE_MS / 1000}s`,
-        inline: true,
+        name: 'Bot process',
+        value: [
+          `Memory (RSS): ${formatBytes(data.rss)} · JavaScript heap: ${formatBytes(data.heapUsed)} of ${formatBytes(data.heapTotal)}`,
+          `${LABELS.monitorUptime}: ${span(process.uptime())} · snapshot age: ${plural(age, 'second')}`,
+        ].join('\n'),
       },
       {
         name: 'History storage',
         value: [
-          data.historyStorage.healthy
-            ? 'Healthy · persistent database'
-            : 'Degraded · check storage logs',
-          `Last metric save: ${data.historyStorage.lastSavedAt === null ? 'None yet' : timestamp(data.historyStorage.lastSavedAt)}`,
+          storage.healthy ? 'Healthy · persistent database' : 'Degraded · check storage logs',
+          `Last metric save: ${savedAt(storage.lastSavedAt)}`,
+          `${plural(storage.metricCount, READING)}${storage.firstAt ? ` since ${timestamp(storage.firstAt, 'f')}` : ''} · no automatic expiry`,
+          `Pending: ${formatCount(storage.pendingSamples)} · unsaved readings dropped: ${formatCount(storage.droppedSamples)} · corruption recoveries: ${formatCount(storage.recoveries)}`,
+          `Queries: read-only worker, results cached up to ${plural(QUERY_CACHE_MS / 1000, 'second')}`,
         ].join('\n'),
       },
       {
-        name: 'Metrics · no automatic expiry',
+        name: 'Reports and alerts',
         value: [
-          `${data.historyStorage.metricCount} metric samples`,
-          `Oldest sample: ${data.historyStorage.firstAt ? timestamp(data.historyStorage.firstAt, 'F') : 'None yet'}`,
-          `Pending samples: ${data.historyStorage.pendingSamples} · ` +
-            `Unsaved samples dropped: ${data.historyStorage.droppedSamples}`,
-          `Corruption recoveries: ${data.historyStorage.recoveries}`,
+          `Scheduled reports: ${schedule(config, data.reports.pausedUntil)}`,
+          `Last successful post: ${savedAt(data.reports.lastReportAt)}`,
+          `Channel post failures: ${failures.join(' · ')}`,
+          `Thermal alerts: ${config.thermalAlerts ? `On · ${formatTemperature(THERMAL_WARN_C)} warning / ${formatTemperature(THERMAL_RECOVER_C)} recovery` : STATES.off}`,
+          `Disk alerts: ${!config.diskAlerts ? STATES.off : !config.diskPath ? 'Inactive (no disk mount)' : `On · ${DISK_WARN_PERCENT}% warning / ${DISK_RECOVER_PERCENT}% recovery`}`,
         ].join('\n'),
       },
       {
-        name: 'Snapshot age',
-        value: `${Math.max(0, Math.round((data.now - snapshot.capturedAt.getTime()) / 1000))} seconds`,
-        inline: true,
+        name: 'Command audit',
+        value: `${plural(storage.commandCount, 'record')} · ${config.auditRetentionDays === 0 ? 'no automatic expiry' : `kept ${plural(config.auditRetentionDays, 'day')}`} · ${plural(storage.auditFailures, 'write failure')}`,
       },
       {
-        name: 'Gateway heartbeat',
-        value:
-          data.gatewayMs >= 0 && Number.isFinite(data.gatewayMs)
-            ? `${Math.round(data.gatewayMs)} ms`
-            : 'Waiting',
-        inline: true,
+        name: 'Discord session',
+        value: [
+          `Gateway heartbeat: ${gatewayText(data.gatewayMs)}`,
+          ...(connection
+            ? [
+                `Session started: ${savedAt(connection.lastReadyAt)}`,
+                `Login failures: ${formatCount(connection.loginFailures)} · setup failures: ${formatCount(connection.registrationFailures)} · reconnects: ${formatCount(connection.reconnects)}`,
+                `Last disconnect: ${savedAt(connection.lastDisconnectAt)} · last resume: ${savedAt(connection.lastResumeAt)}`,
+              ]
+            : [`Session details: ${STATES.notReported}`]),
+        ].join('\n'),
       },
-      {
-        name: 'Scheduled reports',
-        value: data.reports.pausedUntil
-          ? `Paused until ${timestamp(data.reports.pausedUntil, 'F')}`
-          : `Every ${config.intervalMinutes} minutes`,
-      },
-      {
-        name: 'Last successful snapshot post',
-        value:
-          data.reports.lastReportAt === null ? 'None yet' : timestamp(data.reports.lastReportAt),
-      },
-      {
-        name: 'Command audit retention',
-        value: `${data.historyStorage.commandCount} records · ${config.auditRetentionDays === 0 ? 'no automatic expiry' : `${config.auditRetentionDays} days`}`,
-      },
-      { name: 'Report delivery failures', value: String(data.reports.failures), inline: true },
-      {
-        name: 'Thermal delivery failures',
-        value: String(data.reports.thermalFailures ?? 0),
-        inline: true,
-      },
-      {
-        name: 'Command audit failures',
-        value: String(data.historyStorage.auditFailures),
-        inline: true,
-      },
-      {
-        name: 'Thermal alerts',
-        value: config.thermalAlerts
-          ? `Enabled · ${THERMAL_WARN_C} °C warning / ${THERMAL_RECOVER_C} °C recovery`
-          : 'Disabled',
-        inline: true,
-      },
-      {
-        name: 'External heartbeat',
-        value: data.heartbeat?.enabled
-          ? `Last success: ${data.heartbeat.lastSuccessAt === null ? 'None yet' : timestamp(data.heartbeat.lastSuccessAt)} · ` +
-            `Failures: ${data.heartbeat.failures}`
-          : 'Disabled',
-      },
-      { name: 'Unavailable readings', value: snapshot.unavailable.join(', ') || 'None' },
       {
         name: 'Dashboard exports',
         value: data.dashboard
           ? [
-              `Live: ${data.dashboard.liveHealthy === null ? 'Waiting' : data.dashboard.liveHealthy ? 'Healthy' : 'Failed'} · failures ${data.dashboard.liveFailures}`,
-              `Last live success: ${data.dashboard.lastLiveAt === null ? 'None yet' : timestamp(data.dashboard.lastLiveAt)}`,
-              `History: ${data.dashboard.historyHealthy === null ? 'Waiting' : data.dashboard.historyHealthy ? 'Healthy' : 'Failed'} · failures ${data.dashboard.historyFailures}`,
-              `Last history success: ${data.dashboard.lastHistoryAt === null ? 'None yet' : timestamp(data.dashboard.lastHistoryAt)}`,
+              `Live: ${exportHealth(data.dashboard.liveHealthy)} · failures ${formatCount(data.dashboard.liveFailures)} · last success ${savedAt(data.dashboard.lastLiveAt)}`,
+              `History: ${exportHealth(data.dashboard.historyHealthy)} · failures ${formatCount(data.dashboard.historyFailures)} · last success ${savedAt(data.dashboard.lastHistoryAt)}`,
             ].join('\n')
-          : 'Disabled',
+          : STATES.off,
       },
       {
-        name: 'Discord session',
-        value: data.connection
-          ? [
-              data.connection.connected ? 'Connected' : 'Disconnected',
-              `Login failures: ${data.connection.loginFailures} · setup failures: ${data.connection.registrationFailures} · reconnects: ${data.connection.reconnects}`,
-              `Last ready: ${data.connection.lastReadyAt === null ? 'None yet' : timestamp(data.connection.lastReadyAt)}`,
-              `Last disconnect: ${data.connection.lastDisconnectAt === null ? 'None yet' : timestamp(data.connection.lastDisconnectAt)}`,
-              `Last resume: ${data.connection.lastResumeAt === null ? 'None yet' : timestamp(data.connection.lastResumeAt)}`,
-            ].join('\n')
-          : 'Session diagnostics unavailable',
+        name: 'External heartbeat',
+        value: data.heartbeat?.enabled
+          ? `Last success: ${savedAt(data.heartbeat.lastSuccessAt)} · failures: ${formatCount(data.heartbeat.failures)}`
+          : STATES.off,
       },
       {
-        name: 'Disk alerts',
-        value: `${config.diskAlerts ? 'Enabled when mounted' : 'Disabled'} · ${DISK_WARN_PERCENT}% warning / ${DISK_RECOVER_PERCENT}% recovery · delivery failures ${data.reports.diskFailures ?? 0}`,
+        name: 'Readings not reported',
+        value: missing.length ? missing.join(', ') : 'None',
       },
     );
 }
 
 export function comparisonEmbed(comparison: HistoryComparison): EmbedBuilder {
   const { current, previous } = comparison;
-  const embed = baseEmbed(
-    `Optimon · Compare ${formatWindow(current.minutes)} windows`,
-  ).setDescription(
-    'Current window versus the immediately preceding window. Values are averages of periodic samples; gaps can affect comparisons.',
+  const phrase = windowPhrase(current.minutes);
+  const embed = baseEmbed(`Compare · last ${phrase}`).setDescription(
+    `The last ${phrase} against the ${phrase} just before it. Values are averages of periodic readings; gaps can affect comparisons.`,
   );
-  for (const [label, key, unit] of [
-    ['CPU busy', 'cpu', '%'],
-    ['Host memory', 'memory', '%'],
-    ['Hottest CPU sensor', 'temperature', ' °C'],
+  for (const [label, key, format, unit] of [
+    [LABELS.cpu, 'cpu', formatPercent, `${NBSP}percentage points`],
+    [LABELS.memory, 'memory', formatPercent, `${NBSP}percentage points`],
+    [LABELS.hottest, 'temperature', formatTemperature, `${NBSP}°C`],
   ] as const) {
     const a = current[key];
     const b = previous[key];
@@ -563,97 +683,156 @@ export function comparisonEmbed(comparison: HistoryComparison): EmbedBuilder {
       name: label,
       value:
         a && b
-          ? `${b.mean.toFixed(1)}${unit} → ${a.mean.toFixed(1)}${unit} · ` +
-            `Δ ${signedDelta(a.mean - b.mean)}${key === 'temperature' ? ' °C' : ' percentage points'}`
+          ? `${format(b.mean)} → ${format(a.mean)} · Δ ${formatDelta(a.mean - b.mean)}${unit}`
           : 'Both windows need readings before a comparison is available.',
     });
   }
   for (const [label, summary] of [
-    ['Current coverage', current],
-    ['Previous coverage', previous],
+    ['This window', current],
+    ['Previous window', previous],
   ] as const) {
     embed.addFields({
       name: label,
       value:
         summary.firstAt !== null && summary.lastAt !== null
-          ? `${summary.count} samples\n${timestamp(summary.firstAt, 'F')} → ${timestamp(summary.lastAt, 'F')}`
-          : 'No recorded samples',
+          ? `${plural(summary.count, READING)}\n${timestamp(summary.firstAt, 'f')} → ${timestamp(summary.lastAt, 'f')}`
+          : 'No readings in this window',
     });
   }
   return embed;
 }
 
+const OUTCOMES: Record<CommandAudit['outcome'], string> = {
+  ok: 'Completed',
+  denied: 'Denied',
+  cooldown: 'Cooldown',
+  failed: 'Failed',
+  interrupted: 'Interrupted by restart',
+  started: 'In progress',
+};
+
 export function auditEmbed(entries: readonly CommandAudit[]): EmbedBuilder {
-  const embed = baseEmbed('Optimon · Command audit').setDescription(
-    'Private execution metadata. Arguments, message contents and credentials are not recorded.',
+  const embed = baseEmbed('Command audit').setDescription(
+    'Private execution metadata. Arguments, message contents and credentials are not recorded. User mentions here never ping anyone.',
   );
-  if (!entries.length)
-    return embed.addFields({ name: 'Records', value: 'No command records yet.' });
+  if (!entries.length) return embed.addFields({ name: 'Records', value: STATES.noneYet });
   for (const entry of entries)
     embed.addFields({
-      name: `/${entry.command} · ${entry.outcome}`,
+      name: `/${entry.command} · ${OUTCOMES[entry.outcome] ?? entry.outcome}`,
       value: [
-        `User: ${entry.actorId}`,
-        `Started: ${timestamp(entry.startedAt, 'F')}`,
+        `User: <@${entry.actorId}>`,
+        `Started: ${timestamp(entry.startedAt, 'f')}`,
         entry.finishedAt === null
           ? 'No completion recorded'
-          : `Finished: ${timestamp(entry.finishedAt, 'F')} · ${entry.durationMs ?? 0} ms`,
+          : `Finished: ${timestamp(entry.finishedAt, 'f')} · ${formatCount(entry.durationMs ?? 0)}${NBSP}ms`,
       ].join('\n'),
     });
   return embed;
 }
 
-export function thermalEmbed(event: ThermalEvent, snapshot: Snapshot): EmbedBuilder {
-  const temperature = hottestTemperature(snapshot);
+const ALERT_NOTE =
+  'About one reading per minute; one notice per confirmed change. No one is mentioned.';
+
+export function thermalEmbed(
+  event: ThermalEvent,
+  snapshot: Snapshot,
+  config: Config,
+): EmbedBuilder {
+  const hottest = hottestSensor(snapshot);
   return baseEmbed(
-    event === 'hot'
-      ? 'Optimon · Sustained CPU temperature warning'
-      : 'Optimon · CPU temperature recovered',
+    event === 'hot' ? 'Warning · CPU temperature' : 'Recovered · CPU temperature',
     snapshot.capturedAt,
+    event === 'hot' ? STATUS_COLORS.warn : STATUS_COLORS.ok,
   )
-    .setColor(event === 'hot' ? 0xe6a23c : 0x2eaf7d)
     .setDescription(
       event === 'hot'
-        ? `The hottest CPU sensor reached at least **${THERMAL_WARN_C} °C** in two consecutive background samples.`
-        : `The hottest CPU sensor stayed at or below **${THERMAL_RECOVER_C} °C** in two consecutive background samples.`,
+        ? `The hottest CPU sensor on **${config.hostName}** reached at least **${formatTemperature(THERMAL_WARN_C)}** in two background readings in a row.`
+        : `The hottest CPU sensor on **${config.hostName}** stayed at or below **${formatTemperature(THERMAL_RECOVER_C)}** in two background readings in a row.`,
     )
     .addFields(
-      {
-        name: 'Hottest CPU sensor',
-        value: temperature === null ? 'Unavailable' : `${temperature.toFixed(1)} °C`,
-        inline: true,
-      },
-      { name: 'Host uptime', value: formatDuration(snapshot.hostUptime), inline: true },
-      {
-        name: 'Sampling',
-        value:
-          'About one sample per minute. One notice per confirmed transition; no automatic mentions.',
-      },
+      { name: LABELS.hottest, value: hottestText(hottest), inline: true },
+      { name: LABELS.hostUptime, value: span(snapshot.hostUptime), inline: true },
+      { name: 'About this alert', value: ALERT_NOTE },
     );
 }
 
-export function diskEmbed(event: ThermalEvent, snapshot: Snapshot): EmbedBuilder {
+export function diskEmbed(event: ThermalEvent, snapshot: Snapshot, config: Config): EmbedBuilder {
+  const disk = snapshot.disk;
   return baseEmbed(
-    event === 'hot' ? 'Optimon · Sustained disk space warning' : 'Optimon · Disk space recovered',
+    event === 'hot' ? 'Warning · Disk space' : 'Recovered · Disk space',
     snapshot.capturedAt,
+    event === 'hot' ? STATUS_COLORS.warn : STATUS_COLORS.ok,
   )
-    .setColor(event === 'hot' ? 0xe6a23c : 0x2eaf7d)
     .setDescription(
       event === 'hot'
-        ? `Root filesystem usage reached at least **${DISK_WARN_PERCENT}%** in two consecutive background samples.`
-        : `Root filesystem usage stayed at or below **${DISK_RECOVER_PERCENT}%** in two consecutive background samples.`,
+        ? `Root filesystem use on **${config.hostName}** reached at least **${DISK_WARN_PERCENT}%** in two background readings in a row.`
+        : `Root filesystem use on **${config.hostName}** stayed at or below **${DISK_RECOVER_PERCENT}%** in two background readings in a row.`,
     )
     .addFields(
       {
-        name: 'Space',
-        value: snapshot.disk
-          ? `${gib(snapshot.disk.used)} used · ${gib(snapshot.disk.available)} available · ${snapshot.disk.percent.toFixed(1)}% of usable space`
-          : 'Unavailable',
+        name: LABELS.disk,
+        value: disk
+          ? `${formatPercent(disk.percent)} of usable space used · ${formatBytes(disk.used)} used · ${formatBytes(disk.available)} available`
+          : STATES.notReported,
       },
       {
         name: 'Scope',
         value:
           'Read-only filesystem capacity from the dedicated empty host mount. No files are read or deleted.',
       },
+      { name: 'About this alert', value: ALERT_NOTE },
     );
+}
+
+// Replies for refused, waiting and failed commands. Grey means "not now", red means "broken".
+
+export type Denial = 'guild' | 'owner' | 'owner-disabled';
+export function deniedEmbed(reason: Denial): EmbedBuilder {
+  if (reason === 'guild')
+    return baseEmbed('Not available here', undefined, STATUS_COLORS.muted).setDescription(
+      'This bot is configured for a different server.',
+    );
+  return baseEmbed('Owner only', undefined, STATUS_COLORS.muted).setDescription(
+    reason === 'owner'
+      ? 'This command is reserved for the configured bot owner.'
+      : 'Owner commands are off until ADMIN_ID is configured.',
+  );
+}
+
+export function cooldownEmbed(remainingMs: number, snapshot = false): EmbedBuilder {
+  const wait = `Try again in ${plural(Math.max(1, Math.ceil(remainingMs / 1000)), 'second')}.`;
+  return snapshot
+    ? baseEmbed('Snapshot cooldown', undefined, STATUS_COLORS.muted).setDescription(
+        `One manual snapshot per minute. ${wait}`,
+      )
+    : baseEmbed('Cooldown', undefined, STATUS_COLORS.muted).setDescription(
+        `Commands have a 10-second cooldown per person. ${wait}`,
+      );
+}
+
+export function pausedEmbed(until: number, config: Config): EmbedBuilder {
+  return baseEmbed('Scheduled reports paused').setDescription(
+    `Paused until ${when(until)}.\n${keepsRunning(config)}. A bot restart clears the pause.`,
+  );
+}
+
+export function resumedEmbed(config: Config, wasPaused: boolean): EmbedBuilder {
+  const cadence = everyMinutes(config.intervalMinutes);
+  return wasPaused
+    ? baseEmbed('Scheduled reports resumed').setDescription(
+        `Reports post ${cadence} again, from the next regular tick. Use \`/snapshot\` for a post now.`,
+      )
+    : baseEmbed('Reports were not paused', undefined, STATUS_COLORS.muted).setDescription(
+        `Scheduled reports already post ${cadence}. Use \`/snapshot\` for a post now.`,
+      );
+}
+
+export function snapshotPostedEmbed(config: Config): EmbedBuilder {
+  return baseEmbed('Snapshot posted').setDescription(`Sent to <#${config.channelId}>.`);
+}
+
+export function failureEmbed(): EmbedBuilder {
+  return baseEmbed('Command failed', undefined, STATUS_COLORS.error).setDescription(
+    'Something went wrong. Try again later; the owner can check the bot logs.',
+  );
 }
