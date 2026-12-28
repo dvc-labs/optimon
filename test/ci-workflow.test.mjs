@@ -516,7 +516,7 @@ test('the deploy check fails with a clear message when the new build never shows
     answers: [
       {
         // An injected workflow command must not reach the log unescaped.
-        body: live({ capturedAt: triggeredAt, botUptime: 600, version: '::add-mask::x' }),
+        body: live({ capturedAt: triggeredAt, botUptime: 600, version: '::stop-commands::x' }),
       },
     ],
   });
@@ -524,7 +524,7 @@ test('the deploy check fails with a clear message when the new build never shows
   assert.match(result.log, /::error title=Deploy not verified::/);
   assert.match(result.log, /did not report version .* within 1 minute/);
   assert.match(result.log, /may still run the previous build/);
-  assert.ok(!result.log.includes('::add-mask::'));
+  assert.ok(!result.log.includes('::stop-commands::'));
   assert.ok(result.calls.length >= 1);
 
   const missing = await runStep(t, check, {
