@@ -9,6 +9,7 @@ import {
 } from './commands.js';
 import { Cooldown, ReportControls, type PostKind } from './controls.js';
 import {
+  alertText,
   diskEmbed,
   failureEmbed,
   notReadyEmbed,
@@ -33,7 +34,7 @@ import {
   ThermalWatch,
   type ThermalEvent,
 } from './monitoring.js';
-import type { BotReporter } from './reporter.js';
+import type { AlertMessage, BotReporter } from './reporter.js';
 import { scheduleReports } from './scheduler.js';
 import type { CommandOutcome, TelemetryStore } from './telemetry.js';
 import { VERSION } from './version.js';
@@ -227,6 +228,7 @@ export class MonitorRuntime {
       ownerControlsEnabled: this.config.adminId !== null,
       thermalAlertsEnabled: this.config.thermalAlerts,
       heartbeatEnabled: this.config.heartbeatUrl !== null,
+      alertMentionsEnabled: this.config.alertRoleId !== null,
     });
     try {
       const snapshot = await this.cache.getSnapshot();
@@ -299,9 +301,9 @@ export class MonitorRuntime {
     this.lastSampleAt = snapshot.capturedAt.getTime();
   }
 
-  private deliver(embed: EmbedBuilder): Promise<void> {
+  private deliver(embed: EmbedBuilder, alert?: AlertMessage): Promise<void> {
     return withDeadline(
-      (signal) => this.options.reporter.send(embed, { signal }),
+      (signal) => this.options.reporter.send(embed, alert ? { signal, alert } : { signal }),
       this.deliveryTimeoutMs,
       this.halt.signal,
     );
@@ -316,15 +318,25 @@ export class MonitorRuntime {
       kind === 'thermal'
         ? thermalEmbed(event, snapshot, this.config)
         : diskEmbed(event, snapshot, this.config);
-    const delivery = this.track(this.deliverAlert(kind, event, embed)).finally(() => {
+    // Warnings may mention the alert role; recoveries mention nobody.
+    const message = {
+      text: alertText(kind, event, snapshot, this.config),
+      mention: event === 'hot',
+    };
+    const delivery = this.track(this.deliverAlert(kind, event, embed, message)).finally(() => {
       this.alerts.delete(kind);
     });
     this.alerts.set(kind, delivery);
   }
 
-  private async deliverAlert(kind: AlertKind, event: ThermalEvent, embed: EmbedBuilder) {
+  private async deliverAlert(
+    kind: AlertKind,
+    event: ThermalEvent,
+    embed: EmbedBuilder,
+    message: AlertMessage,
+  ) {
     try {
-      await this.deliver(embed);
+      await this.deliver(embed, message);
       // Commit only after Discord accepted it; a failed or expired send retries on a later sample.
       (kind === 'thermal' ? this.thermal : this.disk).confirm(event);
       this.logger(`${kind}_notification_sent`, { state: event });

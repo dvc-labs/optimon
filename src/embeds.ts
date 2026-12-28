@@ -627,6 +627,7 @@ export function diagnosticsEmbed(
           `Channel post failures: ${failures.join(' · ')}`,
           `Thermal alerts: ${config.thermalAlerts ? `On · ${formatTemperature(THERMAL_WARN_C)} warning / ${formatTemperature(THERMAL_RECOVER_C)} recovery` : STATES.off}`,
           `Disk alerts: ${!config.diskAlerts ? STATES.off : !config.diskPath ? 'Inactive (no disk mount)' : `On · ${DISK_WARN_PERCENT}% warning / ${DISK_RECOVER_PERCENT}% recovery`}`,
+          `Alert mentions: ${config.alertRoleId ? `<@&${config.alertRoleId}> on warnings` : STATES.off}`,
         ].join('\n'),
       },
       {
@@ -732,8 +733,9 @@ export function auditEmbed(entries: readonly CommandAudit[]): EmbedBuilder {
   return embed;
 }
 
-const ALERT_NOTE =
-  'About one reading per minute; one notice per confirmed change. No one is mentioned.';
+function alertNote(config: Config): string {
+  return `About one reading per minute; one notice per confirmed change. ${config.alertRoleId ? 'Warnings mention the alert role; recoveries mention no one.' : 'No one is mentioned.'}`;
+}
 
 export function thermalEmbed(
   event: ThermalEvent,
@@ -754,7 +756,7 @@ export function thermalEmbed(
     .addFields(
       { name: LABELS.hottest, value: hottestText(hottest), inline: true },
       { name: LABELS.hostUptime, value: span(snapshot.hostUptime), inline: true },
-      { name: 'About this alert', value: ALERT_NOTE },
+      { name: 'About this alert', value: alertNote(config) },
     );
 }
 
@@ -782,8 +784,33 @@ export function diskEmbed(event: ThermalEvent, snapshot: Snapshot, config: Confi
         value:
           'Read-only filesystem capacity from the dedicated empty host mount. No files are read or deleted.',
       },
-      { name: 'About this alert', value: ALERT_NOTE },
+      { name: 'About this alert', value: alertNote(config) },
     );
+}
+
+/** The plain-text line that goes with an alert, for push notifications, search and previews. */
+export function alertText(
+  kind: 'thermal' | 'disk',
+  event: ThermalEvent,
+  snapshot: Snapshot,
+  config: Config,
+): string {
+  const host = config.hostName;
+  if (kind === 'thermal') {
+    const hottest = hottestSensor(snapshot);
+    const reading = hottest
+      ? `${formatTemperature(hottest.celsius)} on ${sensorName(hottest.label)}`
+      : STATES.notReported.toLowerCase();
+    return event === 'hot'
+      ? `Warning: ${host} CPU at ${reading}, at or above the ${formatTemperature(THERMAL_WARN_C)} warning level for two readings in a row.`
+      : `Recovered: ${host} CPU back at ${reading}, at or below ${formatTemperature(THERMAL_RECOVER_C)}.`;
+  }
+  const used = snapshot.disk
+    ? formatPercent(snapshot.disk.percent)
+    : STATES.notReported.toLowerCase();
+  return event === 'hot'
+    ? `Warning: ${host} root filesystem ${used} used, at or above the ${DISK_WARN_PERCENT}% warning level for two readings in a row.`
+    : `Recovered: ${host} root filesystem back at ${used} used, at or below ${DISK_RECOVER_PERCENT}%.`;
 }
 
 // Replies for refused, waiting and failed commands. Grey means "not now", red means "broken".

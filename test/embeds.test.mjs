@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   aboutEmbed,
+  alertText,
   auditEmbed,
   comparisonEmbed,
   cooldownEmbed,
@@ -443,6 +444,7 @@ test('owner diagnostics group status into sections and count each failed channel
   assert.match(reports, /Scheduled reports: Every 60 minutes/);
   assert.match(reports, /Thermal alerts: On · 80\.0 °C warning \/ 75\.0 °C recovery/);
   assert.match(reports, /Disk alerts: Inactive \(no disk mount\)/, 'no mount means no disk alerts');
+  assert.match(reports, /Alert mentions: Off/);
   assert.match(plain(field(result, 'Bot process')), /snapshot age: 1 second$/);
   assert.match(field(result, 'History storage'), /24,969 readings since <t:\d+:f>/);
   const session = field(result, 'Discord session');
@@ -463,6 +465,10 @@ test('owner diagnostics group status into sections and count each failed channel
   assert.match(
     field(mounted, 'Reports and alerts'),
     /Disk alerts: On · 90% warning \/ 85% recovery/,
+  );
+  assert.match(
+    field(mounted, 'Reports and alerts'),
+    /Alert mentions: <@&444444444444444444> on warnings/,
   );
   const off = diagnosticsEmbed(
     data,
@@ -736,7 +742,7 @@ test('ping waits for a heartbeat in the shared wording', () => {
   assert.equal(plain(field(pingEmbed(1234.4, 2).toJSON(), 'Gateway heartbeat')), '1,234 ms');
 });
 
-test('alerts start with Warning or Recovered and use the warning and OK colours', () => {
+test('alerts start with Warning or Recovered and carry a plain-text line for notifications', () => {
   const cfg = config();
   const hot = snapshot({ temperatures: [{ label: 'Package id 0', celsius: 82 }] });
   const warning = thermalEmbed('hot', hot, cfg).toJSON();
@@ -746,6 +752,14 @@ test('alerts start with Warning or Recovered and use the warning and OK colours'
   const recovered = thermalEmbed('recovered', snapshot(), cfg).toJSON();
   assert.equal(recovered.title, 'Recovered · CPU temperature');
   assert.equal(recovered.color, STATUS_COLORS.ok);
+  assert.equal(
+    plain(alertText('thermal', 'hot', hot, cfg)),
+    'Warning: optiplex CPU at 82.0 °C on CPU package, at or above the 80.0 °C warning level for two readings in a row.',
+  );
+  assert.equal(
+    plain(alertText('thermal', 'recovered', snapshot(), cfg)),
+    'Recovered: optiplex CPU back at 31.0 °C on CPU package, at or below 75.0 °C.',
+  );
   const full = snapshot({
     disk: { total: 100 * 1024 ** 3, used: 91 * 1024 ** 3, available: 9 * 1024 ** 3, percent: 91 },
   });
@@ -755,10 +769,22 @@ test('alerts start with Warning or Recovered and use the warning and OK colours'
     plain(field(disk, 'Root filesystem')),
     '91.0% of usable space used · 91.0 GiB used · 9.0 GiB available',
   );
+  assert.match(
+    field(disk, 'About this alert'),
+    /Warnings mention the alert role; recoveries mention no one/,
+  );
   assert.equal(diskEmbed('recovered', full, cfg).toJSON().title, 'Recovered · Disk space');
   assert.equal(
     field(diskEmbed('hot', snapshot(), cfg).toJSON(), 'Root filesystem'),
     'Not reported',
+  );
+  assert.equal(
+    alertText('disk', 'hot', full, cfg),
+    'Warning: optiplex root filesystem 91.0% used, at or above the 90% warning level for two readings in a row.',
+  );
+  assert.equal(
+    alertText('disk', 'recovered', full, cfg),
+    'Recovered: optiplex root filesystem back at 91.0% used, at or below 85%.',
   );
 });
 

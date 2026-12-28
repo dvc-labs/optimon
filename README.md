@@ -72,6 +72,7 @@ all three public IDs are required explicitly; the Compose file has no personal I
 | `GUILD_ID` | Discord server ID for command registration and report delivery. |
 | `CHANNEL_ID` | Reporting channel ID within that server. |
 | `ADMIN_ID` | Optional **Discord user ID** allowed to use owner controls; blank disables them. |
+| `ALERT_ROLE_ID` | Optional **Discord role ID** that thermal and disk warnings mention; blank mentions nobody. See [alert messages and mentions](#alert-messages-and-mentions). |
 | `AUDIT_RETENTION_DAYS` | Command records expire after `90` days; `0` keeps them indefinitely. |
 | `HOST_NAME` | Display name; defaults to `optiplex`. |
 | `STATS_INTERVAL_MINUTES` | Defaults to `60`; allowed range `1`–`1440`. |
@@ -205,6 +206,19 @@ Pausing reports leaves disk/thermal alerts active; `DISK_ALERTS_ENABLED=false`
 disables disk notices. CI exercises a real read-only empty-directory bind under
 the non-root runtime restrictions. Verify the filesystem choice on optiplex;
 CI cannot establish where a particular host directory resides.
+
+### Alert messages and mentions
+
+Thermal and disk alerts have titles that start with **Warning** or **Recovered**, and carry
+one line of plain text, such as `Warning: optiplex CPU at 82.0 °C on CPU package, at or
+above the 80.0 °C warning level for two readings in a row.` Push notifications, search and
+reply previews therefore say what happened. By default they mention nobody. Set the
+optional `ALERT_ROLE_ID` to a role's ID (with Developer Mode on, right-click the role and
+choose Copy Role ID) to have warnings mention that role. Recoveries, startup notices and
+scheduled reports never mention anyone, and no other mention is allowed. The role must
+allow anyone to @mention it, or the bot needs **Mention @everyone, @here and All Roles** in
+the report channel; `/diagnostics` says when neither is true. The server's @everyone role
+is refused.
 
 ## Persistent history
 

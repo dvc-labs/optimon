@@ -36,8 +36,8 @@ async function fixture(t, { settings, reading = () => ({}), options = {} } = {})
     destroy: async () => {},
   };
   const reporter = {
-    send: async (embed, alert) => {
-      sent.push({ embed: embed.toJSON(), alert });
+    send: async (embed, options = {}) => {
+      sent.push({ embed: embed.toJSON(), alert: options.alert });
     },
   };
   const archive = {
@@ -59,7 +59,11 @@ async function fixture(t, { settings, reading = () => ({}), options = {} } = {})
       }),
     now: () => now,
     schedule: (task) => {
-      jobs.push(task);
+      // A scheduled run, then one macrotask so alerts it started in the background can settle.
+      jobs.push(async () => {
+        await task();
+        await new Promise((resolve) => setImmediate(resolve));
+      });
       return () => {};
     },
     logger: (event, details = {}) => logs.push({ event, ...details }),
@@ -238,6 +242,48 @@ test('a failed owner command edits its private reply', async (t) => {
   );
   assert.match(request.calls[1][1].embeds[0].toJSON().description, /lacks a permission/);
   assert.equal(f.runtime.reports.status().failures.manual, 1);
+});
+
+test('warnings carry a text line and mention only the alert role; recoveries mention nobody', async (t) => {
+  const f = await fixture(t, { settings: { ALERT_ROLE_ID: ROLE } });
+  f.temperature(82);
+  await f.runtime.start();
+  await f.runtime.discordReady();
+  assert.equal(f.sent.length, 1, 'startup notice');
+  assert.equal(f.sent[0].alert, undefined, 'the startup notice mentions nobody');
+  await f.sample();
+  const warning = f.sent.at(-1);
+  assert.equal(warning.embed.title, 'Warning · CPU temperature');
+  assert.deepEqual(warning.alert, {
+    text: 'Warning: optiplex CPU at 82.0\u00a0°C on CPU package, at or above the 80.0\u00a0°C warning level for two readings in a row.',
+    mention: true,
+  });
+  f.temperature(70);
+  await f.sample();
+  await f.sample();
+  const recovery = f.sent.at(-1);
+  assert.equal(recovery.embed.title, 'Recovered · CPU temperature');
+  assert.equal(recovery.alert.mention, false);
+  assert.match(recovery.alert.text, /^Recovered: optiplex CPU back at 70\.0/);
+  await f.jobs[1]();
+  assert.equal(f.sent.at(-1).embed.title, 'Host snapshot');
+  assert.equal(f.sent.at(-1).alert, undefined, 'scheduled snapshots never mention anyone');
+});
+
+test('disk warnings use the same text and mention rules', async (t) => {
+  const f = await fixture(t, {
+    settings: { HOST_DISK_PATH: '/host-metrics/disk', ALERT_ROLE_ID: ROLE },
+    reading: () => ({ disk: { total: 100, used: 92, available: 8, percent: 92 } }),
+  });
+  await f.runtime.start();
+  await f.runtime.discordReady();
+  await f.sample();
+  const warning = f.sent.at(-1);
+  assert.equal(warning.embed.title, 'Warning · Disk space');
+  assert.deepEqual(warning.alert, {
+    text: 'Warning: optiplex root filesystem 92.0% used, at or above the 90% warning level for two readings in a row.',
+    mention: true,
+  });
 });
 
 test('a failed startup notice counts once, as a startup failure', async (t) => {
