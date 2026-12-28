@@ -1,0 +1,9 @@
+{
+  "name": "@dvc-labs/optimon-worker-deploy",
+  "private": true,
+  "license": "MIT",
+  "description": "The locked Wrangler that bundles and deploys the dashboard failover Worker. Kept out of the root package so the Docker build never installs it.",
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  }
+}

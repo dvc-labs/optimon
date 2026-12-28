@@ -34,6 +34,10 @@ jobs:
           node-version-file: .nvmrc
           check-latest: true
           cache: npm
+          # Both lockfiles CI installs from, so a Wrangler update also refreshes the cache.
+          cache-dependency-path: |
+            package-lock.json
+            deploy/package-lock.json
       - name: Lint the workflows and Dependabot configuration with zizmor
         run: pipx run --spec zizmor==1.33.1 zizmor --format github .github
         env:
@@ -61,8 +65,21 @@ jobs:
           if ! npm audit; then
             echo "::warning title=npm audit::npm audit reports advisories (or could not run); see this step's log."
           fi
+      # Wrangler is locked in deploy/, outside the root package, so the Docker build stage never
+      # installs it. Install scripts stay off: the only ones in its tree (esbuild and workerd) swap
+      # their JS launcher for the platform binary, which only makes later starts faster. The
+      # launchers find the binaries without them, the dry run never starts workerd, and the
+      # bundled worker.js is identical either way.
+      - name: Install the locked Worker tooling without install scripts
+        run: npm ci --prefix deploy --ignore-scripts --engine-strict
+      - name: Report advisories in the Worker tooling without blocking
+        run: |
+          if ! npm audit --prefix deploy; then
+            echo "::warning title=npm audit (deploy)::npm audit reports advisories in the Worker tooling (or could not run); see this step's log."
+          fi
+      # The binary from that install, by path: it cannot fall back to a download or a global copy.
       - name: Bundle the Worker without deploying or using credentials
-        run: npx --no-install wrangler deploy --dry-run --config deploy/wrangler.jsonc --outdir /tmp/optimon-worker
+        run: deploy/node_modules/.bin/wrangler deploy --dry-run --config deploy/wrangler.jsonc --outdir /tmp/optimon-worker
         env:
           WRANGLER_SEND_METRICS: 'false'
       - name: Validate Compose without production credentials

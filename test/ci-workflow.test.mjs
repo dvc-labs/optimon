@@ -20,6 +20,8 @@ const workflow = parse(workflowText);
 const dependabot = parse(await read('.github/dependabot.yml'));
 const pkg = JSON.parse(await read('package.json'));
 const lock = JSON.parse(await read('package-lock.json'));
+const deployPkg = JSON.parse(await read('deploy/package.json'));
+const deployLock = JSON.parse(await read('deploy/package-lock.json'));
 const verify = workflow.jobs.verify;
 const deploy = workflow.jobs['deploy-production'];
 const ORIGIN = 'https://dashboard.davevancauwenberghe.be';
@@ -85,22 +87,61 @@ test('CI runs the Node major from .nvmrc, which the image and engines share', as
   assert.match(pkg.engines.node, new RegExp(`^>=${major}\\.\\d+\\.\\d+ <${Number(major) + 1}$`));
 });
 
-test('runtime advisories block CI, development advisories only warn', () => {
+test('runtime advisories block CI, development and Worker tooling advisories only warn', () => {
   const steps = verify.steps.filter((step) => /\bnpm audit\b/.test(step.run ?? ''));
-  assert.equal(steps.length, 2);
-  const [blocking, full] = steps;
+  assert.equal(steps.length, 3);
+  const [blocking, full, worker] = steps;
   assert.equal(blocking.run.trim(), 'npm audit --omit=dev --audit-level=high');
   assert.equal(blocking['continue-on-error'], undefined);
   assert.match(full.run, /^if ! npm audit; then\n\s*echo "::warning /m);
+  // wrangler left the root lockfile, so the root audit no longer covers it.
+  assert.match(worker.run, /^if ! npm audit --prefix deploy; then\n\s*echo "::warning /m);
 });
 
-test('the Worker is bundled with the locked wrangler from devDependencies', () => {
+test('wrangler is locked on its own in deploy/, never in the root package the images install', async () => {
+  // The Docker build stage runs npm ci on the root lockfile, on the host that also runs
+  // production. wrangler's tree (workerd, sharp, esbuild) would triple what it installs.
+  for (const field of ['dependencies', 'devDependencies', 'optionalDependencies'])
+    assert.equal(Object.hasOwn(pkg[field] ?? {}, 'wrangler'), false, `root ${field} has wrangler`);
+  const rootTree = Object.keys(lock.packages).map((path) => path.replace(/^.*node_modules\//, ''));
+  for (const name of ['wrangler', 'workerd', 'miniflare', 'esbuild', 'sharp'])
+    assert.ok(!rootTree.includes(name), `the root lockfile still installs ${name}`);
+
+  assert.equal(deployPkg.private, true);
+  assert.equal(Object.hasOwn(deployPkg, 'scripts'), false);
+  assert.equal(Object.hasOwn(deployPkg, 'dependencies'), false);
+  assert.deepEqual(Object.keys(deployPkg.devDependencies), ['wrangler']);
+  const version = deployPkg.devDependencies.wrangler;
+  assert.match(version, /^\d+\.\d+\.\d+$/, 'wrangler must be pinned to an exact release');
+  assert.equal(deployLock.lockfileVersion, 3);
+  assert.deepEqual(deployLock.packages[''].devDependencies, deployPkg.devDependencies);
+  assert.equal(deployLock.packages['node_modules/wrangler'].version, version);
+  for (const [path, entry] of Object.entries(deployLock.packages)) {
+    if (!path) continue;
+    assert.match(entry.resolved, /^https:\/\/registry\.npmjs\.org\//, path);
+    assert.match(entry.integrity, /^sha512-/, path);
+  }
+  // deploy/, with its node_modules, never reaches a Docker build context.
+  assert.ok((await read('.dockerignore')).split('\n').includes('deploy'));
+});
+
+test('CI bundles the Worker with the wrangler locked in deploy/, never a downloaded one', () => {
+  const install = stepNamed(verify, 'Install the locked Worker tooling without install scripts');
   const bundle = stepNamed(verify, 'Bundle the Worker without deploying or using credentials');
-  assert.match(bundle.run, /^npx --no-install wrangler deploy --dry-run /);
-  assert.doesNotMatch(workflowText, /wrangler@/);
-  assert.ok(pkg.devDependencies.wrangler, 'wrangler must be a devDependency');
-  assert.ok(lock.packages['node_modules/wrangler'].dev);
-  assert.equal(Object.hasOwn(pkg.dependencies, 'wrangler'), false);
+  assert.equal(install.run, 'npm ci --prefix deploy --ignore-scripts --engine-strict');
+  assert.ok(verify.steps.indexOf(install) < verify.steps.indexOf(bundle));
+  assert.match(
+    bundle.run,
+    /^deploy\/node_modules\/\.bin\/wrangler deploy --dry-run --config deploy\/wrangler\.jsonc /,
+  );
+  assert.equal(bundle.env.WRANGLER_SEND_METRICS, 'false');
+  // npx and npm exec can download a package; a version in a command bypasses the lockfile.
+  assert.doesNotMatch(workflowText, /\bnpx\b|\bnpm exec\b|wrangler@/);
+  const setup = verify.steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+  assert.deepEqual(setup.with['cache-dependency-path'].trim().split('\n'), [
+    'package-lock.json',
+    'deploy/package-lock.json',
+  ]);
 });
 
 test('zizmor lints the workflows and Dependabot configuration from a pinned release', () => {
@@ -110,20 +151,33 @@ test('zizmor lints the workflows and Dependabot configuration from a pinned rele
 });
 
 test('Dependabot groups every ecosystem and waits out a cooldown', () => {
-  const ecosystems = dependabot.updates.map((update) => update['package-ecosystem']).sort();
-  assert.deepEqual(ecosystems, ['docker', 'github-actions', 'npm']);
+  const entries = dependabot.updates.map(
+    (update) => `${update['package-ecosystem']} ${update.directory}`,
+  );
+  assert.deepEqual(entries.sort(), ['docker /', 'github-actions /', 'npm /', 'npm /deploy']);
+  const groupNames = [];
   for (const update of dependabot.updates) {
-    const name = update['package-ecosystem'];
+    const name = `${update['package-ecosystem']} ${update.directory}`;
     assert.ok(update.cooldown['default-days'] >= 7, `${name} needs a cooldown of at least a week`);
     assert.ok(Object.keys(update.groups ?? {}).length >= 1, `${name} needs a group`);
-    for (const group of Object.keys(update.groups)) assert.ok(group.startsWith(name), group);
+    for (const group of Object.keys(update.groups)) {
+      assert.ok(group.startsWith(update['package-ecosystem']), group);
+      groupNames.push(group);
+    }
   }
-  const npm = dependabot.updates.find((update) => update['package-ecosystem'] === 'npm');
-  const types = Object.values(npm.groups).map((group) => group['dependency-type']);
-  assert.deepEqual(types.sort(), ['development', 'production']);
+  assert.equal(new Set(groupNames).size, groupNames.length, 'group names must be unique');
+  const npm = (directory) =>
+    dependabot.updates.find(
+      (update) => update['package-ecosystem'] === 'npm' && update.directory === directory,
+    );
+  const types = (update) => Object.values(update.groups).map((group) => group['dependency-type']);
+  assert.deepEqual(types(npm('/')).sort(), ['development', 'production']);
+  // deploy/package.json holds only wrangler, as a devDependency (the wrangler test checks it).
+  assert.deepEqual(types(npm('/deploy')), ['development']);
   // Majors stay separate pull requests, so each gets its own review.
-  for (const group of Object.values(npm.groups))
-    assert.deepEqual(group['update-types'].sort(), ['minor', 'patch']);
+  for (const update of [npm('/'), npm('/deploy')])
+    for (const group of Object.values(update.groups))
+      assert.deepEqual(group['update-types'].sort(), ['minor', 'patch']);
 });
 
 test('the dashboard container fixture uses the package version, not a stale literal', () => {

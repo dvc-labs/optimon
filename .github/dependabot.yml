@@ -22,6 +22,18 @@ updates:
     ignore:
       - dependency-name: '@types/node'
         update-types: ['version-update:semver-major']
+  # Wrangler, locked on its own in deploy/ so the Docker build never installs it. It bundles the
+  # failover Worker in CI and deploys it by hand (FALLBACK.md).
+  - package-ecosystem: npm
+    directory: /deploy
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm-deploy:
+        dependency-type: development
+        update-types: [minor, patch]
   - package-ecosystem: docker
     directory: /
     schedule:
