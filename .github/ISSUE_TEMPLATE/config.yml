@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/dvc-labs/optimon/security/advisories/new
+    about: Report it privately through GitHub, never in a public issue. SECURITY.md has an email alternative.
+  - name: Privacy or data deletion request
+    url: https://github.com/dvc-labs/optimon/blob/main/docs/PRIVACY_POLICY.md#your-rights-and-how-to-request-deletion
+    about: Send these by email as the Privacy Policy describes, without posting account details in an issue.

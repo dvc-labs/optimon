@@ -6,9 +6,9 @@ import { safeError } from '../dist/log.js';
 
 const env = {
   DISCORD_TOKEN: 'not-a-real-token',
-  APPLICATION_ID: '1562643787510063217',
-  GUILD_ID: '1562082957022204006',
-  CHANNEL_ID: '1562960345860153444',
+  APPLICATION_ID: '111111111111111111',
+  GUILD_ID: '222222222222222222',
+  CHANNEL_ID: '333333333333333333',
 };
 
 test('bot reports default to sixty minutes with only the bot token and public IDs', () => {
@@ -22,9 +22,9 @@ test('application IDs stay exact strings and the client ID alias cannot conflict
     loadConfig({ ...env, APPLICATION_ID: '', CLIENT_ID: env.APPLICATION_ID }).applicationId,
     env.APPLICATION_ID,
   );
-  assert.throws(() => loadConfig({ ...env, CLIENT_ID: '1562643787510063218' }), /must match/);
+  assert.throws(() => loadConfig({ ...env, CLIENT_ID: '444444444444444444' }), /must match/);
   assert.throws(
-    () => loadConfig({ ...env, APPLICATION_ID: '1.5626437875100632e+18' }),
+    () => loadConfig({ ...env, APPLICATION_ID: '1.111111111111111e+17' }),
     /Discord ID/,
   );
 });
@@ -43,12 +43,12 @@ test('owner controls default off and accept only an exact Discord user ID', () =
   assert.equal(loadConfig(env).adminId, null);
   assert.equal(loadConfig({ ...env, ADMIN_ID: '  ' }).adminId, null);
   assert.equal(
-    loadConfig({ ...env, ADMIN_ID: ' 1562643787510063218 ' }).adminId,
-    '1562643787510063218',
+    loadConfig({ ...env, ADMIN_ID: ' 444444444444444444 ' }).adminId,
+    '444444444444444444',
   );
   for (const invalid of [
-    'dave',
-    '1.5626437875100632e18',
+    'owner',
+    '1.111111111111111e17',
     '00000000000000000',
     '18446744073709551616',
   ]) {

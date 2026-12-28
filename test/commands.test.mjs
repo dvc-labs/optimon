@@ -184,12 +184,12 @@ test('unchanged commands require only one fetch and preserve unrelated applicati
   const client = new Client({ intents: [] });
   const registered = new Collection(
     commandDefinitions().map((builder, index) => {
-      const id = String(1562643787510063250n + BigInt(index));
+      const id = String(100000000000000000n + BigInt(index));
       const data = {
         ...JSON.parse(JSON.stringify(builder.toJSON())),
         id,
         application_id: config().applicationId,
-        version: '1562643787510063299',
+        version: '888888888888888888',
         type: ApplicationCommandType.ChatInput,
         nsfw: false,
       };
@@ -231,7 +231,7 @@ test('owner authorization fails closed even when the caller has Discord Administ
     for (const command of ['diagnostics', 'snapshot', 'pause', 'resume', 'audit']) {
       const { context, interaction, events, sent } = harness(settings);
       const request = interaction(command);
-      request.user.id = '1562643787510063219';
+      request.user.id = '555555555555555555';
       assert.equal(request.memberPermissions.has(PermissionFlagsBits.Administrator), true);
       await handleCommand(request, context);
       assert.deepEqual(events, ['reply']);
@@ -248,7 +248,7 @@ test('owner authorization fails closed even when the caller has Discord Administ
 });
 
 test('guild and DM checks run before metrics or owner controls', async () => {
-  for (const guildId of [null, '1562082957022204007']) {
+  for (const guildId of [null, '666666666666666666']) {
     for (const { name: command } of commandDefinitions().map((definition) => definition.toJSON())) {
       const { context, interaction, events } = harness();
       const request = interaction(command);
@@ -334,7 +334,7 @@ test('per-user command cooldowns do not block other users', async () => {
   assert.equal(repeated.calls[0][0], 'reply');
   assert.equal(repeated.calls[0][1].flags, MessageFlags.Ephemeral);
   const other = interaction('stats');
-  other.user.id = '1562643787510063219';
+  other.user.id = '555555555555555555';
   await handleCommand(other, context);
   assert.equal(other.calls[0][0], 'defer');
   assert.equal(events.filter((event) => event === 'read').length, 1);

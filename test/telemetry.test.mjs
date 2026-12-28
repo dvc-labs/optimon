@@ -18,12 +18,12 @@ const point = (at = now, overrides = {}) => ({
   temperature: 31.23456,
   ...overrides,
 });
-const command = (id = '1562643787510063218', overrides = {}) => ({
+const command = (id = '444444444444444444', overrides = {}) => ({
   id,
   command: 'stats',
-  actorId: '1562643787510063219',
-  guildId: '1562082957022204006',
-  channelId: '1562960345860153444',
+  actorId: '555555555555555555',
+  guildId: '222222222222222222',
+  channelId: '333333333333333333',
   startedAt: now,
   ...overrides,
 });
@@ -440,7 +440,7 @@ test('secure deletion scrubs expired IDs from checkpointed database pages and a 
   const store = await TelemetryStore.open(path);
   t.after(() => store.close());
   assert.equal(store.db.prepare('PRAGMA secure_delete').get().secure_delete, 1);
-  const marker = '918273645546372819';
+  const marker = '999999999999999999';
   for (let i = 0; i < 50; i++)
     store.startCommand(
       command(`expired-${i}`, { actorId: marker, startedAt: now - 91 * 86400_000 }),
