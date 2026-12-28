@@ -24,6 +24,12 @@ Thumbs.db
 .secrets/
 .wrangler/
 
+# Local assistant instructions and settings, never committed
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+.mcp.json
+
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
