@@ -1,0 +1,163 @@
+# Changelog
+
+All notable changes to Optimon are documented in this file. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). [RELEASING.md](RELEASING.md)
+describes how a version is released.
+
+Dates are when the version was merged into `main`, which deploys it. The v0.3.1 and
+v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
+
+## [Unreleased]
+
+### Added
+
+- Terms of Service and Privacy Policy for the Discord bot and the public dashboard
+  ([#23]).
+- This changelog and a release procedure ([RELEASING.md](RELEASING.md)).
+
+### Changed
+
+- The runtime is Node.js 26 LTS: images use `node:26.15.1-trixie-slim` (Debian 13),
+  and `engines` requires `>=26.15.0 <27`. npm dependencies are at their newest
+  versions, including discord.js 14.29.0. The dashboard health check sends no TLS
+  server name for an IP-literal `DASHBOARD_PUBLIC_URL`, which Node 26 rejects. The
+  on-disk archive is unchanged, so rolling back to the Node 24 image keeps the data
+  ([#44]).
+- Scheduled Discord snapshots default to every 60 minutes instead of 30. Background
+  sampling, history, alerts and the dashboard are unaffected ([#17]).
+- SECURITY.md names private vulnerability reporting and a contact address instead of
+  an unspecified private route.
+- Tests use obvious fake Discord IDs and documentation IP addresses, and a test keeps
+  real ones out of the repository.
+- Routine Dependabot updates for the Node 24 image, TypeScript, `@types/node`, oxlint,
+  oxlint-tsgolint, Prettier and actions/setup-node ([#24], [#26], [#34], [#35], [#36],
+  [#37], [#38], [#39], [#41], [#42]).
+
+### Security
+
+- ws 8.23.1 fixes GHSA-37g9-w4hg-h9qr, a denial-of-service issue in the WebSocket
+  client used for the Discord gateway ([#33]).
+- undici 6.29.2 and ws 8.23.4 fix further high-severity advisories in the Discord REST
+  and gateway clients ([#44]).
+
+## [0.3.2] - 2026-10-26
+
+### Added
+
+- Monitoring runs independently of Discord. Sampling, SQLite writes and public exports
+  start before the Discord login. The first login and command registration retry with
+  backoff, and reports and alerts are sent only while Discord is ready ([#16]).
+- `/outages` and 7- and 30-day monitoring coverage in `/uptime` and on the dashboard,
+  derived from the existing sample archive without a schema change. Each sample
+  covers up to 90 seconds, so normal collection time and scheduler drift do not count
+  as missing time ([#16]).
+- Live per-core CPU, I/O wait, steal, runnable tasks, boot time and a RAM breakdown
+  ([#16]).
+- Optional root filesystem capacity and sustained disk-space alerts through
+  `compose.disk.yaml` and an empty, read-only bind mount ([#16]).
+- A contextual startup embed that can suggest a reboot or a monitor restart since the
+  last archived reading ([#16]).
+- An optional VPS fallback for the dashboard at the same public address, behind a
+  Cloudflare Worker route, for Coolify's proxy or an existing Apache server
+  ([FALLBACK.md](FALLBACK.md), [#12], [#15]).
+- README badges and a note on AI-assisted development ([#14]).
+
+### Changed
+
+- `/diagnostics` reports resources, storage, report delivery, dashboard export health
+  and the Discord session ([#16]).
+- The bot's container health check measures a fresh sampling loop, so a Discord
+  outage does not make a working sampler unhealthy ([#16]).
+- An already-open dashboard shows **Reconnecting…** after a failed poll and hides
+  current readings after two, while loaded graphs stay visible as history ([#12]).
+- SECURITY.md documents the public dashboard deployment boundary again ([#11]).
+
+## [0.3.1] - 2026-10-25
+
+### Changed
+
+- The project is renamed from Optiplex to Optimon: embeds, the About text, the
+  dashboard page and social card, the package name and the documentation ([#10]).
+  `optiplex` stays the name of the monitored machine, so the host name, the
+  `optiplex` Compose service, the `optiplex.sqlite` database and backup files and the
+  `/etc/optiplex-dashboard/tls` host path are unchanged and a running deployment keeps
+  working.
+- The supported version in SECURITY.md is 0.3.x.
+
+## [0.3.0] - 2026-10-25
+
+Versions 0.2.0 to 0.2.3 were developed in [#5] to [#8] and are part of this release;
+they have no tags of their own.
+
+### Added
+
+- A public web dashboard with live readings, 1-hour to 365-day and all-time charts,
+  light and dark themes, self-hosted fonts and social previews. It runs in a separate
+  container that reads only an explicit metrics export, with no Discord secrets or
+  private database, and serves origin HTTPS on host loopback behind a Cloudflare
+  Tunnel ([#9]).
+- `/stats`, `/uptime`, `/history`, `/compare`, `/ping`, `/vibe` and `/help` ([#5],
+  [#7]).
+- Owner controls limited to the configured server and `ADMIN_ID`, with private
+  replies: `/diagnostics`, `/snapshot`, `/pause`, `/resume` and `/audit` ([#5], [#7]).
+- A live Discord activity with temperature, CPU and RAM use, swap usage, and
+  sustained-temperature warnings with recovery notices ([#5]).
+- Metric history in SQLite (WAL), kept indefinitely and restored after restarts, with
+  a one-time import of the earlier JSON history ([#6], [#7]).
+- Command audit records without arguments, with a 90-day default retention
+  (`AUDIT_RETENTION_DAYS`) and secure deletion ([#7], [#8]).
+- An optional `HEARTBEAT_URL` for an external uptime monitor ([#7]).
+- `npm run backup`: validated SQLite snapshots with one verified previous generation
+  ([BACKUPS.md](BACKUPS.md), [#8]).
+- History queries in a bounded read-only worker with a 60-second cache and a
+  10-second deadline ([#8]).
+
+### Changed
+
+- Shorter slash command names; the earlier command groups are removed ([#5]).
+- Scheduled snapshots default to every 30 minutes instead of 15 ([#8]).
+
+## [0.1.0] - 2026-10-23
+
+### Added
+
+- The first release, as Optiplex: a Discord bot for the optiplex home server ([#1]).
+- A startup embed when the bot connects, and host snapshots every 15 minutes with host
+  and bot uptime, CPU usage, memory, load averages and CPU package and core
+  temperatures.
+- `/about` with the bot version, features and uptime.
+- A non-root Docker image and a Compose file with bounded resources and read-only host
+  metric mounts.
+
+[Unreleased]: https://github.com/dvc-labs/optimon/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/dvc-labs/optimon/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/dvc-labs/optimon/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/dvc-labs/optimon/compare/v0.1.0...v0.3.0
+[0.1.0]: https://github.com/dvc-labs/optimon/releases/tag/v0.1.0
+[#1]: https://github.com/dvc-labs/optimon/pull/1
+[#5]: https://github.com/dvc-labs/optimon/pull/5
+[#6]: https://github.com/dvc-labs/optimon/pull/6
+[#7]: https://github.com/dvc-labs/optimon/pull/7
+[#8]: https://github.com/dvc-labs/optimon/pull/8
+[#9]: https://github.com/dvc-labs/optimon/pull/9
+[#10]: https://github.com/dvc-labs/optimon/pull/10
+[#11]: https://github.com/dvc-labs/optimon/pull/11
+[#12]: https://github.com/dvc-labs/optimon/pull/12
+[#14]: https://github.com/dvc-labs/optimon/pull/14
+[#15]: https://github.com/dvc-labs/optimon/pull/15
+[#16]: https://github.com/dvc-labs/optimon/pull/16
+[#17]: https://github.com/dvc-labs/optimon/pull/17
+[#23]: https://github.com/dvc-labs/optimon/pull/23
+[#24]: https://github.com/dvc-labs/optimon/pull/24
+[#26]: https://github.com/dvc-labs/optimon/pull/26
+[#33]: https://github.com/dvc-labs/optimon/pull/33
+[#34]: https://github.com/dvc-labs/optimon/pull/34
+[#35]: https://github.com/dvc-labs/optimon/pull/35
+[#36]: https://github.com/dvc-labs/optimon/pull/36
+[#37]: https://github.com/dvc-labs/optimon/pull/37
+[#38]: https://github.com/dvc-labs/optimon/pull/38
+[#39]: https://github.com/dvc-labs/optimon/pull/39
+[#41]: https://github.com/dvc-labs/optimon/pull/41
+[#42]: https://github.com/dvc-labs/optimon/pull/42
+[#44]: https://github.com/dvc-labs/optimon/pull/44
