@@ -65,7 +65,9 @@ const runtime = new MonitorRuntime(config, {
     ping: () => clients.current.ws.ping,
     register: async () => {
       if (!clients.current.application) throw new Error('Application is unavailable.');
-      await registerCommands(clients.current.application.commands, config.guildId);
+      await registerCommands(clients.current.application.commands, config.guildId, {
+        owner: config.adminId !== null,
+      });
     },
     activity: (text) => {
       clients.current.user?.setActivity(text, { type: ActivityType.Watching });

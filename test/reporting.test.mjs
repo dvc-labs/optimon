@@ -7,6 +7,7 @@ import { loadConfig } from '../dist/config.js';
 import { isHealthy } from '../dist/health.js';
 import { scheduleReports } from '../dist/scheduler.js';
 import { BotReporter } from '../dist/reporter.js';
+import { PermissionFlagsBits } from 'discord.js';
 
 const config = loadConfig({
   DISCORD_TOKEN: 'not-a-real-token',
@@ -41,8 +42,14 @@ test('about, startup and stats share branding and distinguish host and process u
   }
   const startup = embeds[1].toJSON();
   assert.match(startup.description, /first recorded start/);
-  assert.equal(startup.fields.find((field) => field.name === 'Host uptime').value, '1d 1h 0m');
-  assert.equal(startup.fields.find((field) => field.name === 'Bot uptime').value, '0h 0m');
+  assert.equal(
+    startup.fields.find((field) => field.name === 'Host uptime').value,
+    '1\u00a0d 1\u00a0h',
+  );
+  assert.equal(
+    startup.fields.find((field) => field.name === 'Monitor uptime').value,
+    'under a minute',
+  );
   assert.equal(
     embeds[0].toJSON().fields.find((field) => field.name === 'Scheduled reports').value,
     `Every 60 minutes in <#${config.channelId}>`,
@@ -265,4 +272,136 @@ test('health checks require sampling readiness and a fresh process heartbeat', (
   assert.equal(isHealthy({ ready: false, updatedAt: 1000 }, 2000), false);
   assert.equal(isHealthy({ ready: true, updatedAt: NaN }, 2000), false);
   assert.equal(isHealthy({ ready: true, updatedAt: 100000 }, 2000), false);
+});
+
+test('alerts carry plain text and may ping only the configured alert role on warnings', async () => {
+  const role = '444444444444444444';
+  const withRole = loadConfig({
+    DISCORD_TOKEN: 'not-a-real-token',
+    APPLICATION_ID: '111111111111111111',
+    GUILD_ID: '222222222222222222',
+    CHANNEL_ID: '333333333333333333',
+    ALERT_ROLE_ID: role,
+  });
+  const posting = (bodies) => ({
+    channels: { fetch: async () => reportChannel() },
+    rest: {
+      post: async (route, request) => {
+        bodies.push(request.body);
+      },
+    },
+  });
+  const bodies = [];
+  const reporter = new BotReporter(posting(bodies), withRole);
+  const warning = { text: 'Warning: hot', mention: true };
+  await reporter.send(statsEmbed(snapshot, withRole), { alert: warning });
+  await reporter.send(statsEmbed(snapshot, withRole), {
+    alert: { text: 'Recovered: cool', mention: false },
+  });
+  await reporter.send(statsEmbed(snapshot, withRole));
+  assert.equal(bodies[0].content, `<@&${role}> Warning: hot`);
+  assert.deepEqual(bodies[0].allowed_mentions, { parse: [], roles: [role] });
+  assert.equal(bodies[1].content, 'Recovered: cool');
+  assert.deepEqual(bodies[1].allowed_mentions, { parse: [] });
+  assert.equal('content' in bodies[2], false, 'routine snapshots stay embed-only');
+  assert.deepEqual(bodies[2].allowed_mentions, { parse: [] });
+  const silent = [];
+  await new BotReporter(posting(silent), config).send(statsEmbed(snapshot, config), {
+    alert: warning,
+  });
+  assert.equal(silent[0].content, 'Warning: hot', 'no role configured, so nobody is pinged');
+  assert.deepEqual(silent[0].allowed_mentions, { parse: [] });
+});
+
+test('the alert role is optional, must be a Discord ID and can never be @everyone', () => {
+  const env = {
+    DISCORD_TOKEN: 'not-a-real-token',
+    APPLICATION_ID: '111111111111111111',
+    GUILD_ID: '222222222222222222',
+    CHANNEL_ID: '333333333333333333',
+  };
+  assert.equal(loadConfig(env).alertRoleId, null);
+  assert.equal(loadConfig({ ...env, ALERT_ROLE_ID: '  ' }).alertRoleId, null);
+  assert.equal(
+    loadConfig({ ...env, ALERT_ROLE_ID: ' 444444444444444444 ' }).alertRoleId,
+    '444444444444444444',
+  );
+  assert.throws(
+    () => loadConfig({ ...env, ALERT_ROLE_ID: '@here' }),
+    /ALERT_ROLE_ID must be a Discord ID/,
+  );
+  assert.throws(
+    () => loadConfig({ ...env, ALERT_ROLE_ID: env.GUILD_ID }),
+    /not the server-wide @everyone role/,
+  );
+});
+
+test('the report-channel check names missing permissions in Discord’s own words', async () => {
+  const user = { id: 'bot' };
+  const make = (granted, extra = {}, roleConfig = config) =>
+    new BotReporter(
+      {
+        user,
+        channels: {
+          fetch: async () =>
+            reportChannel({
+              id: roleConfig.channelId,
+              guildId: roleConfig.guildId,
+              isThread: () => false,
+              permissionsFor: (who) => {
+                assert.equal(who, user);
+                return { has: (flag) => granted.includes(flag) };
+              },
+              guild: { roles: { cache: new Map(extra.roles ?? []) } },
+              ...extra.channel,
+            }),
+        },
+      },
+      roleConfig,
+    );
+  const { ViewChannel, SendMessages, SendMessagesInThreads, EmbedLinks, MentionEveryone } =
+    PermissionFlagsBits;
+  assert.deepEqual(await make([ViewChannel, SendMessages, EmbedLinks]).missingPermissions(), []);
+  assert.deepEqual(await make([ViewChannel, SendMessages]).missingPermissions(), ['Embed Links']);
+  assert.deepEqual(await make([]).missingPermissions(), [
+    'View Channel',
+    'Send Messages',
+    'Embed Links',
+  ]);
+  assert.deepEqual(
+    await make([ViewChannel, SendMessages, EmbedLinks], {
+      channel: { isThread: () => true },
+    }).missingPermissions(),
+    ['Send Messages in Threads'],
+  );
+  assert.deepEqual(
+    await make([ViewChannel, SendMessagesInThreads, EmbedLinks], {
+      channel: { isThread: () => true },
+    }).missingPermissions(),
+    [],
+  );
+  const role = '444444444444444444';
+  const withRole = { ...config, alertRoleId: role };
+  const all = [ViewChannel, SendMessages, EmbedLinks];
+  assert.deepEqual(await make(all, {}, withRole).missingPermissions(), ['Alert role not found']);
+  assert.deepEqual(
+    await make(all, { roles: [[role, { mentionable: false }]] }, withRole).missingPermissions(),
+    ['Mention All Roles (or make the alert role mentionable)'],
+  );
+  assert.deepEqual(
+    await make(all, { roles: [[role, { mentionable: true }]] }, withRole).missingPermissions(),
+    [],
+  );
+  assert.deepEqual(
+    await make(
+      [...all, MentionEveryone],
+      { roles: [[role, { mentionable: false }]] },
+      withRole,
+    ).missingPermissions(),
+    [],
+  );
+  await assert.rejects(
+    new BotReporter({ channels: { fetch: async () => null } }, config).missingPermissions(),
+    { name: 'ReportChannelMismatch' },
+  );
 });

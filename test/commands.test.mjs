@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import {
   ApplicationCommand,
   ApplicationCommandType,
@@ -8,7 +9,13 @@ import {
   MessageFlags,
   PermissionFlagsBits,
 } from 'discord.js';
-import { commandDefinitions, registerCommands, handleCommand } from '../dist/commands.js';
+import {
+  commandDefinitions,
+  registerCommands,
+  handleCommand,
+  OWNER_PREFIX,
+} from '../dist/commands.js';
+import { STATUS_COLORS } from '../dist/embeds.js';
 import { Cooldown, ReportControls } from '../dist/controls.js';
 import { MetricsCache } from '../dist/monitoring.js';
 import { config, ownerId, snapshot, historySummary, telemetryStatus } from './fixtures.mjs';
@@ -98,9 +105,14 @@ test('command registration exposes a bounded set of options and defaults owner c
   );
   const ownerNames = ['diagnostics', 'snapshot', 'pause', 'resume', 'audit'];
   for (const definition of definitions) {
-    if (ownerNames.includes(definition.name))
+    assert.ok(definition.description.length <= 100, definition.name);
+    if (ownerNames.includes(definition.name)) {
       assert.equal(definition.default_member_permissions, '0');
-    else assert.equal(definition.default_member_permissions, undefined);
+      assert.ok(definition.description.startsWith(OWNER_PREFIX), definition.name);
+    } else {
+      assert.equal(definition.default_member_permissions, undefined);
+      assert.ok(!definition.description.includes('Owner'), definition.name);
+    }
     assert.ok(
       !definition.options.some((option) => option.type === 1 || option.type === 2),
       'all commands must be directly invokable without a subcommand or group',
@@ -109,11 +121,60 @@ test('command registration exposes a bounded set of options and defaults owner c
   const pause = definitions.find((command) => command.name === 'pause').options[0];
   assert.equal(pause.min_value, 5);
   assert.equal(pause.max_value, 1440);
-  const hours = definitions.find((command) => command.name === 'history').options[0];
-  assert.deepEqual(
-    hours.choices.map((choice) => choice.value),
-    [1, 6, 24, 168, 720, 8760],
+  for (const name of ['history', 'compare']) {
+    const window = definitions.find((command) => command.name === name).options[0];
+    assert.equal(window.name, 'window', 'the option offers hours and days, so it is not "hours"');
+    assert.deepEqual(
+      window.choices.map((choice) => [choice.name, choice.value]),
+      [
+        ['1 hour', 1],
+        ['6 hours', 6],
+        ['24 hours', 24],
+        ['7 days', 168],
+        ['30 days', 720],
+        ['365 days', 8760],
+      ],
+    );
+  }
+});
+
+test('owner commands are not registered without ADMIN_ID, and earlier ones are retired', async () => {
+  const names = commandDefinitions({ owner: false }).map((command) => command.name);
+  assert.deepEqual(names, [
+    'about',
+    'stats',
+    'uptime',
+    'outages',
+    'history',
+    'compare',
+    'ping',
+    'vibe',
+    'help',
+  ]);
+  const guildId = config().guildId;
+  const registered = new Map([
+    ['owner', { id: 'owner', name: 'diagnostics', type: ApplicationCommandType.ChatInput }],
+    ['legacy', { id: 'legacy', name: 'optiplex', type: ApplicationCommandType.ChatInput }],
+    ['context', { id: 'context', name: 'audit', type: ApplicationCommandType.User }],
+  ]);
+  const created = [];
+  const deleted = [];
+  await registerCommands(
+    {
+      fetch: async () => registered,
+      create: async (definition) => {
+        created.push(definition.name);
+      },
+      delete: async (id) => {
+        assert.equal(created.length, 9, 'replacements first');
+        deleted.push(id);
+      },
+    },
+    guildId,
+    { owner: false },
   );
+  assert.deepEqual(created, names);
+  assert.deepEqual(deleted, ['owner', 'legacy'], 'other command types are left alone');
 });
 
 test('registration retires only the old slash-command groups and is safe to repeat', async () => {
@@ -237,6 +298,9 @@ test('owner authorization fails closed even when the caller has Discord Administ
       assert.deepEqual(events, ['reply']);
       assert.equal(request.calls[0][1].flags, MessageFlags.Ephemeral);
       assert.deepEqual(request.calls[0][1].allowedMentions, { parse: [] });
+      const denial = request.calls[0][1].embeds[0].toJSON();
+      assert.equal(denial.title, 'Owner only');
+      assert.equal(denial.color, STATUS_COLORS.muted);
       assert.equal(context.reports.isPaused(), false);
       assert.equal(context.cache.last, null);
       assert.equal(sent.length, 0);
@@ -289,7 +353,36 @@ test('about, help, history and Discord ping work without host readings', async (
     await handleCommand(request, context);
     assert.deepEqual(events, ['defer', 'edit']);
     assert.deepEqual(request.calls[1][1].allowedMentions, { parse: [] });
+    // Answers that concern only the asker stay out of the channel.
+    assert.deepEqual(
+      request.calls[0][1],
+      ['about', 'help', 'ping'].includes(command) ? { flags: MessageFlags.Ephemeral } : {},
+    );
   }
+});
+
+test('history and compare read the window option in hours', async () => {
+  const { context, interaction } = harness();
+  const asked = [];
+  context.archive.summary = async (minutes) => {
+    asked.push(['summary', minutes]);
+    return historySummary({ minutes });
+  };
+  context.archive.compare = async (minutes) => {
+    asked.push(['compare', minutes]);
+    return { current: historySummary({ minutes }), previous: historySummary({ minutes }) };
+  };
+  context.cooldown = new Cooldown(0);
+  await handleCommand(interaction('history'), context);
+  await handleCommand(interaction('history', { window: 8760 }), context);
+  await handleCommand(interaction('compare'), context);
+  await handleCommand(interaction('compare', { window: 168 }), context);
+  assert.deepEqual(asked, [
+    ['summary', 60],
+    ['summary', 525600],
+    ['compare', 1440],
+    ['compare', 10080],
+  ]);
 });
 
 test('every owner reply is private and only the explicit snapshot command posts publicly', async () => {
@@ -326,18 +419,59 @@ test('the global manual-post cooldown prevents channel spam without disabling th
   assert.equal(context.reports.isPaused(), false);
 });
 
-test('per-user command cooldowns do not block other users', async () => {
+test('command cooldowns apply per person and per command', async () => {
   const { context, interaction, events } = harness();
-  await handleCommand(interaction('help'), context);
+  await handleCommand(interaction('stats'), context);
   const repeated = interaction('stats');
   await handleCommand(repeated, context);
   assert.equal(repeated.calls[0][0], 'reply');
   assert.equal(repeated.calls[0][1].flags, MessageFlags.Ephemeral);
+  const cooldown = repeated.calls[0][1].embeds[0].toJSON();
+  assert.equal(cooldown.title, 'Cooldown');
+  assert.equal(cooldown.color, STATUS_COLORS.muted);
+  assert.match(cooldown.description, /Try again in 10 seconds\.$/);
   const other = interaction('stats');
   other.user.id = '555555555555555555';
   await handleCommand(other, context);
   assert.equal(other.calls[0][0], 'defer');
+  const help = interaction('help');
+  await handleCommand(help, context);
+  assert.equal(help.calls[0][0], 'defer', '/help after /stats is not a repeat');
   assert.equal(events.filter((event) => event === 'read').length, 1);
+});
+
+test('resume says so when nothing was paused, and pause names what keeps running', async () => {
+  const { context, interaction } = harness();
+  context.cooldown = new Cooldown(0);
+  const idle = interaction('resume');
+  await handleCommand(idle, context);
+  assert.equal(idle.calls[1][1].embeds[0].toJSON().title, 'Reports were not paused');
+  const pause = interaction('pause', { minutes: 30 });
+  await handleCommand(pause, context);
+  assert.match(
+    pause.calls[1][1].embeds[0].toJSON().description,
+    /<t:\d+:f> \(<t:\d+:R>\)\.\nSampling and thermal alerts continue\. A bot restart clears the pause\./,
+  );
+  const resume = interaction('resume');
+  await handleCommand(resume, context);
+  assert.equal(resume.calls[1][1].embeds[0].toJSON().title, 'Scheduled reports resumed');
+  assert.equal(context.reports.isPaused(), false);
+});
+
+test('retired command names get a private pointer to the new commands', async () => {
+  for (const name of ['optiplex', 'optiplex-admin']) {
+    const { context, interaction, events } = harness();
+    const outcomes = [];
+    context.auditOutcome = (value) => outcomes.push(value);
+    const request = interaction(name);
+    assert.equal(await handleCommand(request, context), true);
+    assert.deepEqual(events, ['reply']);
+    assert.equal(request.calls[0][1].flags, MessageFlags.Ephemeral);
+    const embed = request.calls[0][1].embeds[0].toJSON();
+    assert.equal(embed.title, 'Command replaced');
+    assert.match(embed.description, /`\/stats`/);
+    assert.deepEqual(outcomes, ['denied']);
+  }
 });
 
 test('a failed forced post records a failure without claiming success', async () => {
@@ -348,7 +482,8 @@ test('a failed forced post records a failure without claiming success', async ()
   const request = interaction('snapshot');
   await assert.rejects(handleCommand(request, context), /fixture permission failure/);
   assert.equal(context.reports.lastReportAt, null);
-  assert.equal(context.reports.failures, 1);
+  assert.equal(context.reports.failures.manual, 1);
+  assert.equal(context.reports.failures.scheduled, 0);
   assert.deepEqual(
     request.calls.map(([method]) => method),
     ['defer'],
@@ -359,4 +494,33 @@ test('unknown commands are ignored instead of acknowledging another handler’s 
   const { context, interaction, events } = harness();
   assert.equal(await handleCommand(interaction('another-bot-command'), context), false);
   assert.deepEqual(events, []);
+});
+
+test('the README command tables match the picker descriptions and mark every owner command', async () => {
+  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+  const section = readme.slice(readme.indexOf('## Commands'), readme.indexOf('## Setup'));
+  const owner = section.indexOf('### Owner-only commands');
+  assert.ok(owner > 0);
+  const rows = (text) =>
+    new Map(
+      [...text.matchAll(/^\| `\/([a-z-]+)[^`]*` \| (.+) \|$/gm)].map((match) => [
+        match[1],
+        match[2],
+      ]),
+    );
+  const publicRows = rows(section.slice(0, owner));
+  const ownerRows = rows(section.slice(owner));
+  for (const command of commandDefinitions().map((definition) => definition.toJSON())) {
+    const isOwner = command.default_member_permissions === '0';
+    const table = isOwner ? ownerRows : publicRows;
+    const row = table.get(command.name);
+    assert.ok(row, `/${command.name} is in the ${isOwner ? 'owner-only' : 'public'} table`);
+    assert.ok(
+      row.startsWith(command.description.replace(OWNER_PREFIX, '')),
+      `/${command.name}: "${row}" starts with the picker text`,
+    );
+  }
+  assert.equal(publicRows.size + ownerRows.size, commandDefinitions().length);
+  for (const name of ['history', 'compare'])
+    assert.match(section, new RegExp(`\`/${name} window:`), 'examples use the window option');
 });

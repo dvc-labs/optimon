@@ -25,22 +25,39 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 
 ## Commands
 
+Each command has a 10-second cooldown per person. `/about`, `/ping` and `/help` reply
+privately; the other public commands answer in the channel. If a command fails, the
+public reply is removed and the reason is sent privately.
+
 | Command | What it does |
 | --- | --- |
-| `/about` | Bot version, features and reporting schedule. |
-| `/stats` | Host snapshot, including swap usage. |
-| `/uptime` | Host/bot uptimes, boot/start times and 7/30-day monitoring coverage. |
-| `/outages days:7` | Recent monitoring gaps and sample coverage over 7 or 30 days. |
-| `/history hours:1` | CPU, RAM and temperature trends: 1h, 6h, 24h, 7d, 30d or 365d. |
-| `/compare hours:24` | Compare averages and recorded coverage with the preceding window. |
-| `/ping` | Discord heartbeat and API acknowledgement latency. |
-| `/vibe` | The tiny Dell's current mood, based on actual readings. |
-| `/help` | A command and sampling guide. |
-| `/diagnostics` | Private resources, storage, report delivery, dashboard export health and Discord session status. |
-| `/snapshot` | Post a snapshot to the configured reporting channel now. |
-| `/pause minutes:60` | Pause scheduled reports for 5–1440 minutes; default `60`. |
-| `/resume` | Resume reports at the next normal reporting tick. |
-| `/audit limit:10` | Owner-only execution times, user IDs and outcomes; up to 20 records. |
+| `/about` | About Optimon: version, features and the report schedule. |
+| `/stats` | Live CPU, memory, swap, load, temperatures, disk and per-CPU detail. |
+| `/uptime` | Host and monitor uptimes, boot time and 7/30-day monitoring coverage. |
+| `/outages days:7` | Recent monitoring gaps, with 7/30-day coverage. Choose 7 or 30 days. |
+| `/history window:1 hour` | CPU, memory and temperature trends over a chosen window. Choices: 1, 6 or 24 hours, or 7, 30 or 365 days. |
+| `/compare window:24 hours` | Compare a window with the window just before it. Same choices as `/history`. |
+| `/ping` | Discord gateway and API latency. |
+| `/vibe` | A playful take on the current readings. |
+| `/help` | Commands, sampling and alerts, as a private reply. |
+
+### Owner-only commands
+
+All replies are private.
+
+| Command | What it does |
+| --- | --- |
+| `/diagnostics` | Bot resources, storage, delivery and Discord session status. |
+| `/snapshot` | Post a host snapshot to the report channel now. At most once a minute. |
+| `/pause minutes:60` | Pause scheduled reports; sampling and alerts continue. 5–1440 minutes, default `60`; a restart clears the pause. |
+| `/resume` | Resume scheduled reports at their usual cadence. |
+| `/audit limit:10` | Recent command records with users and outcomes. Up to 20 records. |
+
+Owner-only commands are registered only when `ADMIN_ID` is set; with a blank
+`ADMIN_ID` they are removed from the server. Optimon runs one only for that user in the
+configured server, whatever Discord shows. By default Discord shows them only to members
+with Administrator, so the owner must be a server admin or be granted these commands under
+**Server Settings → Integrations → Optimon**. Other admins see them too, but are refused.
 
 ## Setup
 
@@ -54,6 +71,7 @@ all three public IDs are required explicitly; the Compose file has no personal I
 | `GUILD_ID` | Discord server ID for command registration and report delivery. |
 | `CHANNEL_ID` | Reporting channel ID within that server. |
 | `ADMIN_ID` | Optional **Discord user ID** allowed to use owner controls; blank disables them. |
+| `ALERT_ROLE_ID` | Optional **Discord role ID** that thermal and disk warnings mention; blank mentions nobody. See [alert messages and mentions](#alert-messages-and-mentions). |
 | `AUDIT_RETENTION_DAYS` | Command records expire after `90` days; `0` keeps them indefinitely. |
 | `HOST_NAME` | Display name; defaults to `optiplex`. |
 | `THERMAL_ALERTS_ENABLED` | `true` by default; set `false` to disable thermal notices. |
@@ -67,6 +85,17 @@ all three public IDs are required explicitly; the Compose file has no personal I
 Compose reads `DASHBOARD_PUBLIC_URL` and the three host paths while building as well as
 while starting the services, so in Coolify enable both **Available at Buildtime** and
 **Available at Runtime** for each of them that you set.
+
+### Discord invite and channel permissions
+
+Invite the bot with the `bot` and `applications.commands` scopes. In the report channel it
+needs **View Channel**, **Send Messages** and **Embed Links** (in a thread, **Send Messages
+in Threads** instead of Send Messages). Slash-command replies keep working without them,
+so a missing permission would quietly stop startup notices, scheduled reports and alerts.
+The bot therefore checks the channel at startup, after each failed post and for
+`/diagnostics`, logs `report_channel_permissions_missing` and shows the result under
+*Report channel* in `/diagnostics`. No other permission is needed, unless alert mentions
+use a role that is not mentionable (see below).
 
 ## Deployment
 
@@ -272,6 +301,19 @@ Pausing reports leaves disk/thermal alerts active; `DISK_ALERTS_ENABLED=false`
 disables disk notices. CI exercises a real read-only empty-directory bind under
 the non-root runtime restrictions. Verify the filesystem choice on optiplex;
 CI cannot establish where a particular host directory resides.
+
+### Alert messages and mentions
+
+Thermal and disk alerts have titles that start with **Warning** or **Recovered**, and carry
+one line of plain text, such as `Warning: optiplex CPU at 82.0 °C on CPU package, at or
+above the 80.0 °C warning level for two readings in a row.` Push notifications, search and
+reply previews therefore say what happened. By default they mention nobody. Set the
+optional `ALERT_ROLE_ID` to a role's ID (with Developer Mode on, right-click the role and
+choose Copy Role ID) to have warnings mention that role. Recoveries, startup notices and
+scheduled reports never mention anyone, and no other mention is allowed. The role must
+allow anyone to @mention it, or the bot needs **Mention @everyone, @here and All Roles** in
+the report channel; `/diagnostics` says when neither is true. The server's @everyone role
+is refused.
 
 ## Persistent history
 

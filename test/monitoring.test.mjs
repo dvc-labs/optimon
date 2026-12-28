@@ -159,22 +159,23 @@ test('report pauses are temporary, bounded and independent of report counters', 
   assert.equal(reports.status(301000).pausedUntil, null);
   for (const value of [0, 4, 1441, 1.5, NaN]) assert.throws(() => reports.pause(value));
   reports.lastReportAt = 500;
-  reports.failures = 2;
+  reports.recordFailure('scheduled');
+  reports.recordFailure('scheduled');
+  reports.recordFailure('thermal');
   reports.pause(1440);
   reports.resume();
-  assert.deepEqual(reports.status(), {
+  const status = reports.status();
+  assert.deepEqual(status, {
     pausedUntil: null,
     lastReportAt: 500,
-    failures: 2,
-    thermalFailures: 0,
-    diskFailures: 0,
+    failures: { scheduled: 2, startup: 0, manual: 0, thermal: 1, disk: 0 },
   });
+  status.failures.scheduled = 99;
+  assert.equal(reports.failures.scheduled, 2, 'status() returns a copy');
   assert.deepEqual(new ReportControls().status(), {
     pausedUntil: null,
     lastReportAt: null,
-    failures: 0,
-    thermalFailures: 0,
-    diskFailures: 0,
+    failures: { scheduled: 0, startup: 0, manual: 0, thermal: 0, disk: 0 },
   });
 });
 
