@@ -21,19 +21,34 @@ interface SendOptions {
 export async function createDashboard(config: DashboardConfig, now: () => number = Date.now) {
   const { staticAssets, assetVersion } = await loadDashboardAssets(config);
   let cached: PublicData | null = null;
+  let liveStamp = '';
+  let historyStamp = '';
+  // Serialised once per change, not per request: the full snapshot for /api/metrics, the live
+  // part for /api/live and the tagged history body for /api/history.
+  let metricsJson = '';
+  let liveJson = '';
   let historyBody: string | null = null;
   let historyTag = '';
-  let historyStamp: number | null = null;
   let loadedAt = -Infinity;
   let reading: Promise<void> | null = null;
-  async function readPublicFile(path: string): Promise<unknown> {
+  const historyFile = join(dirname(config.dataFile), 'history.json');
+  /** Returns the parsed file, or only its stamp when it is unchanged since `known`. */
+  async function readPublicFile(
+    path: string,
+    known: string,
+  ): Promise<{ stamp: string; value?: unknown }> {
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
-      const stat = await file.stat();
-      if (!stat.isFile() || stat.size > PUBLIC_FILE_LIMIT) throw new Error('InvalidPublicData');
+      const stat = await file.stat({ bigint: true });
+      if (!stat.isFile() || stat.size > BigInt(PUBLIC_FILE_LIMIT))
+        throw new Error('InvalidPublicData');
+      // The publisher replaces each file by an atomic rename, so the same inode, size and
+      // modification time mean the same content: skip reading, parsing and validating it again.
+      const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      if (stamp === known) return { stamp };
       const data = await file.readFile('utf8');
       if (Buffer.byteLength(data) > PUBLIC_FILE_LIMIT) throw new Error('InvalidPublicData');
-      return JSON.parse(data) as unknown;
+      return { stamp, value: JSON.parse(data) as unknown };
     } finally {
       await file.close();
     }
@@ -43,18 +58,34 @@ export async function createDashboard(config: DashboardConfig, now: () => number
     if (reading) return reading;
     reading = (async () => {
       try {
-        const data = parsePublicData(await readPublicFile(config.dataFile));
-        data.history = await readPublicFile(join(dirname(config.dataFile), 'history.json'))
-          .then(parsePublicHistory)
-          .catch(() => cached?.history ?? null);
-        cached = data;
-        // History changes every few minutes; serialize and tag it only when it does.
-        const stamp = data.history?.generatedAt ?? null;
-        if (stamp !== historyStamp) {
-          historyStamp = stamp;
-          historyBody = data.history ? JSON.stringify(data.history) : null;
-          historyTag = historyBody ? entityTag(historyBody) : '';
+        const live = await readPublicFile(config.dataFile, liveStamp);
+        const data = live.value === undefined ? cached : parsePublicData(live.value);
+        let history = cached?.history ?? null;
+        let historyChanged = false;
+        try {
+          const file = await readPublicFile(historyFile, historyStamp);
+          if (file.value !== undefined) {
+            history = parsePublicHistory(file.value);
+            historyStamp = file.stamp;
+            historyChanged = true;
+          }
+        } catch {
+          /* Keep the last validated history. */
         }
+        if (data && (live.value !== undefined || historyChanged)) {
+          const { history: _previous, ...current } = data;
+          cached = { ...current, history };
+          metricsJson = JSON.stringify(cached);
+          liveJson = JSON.stringify({
+            ...current,
+            historyGeneratedAt: history?.generatedAt ?? null,
+          });
+          if (historyChanged || historyBody === null) {
+            historyBody = history ? JSON.stringify(history) : null;
+            historyTag = historyBody ? entityTag(historyBody) : '';
+          }
+        }
+        liveStamp = live.stamp;
       } catch {
         /* Keep the last validated snapshot and let its timestamp become stale. */
       }
@@ -129,21 +160,15 @@ export async function createDashboard(config: DashboardConfig, now: () => number
         );
         return;
       }
-      // /api/metrics is the complete snapshot. /api/live omits the ~45 KB history, which only
-      // changes every few minutes, and says when a newer history is available.
-      const { history, ...live } = cached;
+      // /api/metrics is the complete snapshot, kept for the Worker and fallback contract. /api/live
+      // omits the ~45 KB history, which only changes every few minutes, and says when a newer
+      // history is available. Only the small status is serialised per request.
       send(
         response,
         method,
         200,
         'application/json',
-        JSON.stringify({
-          status: statusOf(cached),
-          data:
-            path === '/api/metrics'
-              ? cached
-              : { ...live, historyGeneratedAt: history?.generatedAt ?? null },
-        }),
+        `{"status":${JSON.stringify(statusOf(cached))},"data":${path === '/api/metrics' ? metricsJson : liveJson}}`,
       );
       return;
     }

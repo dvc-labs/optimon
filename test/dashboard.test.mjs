@@ -736,6 +736,72 @@ test('the live endpoint stays small and history is fetched separately with a val
   const full = await (await fetch(`${url}/api/metrics`)).json();
   assert.equal(full.data.history.generatedAt, parsed.generatedAt);
 });
+test('unchanged exports are not re-read or re-parsed on every five-second refresh', async (t) => {
+  const f = await fixture(t);
+  f.store.recordMetrics([{ at: f.now(), cpu: 10, memory: 20, temperature: 30 }]);
+  await publish(f.publisher, f.sample());
+  const { url } = await serve(t, f);
+  const parse = JSON.parse;
+  const parsed = { live: 0, history: 0 };
+  t.mock.method(JSON, 'parse', function (text, ...rest) {
+    if (typeof text === 'string' && text.includes('"windows":')) parsed.history++;
+    else if (typeof text === 'string' && text.includes('"schema":1')) parsed.live++;
+    return parse.call(this, text, ...rest);
+  });
+  const first = await (await fetch(`${url}/api/history`)).text();
+  assert.deepEqual(parsed, { live: 1, history: 1 });
+  for (let i = 0; i < 3; i++) {
+    f.advance(5001);
+    assert.equal(await (await fetch(`${url}/api/history`)).text(), first);
+    assert.equal((await fetch(`${url}/api/live`)).status, 200);
+  }
+  assert.deepEqual(parsed, { live: 1, history: 1 }, 'unchanged files are only stat-checked');
+  f.advance(PUBLIC_HISTORY_MS);
+  f.store.recordMetrics([{ at: f.now(), cpu: 30, memory: 40, temperature: 50 }]);
+  await publish(f.publisher, f.sample());
+  f.advance(5001);
+  const next = await (await fetch(`${url}/api/history`)).text();
+  assert.notEqual(next, first, 'a replaced export is picked up on the next refresh');
+  assert.equal(parse(next).lastAt, f.now() - 5001);
+  assert.deepEqual(parsed, { live: 2, history: 2 });
+});
+
+test('/api/metrics keeps the full snapshot but serialises it once per change, not per request', async (t) => {
+  const f = await fixture(t);
+  f.store.recordMetrics([{ at: f.now(), cpu: 10, memory: 20, temperature: 30 }]);
+  await publish(f.publisher, f.sample());
+  const { url } = await serve(t, f);
+  const stringify = JSON.stringify;
+  let snapshots = 0;
+  const full = (value) =>
+    value !== null && typeof value === 'object' && 'live' in value && value.history;
+  t.mock.method(JSON, 'stringify', function (value, ...rest) {
+    if (full(value) || full(value?.data)) snapshots++;
+    return stringify.call(this, value, ...rest);
+  });
+  const bodies = [];
+  for (let i = 0; i < 3; i++) {
+    const response = await fetch(`${url}/api/metrics`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    bodies.push(await response.text());
+  }
+  f.advance(5001);
+  bodies.push(await (await fetch(`${url}/api/metrics`)).text());
+  assert.equal(snapshots, 1);
+  for (const body of bodies) {
+    const value = JSON.parse(body);
+    assert.deepEqual(Object.keys(value), ['status', 'data']);
+    assert.equal(value.status.state, 'live');
+    assert.equal(parsePublicData(value.data).history.totalSamples, 1);
+  }
+  assert.equal(
+    JSON.parse(bodies.at(-1)).status.ageSeconds,
+    5,
+    'the status is still computed per request',
+  );
+});
+
 test('assets are cached by content hash and revalidate cheaply, while data is never cached', async (t) => {
   const f = await fixture(t);
   const { url } = await serve(t, f);
