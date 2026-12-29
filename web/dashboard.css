@@ -877,6 +877,7 @@ dialog::backdrop {
 .availability-grid dd:not(.fine) {
   font-size: 2rem;
   font-weight: 600;
+  color: var(--live);
 }
 .gap-list {
   padding-left: 1.25rem;
