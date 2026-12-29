@@ -56,6 +56,9 @@ try {
   const response = await fetch(base + '/api/live');
   assert.equal(response.status, 503);
   assert.equal((await response.json()).data, null);
+  const badge = await fetch(base + '/api/badge');
+  assert.equal(badge.status, 200);
+  assert.equal((await badge.json()).message, 'offline');
   assert.equal((await fetch(base + '/healthz')).status, 200);
   assert.equal((await fetch(base + '/assets/fonts/league-spartan-bold.woff2')).status, 200);
   // Docker healthchecks launch a second Node process inside the same memory/PID cgroup.
@@ -66,7 +69,7 @@ try {
   const [code] = await once(probe, 'exit');
   assert.equal(code, 0, 'the real health probe must fit alongside the running server');
   console.log(
-    'VPS fallback: branding, absent metrics, real health probe and isolated 64 MiB container passed.',
+    'VPS fallback: branding, absent metrics, offline badge, real health probe and isolated 64 MiB container passed.',
   );
 } finally {
   server.closeAllConnections();

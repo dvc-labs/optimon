@@ -380,6 +380,44 @@
               <dd class="fine" id="availability-30-note">Waiting for history.</dd>
             </div>
           </dl>
+          <h3 id="calendar-title">Day by day, last 90 days</h3>
+          <p class="fine" id="calendar-summary">Waiting for history.</p>
+          <div
+            class="calendar"
+            id="calendar"
+            role="group"
+            tabindex="0"
+            aria-label="Coverage per day. Use the arrow keys to move between days: up and down by a day, left and right by a week."
+            aria-describedby="calendar-summary"
+            hidden
+          >
+            <div class="calendar-grid" id="calendar-grid" aria-hidden="true"></div>
+            <div class="tip" id="calendar-tip" hidden></div>
+          </div>
+          <p class="sr-only" id="calendar-live" aria-live="polite"></p>
+          <ul class="calendar-legend" id="calendar-legend"></ul>
+          <p class="fine">
+            One square per day, Monday at the top of each column; the last day counts until the
+            export. Days are the machine’s calendar days, in Brussels time. Point at, tap or use the
+            arrow keys on a day for its exact coverage.
+          </p>
+          <details class="data-table">
+            <summary>Show the daily coverage as a table</summary>
+            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="calendar-caption">
+              <table>
+                <caption id="calendar-caption">
+                  Coverage per day, newest first
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Day</th>
+                    <th scope="col">Coverage</th>
+                  </tr>
+                </thead>
+                <tbody id="calendar-rows"></tbody>
+              </table>
+            </div>
+          </details>
           <p class="fine" id="availability-updated"></p>
           <details class="data-table">
             <summary>Recent monitoring gaps</summary>

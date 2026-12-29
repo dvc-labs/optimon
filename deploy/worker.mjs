@@ -4,7 +4,19 @@ const DEFAULT_TIMEOUT_MS = 2500;
 const FALLBACK_TIMEOUT_MS = 2500;
 const MAX_BODY_BYTES = 1024 * 1024;
 const API_PATHS = new Set(['/api/live', '/api/metrics', '/api/history']);
-const PUBLIC_PATHS = new Set(['/', '/healthz', '/robots.txt', '/favicon.svg', ...API_PATHS]);
+// The README's status badge. Both origins answer it; when neither does, the Worker says offline
+// with the same JSON as statusBadge('offline') in src/badge.ts (test/fallback.test.mjs checks).
+const BADGE_PATH = '/api/badge';
+const OFFLINE_BADGE =
+  '{"schemaVersion":1,"label":"optiplex","message":"offline","color":"lightgrey"}';
+const PUBLIC_PATHS = new Set([
+  '/',
+  '/healthz',
+  '/robots.txt',
+  '/favicon.svg',
+  BADGE_PATH,
+  ...API_PATHS,
+]);
 
 function origin(value) {
   const url = new URL(value);
@@ -128,7 +140,21 @@ async function fetchOrigin(fetcher, request, address, timeoutMs, conditional = t
 }
 
 function terminal(request, status, text) {
-  const api = API_PATHS.has(new URL(request.url).pathname);
+  const path = new URL(request.url).pathname;
+  // Shields turns any answer but a badge into an error: with no origin to ask, say offline.
+  if (status === 503 && path === BADGE_PATH && ['GET', 'HEAD'].includes(request.method))
+    return new Response(request.method === 'HEAD' ? null : OFFLINE_BADGE, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'public, max-age=60',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+        'X-Optimon-Fallback': '1',
+      },
+    });
+  const api = API_PATHS.has(path);
   const body = api
     ? JSON.stringify({ status: { state: 'unavailable', reason: 'origin_unreachable' }, data: null })
     : text;

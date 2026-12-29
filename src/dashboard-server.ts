@@ -12,6 +12,8 @@ import {
 } from './dashboard-data.js';
 import type { DashboardConfig } from './dashboard-config.js';
 import { entityTag, matchesTag, loadDashboardAssets, publicHeaders } from './dashboard-assets.js';
+import { BADGE_CACHE, BADGE_PATH, statusBadge, type Badge } from './badge.js';
+import { formatTemperature } from './format.js';
 
 interface SendOptions {
   cache?: string;
@@ -104,6 +106,16 @@ export async function createDashboard(config: DashboardConfig, now: () => number
       ageSeconds: Math.max(0, Math.floor(age / 1000)),
     };
   }
+  /** The README badge: the status chip's words, from the same validated snapshot as /api/live. */
+  function badgeOf(data: PublicData | null): Badge {
+    if (!data) return statusBadge('unavailable');
+    if (statusOf(data).state === 'stale') return statusBadge('stale');
+    let hottest: number | null = null;
+    for (const reading of data.live.temperatures)
+      if (hottest === null || reading.celsius > hottest) hottest = reading.celsius;
+    if (hottest === null) return statusBadge('live');
+    return statusBadge(hottest >= data.thermalWarnC ? 'hot' : 'live', formatTemperature(hottest));
+  }
   function send(
     response: ServerResponse,
     method: string,
@@ -170,6 +182,15 @@ export async function createDashboard(config: DashboardConfig, now: () => number
         'application/json',
         `{"status":${JSON.stringify(statusOf(cached))},"data":${path === '/api/metrics' ? metricsJson : liveJson}}`,
       );
+      return;
+    }
+    if (path === BADGE_PATH) {
+      await refresh();
+      // Always 200: Shields shows an error badge for any other status, and "no readings" is
+      // itself the answer while the first export is missing.
+      send(response, method, 200, 'application/json', JSON.stringify(badgeOf(cached)), {
+        cache: BADGE_CACHE,
+      });
       return;
     }
     if (path === '/api/history') {

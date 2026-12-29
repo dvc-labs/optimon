@@ -29,6 +29,7 @@ import {
   type Coverage,
   type StartupContext,
   type AvailabilityWindow,
+  type DailyCoverage,
   type MonitoringAvailability,
 } from './availability.js';
 import {
@@ -59,8 +60,11 @@ import {
 } from './monitoring.js';
 import {
   capitalise,
+  COVERAGE_LEVELS,
+  coverageLevel,
   everyMinutes,
   formatCount,
+  formatDay,
   formatDelta,
   formatDuration,
   formatFrequency,
@@ -73,6 +77,7 @@ import {
   plural,
   timestamp,
   when,
+  type CoverageLevel,
 } from './format.js';
 import {
   LABELS,
@@ -607,7 +612,7 @@ export function helpEmbed(config: Config): EmbedBuilder {
         value: [
           '`/history` — CPU, memory, temperature and memory stall trends over 1 hour to 365 days.',
           '`/compare` — one window against the window just before it.',
-          '`/outages` — recent monitoring gaps and 7/30-day coverage.',
+          '`/outages` — recent monitoring gaps, 7/30-day coverage and the last 30 days day by day.',
         ].join('\n'),
       },
       {
@@ -697,7 +702,40 @@ function coverageSummary(window: Coverage): string {
   );
 }
 
-export function outagesEmbed(window: AvailabilityWindow): EmbedBuilder {
+/** Days in the /outages strip: the last 30 of the dashboard's calendar. */
+export const STRIP_DAYS = 30;
+/** One character per day, from most to least covered; a dot is a day not recorded yet. */
+const STRIP_MARKS: Record<CoverageLevel, string> = {
+  full: '█',
+  most: '▓',
+  some: '▒',
+  none: '░',
+  unknown: '·',
+};
+
+/**
+ * The last 30 days of the coverage calendar as one line of block characters, oldest first, with
+ * the dates it spans and a legend in the dashboard's words. Days are the bot's calendar days.
+ */
+export function coverageStrip(daily: readonly DailyCoverage[]): string | null {
+  const days = daily.slice(-STRIP_DAYS);
+  if (!days.length) return null;
+  const strip = days.map((day) => STRIP_MARKS[coverageLevel(day.coveragePercent)]).join('');
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const legend = COVERAGE_LEVELS.map(
+    ([level, words]) => `\`${STRIP_MARKS[level]}\` ${words.toLowerCase()}`,
+  ).join(' · ');
+  return [
+    `\`${strip}\``,
+    `${formatDay(days[0]!.day)} → ${formatDay(days.at(-1)!.day)} (today so far), one character per day in ${zone} time.`,
+    legend,
+  ].join('\n');
+}
+
+export function outagesEmbed(
+  window: AvailabilityWindow,
+  daily: readonly DailyCoverage[] | null = null,
+): EmbedBuilder {
   const shown = window.recentGaps.length;
   const total = Math.max(window.gapCount, shown);
   const embed = baseEmbed(`Monitoring gaps · ${plural(window.days, 'day')}`)
@@ -711,6 +749,9 @@ export function outagesEmbed(window: AvailabilityWindow): EmbedBuilder {
         .join('\n'),
     )
     .addFields({ name: LABELS.coverage, value: coverageSummary(window) });
+  const strip = daily && coverageStrip(daily);
+  if (strip)
+    embed.addFields({ name: `Daily coverage · ${plural(STRIP_DAYS, 'day')}`, value: strip });
   if (!shown)
     return embed.addFields({
       name: 'Gaps',

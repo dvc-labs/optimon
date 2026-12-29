@@ -11,6 +11,7 @@ import { ArchiveReader } from '../dist/history-reader.js';
 import { DashboardPublisher } from '../dist/dashboard-publisher.js';
 import { queryDashboard } from '../dist/dashboard-query.js';
 import {
+  CALENDAR_DAYS,
   parsePublicData,
   parsePublicHistory,
   PUBLIC_BUCKETS,
@@ -483,6 +484,59 @@ test('drift-tolerant time coverage survives publication, validation and the publ
   const all = result.windows.find((window) => window.key === 'all');
   assert.equal(all.count, 101, 'all-null samples still establish that monitoring ran');
   assert.equal(all.cpu, null, 'coverage never invents actual sensor measurements');
+  // The calendar: 90 days ending today, full where observed and unknown before the archive.
+  const daily = result.availability.daily;
+  assert.equal(daily.length, CALENDAR_DAYS);
+  assert.deepEqual(Object.keys(daily[0]), ['day', 'coveragePercent']);
+  const observed = daily.filter((entry) => entry.coveragePercent !== null);
+  assert.ok(observed.length >= 1 && observed.length <= 2);
+  assert.ok(observed.every((entry) => entry.coveragePercent === 100));
+  assert.equal(daily.at(-1).coveragePercent, 100);
+  assert.ok(daily.slice(0, -2).every((entry) => entry.coveragePercent === null));
+  assert.deepEqual(parsePublicHistory(result).availability.daily, daily);
+});
+
+test('the public coverage calendar is bounded and validated, and an older export has none', async (t) => {
+  const f = await fixture(t);
+  f.store.recordMetrics(
+    Array.from({ length: 200 }, (_, index) => ({
+      at: f.now() - 100 * 86400_000 + index * 12 * 3600_000,
+      cpu: 5,
+      memory: 10,
+      temperature: 31,
+    })),
+  );
+  const history = queryDashboard(f.store.db, f.now());
+  const daily = history.availability.daily;
+  assert.equal(daily.length, CALENDAR_DAYS);
+  // About 4 KB of the 256 KiB export limit.
+  assert.ok(JSON.stringify(daily).length < 5 * 1024);
+  assert.ok(daily.every(({ day }) => /^\d{4}-\d{2}-\d{2}$/.test(day)));
+  const parsed = (change) => {
+    const copy = structuredClone(history);
+    change(copy.availability);
+    return parsePublicHistory(copy).availability;
+  };
+  // Unknown properties are dropped, never forwarded.
+  assert.deepEqual(parsed((a) => (a.daily[0].note = 'private')).daily[0], {
+    day: daily[0].day,
+    coveragePercent: daily[0].coveragePercent,
+  });
+  // An export from before the calendar parses, without one.
+  assert.equal(parsed((a) => delete a.daily).daily, null);
+  for (const [name, change] of Object.entries({
+    'too many days': (a) => a.daily.unshift({ day: '2000-01-01', coveragePercent: null }),
+    'an impossible date': (a) => (a.daily[0].day = '2026-02-30'),
+    'a date with a time': (a) => (a.daily[0].day = `${a.daily[0].day}T00:00`),
+    'a number instead of a date': (a) => (a.daily[0].day = 20261228),
+    'days out of order': (a) => a.daily.reverse(),
+    'a repeated day': (a) => (a.daily[1].day = a.daily[0].day),
+    'coverage over 100%': (a) => (a.daily.at(-1).coveragePercent = 100.1),
+    'negative coverage': (a) => (a.daily.at(-1).coveragePercent = -1),
+    'coverage as text': (a) => (a.daily.at(-1).coveragePercent = '100'),
+    'not a list': (a) => (a.daily = { length: 1 }),
+  }))
+    assert.throws(() => parsed(change), /InvalidPublicData/, name);
 });
 test('repeated history failures back off up to fifteen minutes while live readings stay current', async (t) => {
   const f = await fixture(t);
@@ -616,6 +670,26 @@ test('HTTP API reconstructs an allowlist and does not serve private files or arb
   const head = await fetch(url, { method: 'HEAD' });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
+  // The README badge is rebuilt from the validated snapshot, never from the raw file.
+  const badge = await fetch(`${url}/api/badge?cacheBust=1`);
+  assert.equal(badge.status, 200);
+  const badgeBody = await badge.text();
+  assert.ok(!badgeBody.includes(privateId));
+  assert.deepEqual(Object.keys(JSON.parse(badgeBody)), [
+    'schemaVersion',
+    'label',
+    'message',
+    'color',
+  ]);
+  assert.equal(badge.headers.get('access-control-allow-origin'), null);
+  assert.ok(badge.headers.get('content-security-policy').includes("default-src 'none'"));
+  const badgeHead = await fetch(`${url}/api/badge`, { method: 'HEAD' });
+  assert.equal(badgeHead.status, 200);
+  assert.equal(await badgeHead.text(), '');
+  const badgePost = await fetch(`${url}/api/badge`, { method: 'POST', body: 'anything' });
+  assert.equal(badgePost.status, 405);
+  for (const path of ['/api/badge/', '/api/badge.json', '/api/badges'])
+    assert.equal((await fetch(url + path)).status, 404, path);
 });
 test('missing exports return 503, retained values become stale, and an invalid export cannot replace validated data', async (t) => {
   const f = await fixture(t);
@@ -629,6 +703,64 @@ test('missing exports return 503, retained values become stale, and an invalid e
   const stale = await (await fetch(`${url}/api/metrics`)).json();
   assert.equal(stale.status.state, 'stale');
   assert.equal(stale.data.live.cpuPercent, 5);
+  // The badge follows the same retained snapshot: stale, not a new reading.
+  assert.equal((await (await fetch(`${url}/api/badge`)).json()).message, 'stale');
+});
+
+test('the README badge is Shields endpoint JSON: live or hot with a temperature, stale, or no readings', async (t) => {
+  const f = await fixture(t);
+  const { url } = await serve(t, f);
+  const badge = async () => {
+    const response = await fetch(`${url}/api/badge`);
+    assert.equal(response.status, 200, 'Shields shows an error badge for any other status');
+    assert.equal(response.headers.get('content-type'), 'application/json');
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=60');
+    assert.equal(response.headers.get('x-optimon-origin'), 'dashboard');
+    return response.json();
+  };
+  // A cold start without an export says so, in grey, instead of failing.
+  assert.deepEqual(await badge(), {
+    schemaVersion: 1,
+    label: 'optiplex',
+    message: 'no readings',
+    color: 'lightgrey',
+  });
+  await publish(f.publisher, f.sample());
+  f.advance(5001);
+  assert.deepEqual(await badge(), {
+    schemaVersion: 1,
+    label: 'optiplex',
+    message: 'live · 31.0\u00a0°C',
+    color: 'brightgreen',
+  });
+  // The hottest sensor decides, at the published warning level, as the status chip does.
+  await f.publisher.publishLive(
+    snapshot({
+      capturedAt: new Date(f.now()),
+      temperatures: [
+        { label: 'Core 0', celsius: 79.9 },
+        { label: 'Package id 0', celsius: 80 },
+      ],
+    }),
+  );
+  f.advance(5001);
+  assert.deepEqual(await badge(), {
+    schemaVersion: 1,
+    label: 'optiplex',
+    message: 'hot · 80.0\u00a0°C',
+    color: 'orange',
+  });
+  // No temperature sensor: live without a figure, never a made-up one.
+  await f.publisher.publishLive(snapshot({ capturedAt: new Date(f.now()), temperatures: [] }));
+  f.advance(5001);
+  assert.equal((await badge()).message, 'live');
+  f.advance(180_001);
+  assert.deepEqual(await badge(), {
+    schemaVersion: 1,
+    label: 'optiplex',
+    message: 'stale',
+    color: 'yellow',
+  });
 });
 test('oversized or symlinked exports fail without following a path outside the public volume', async (t) => {
   const f = await fixture(t);

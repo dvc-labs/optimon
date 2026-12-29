@@ -25,3 +25,14 @@ for (const [name, cases] of Object.entries(SHARED_FORMATS)) {
       assert.equal(dashboard[name](...args), expected, call(name, args));
   });
 }
+
+test('Discord and the dashboard name the coverage bands with the same words, in the same order', () => {
+  assert.deepEqual(
+    discord.COVERAGE_LEVELS.map((entry) => [...entry]),
+    dashboard.COVERAGE_LEVELS.map((entry) => [...entry]),
+  );
+  assert.deepEqual(
+    discord.COVERAGE_LEVELS.map(([level]) => level),
+    ['full', 'most', 'some', 'none', 'unknown'],
+  );
+});

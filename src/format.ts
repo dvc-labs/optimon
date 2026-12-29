@@ -111,6 +111,44 @@ export function formatDuration(ms: number): string {
   return formatSpan(ms);
 }
 
+const calendarDay = new Intl.DateTimeFormat(LOCALE, {
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+/**
+ * A calendar day given as YYYY-MM-DD: "Mon, 28 Dec 2026". The day is already a date of the
+ * bot's time zone, so it is printed as it is, never shifted into the viewer's or the server's.
+ */
+export function formatDay(day: string): string {
+  const [year = 0, month = 1, date = 1] = day.split('-').map(Number);
+  return calendarDay.format(Date.UTC(year, month - 1, date));
+}
+
+/** How much of a day the archive covered, in the bands of the coverage calendar. */
+export type CoverageLevel = 'full' | 'most' | 'some' | 'none' | 'unknown';
+/**
+ * The bands and their words, as the dashboard's calendar legend and the /outages strip name
+ * them. Unknown is a day before the archive's first reading: not recorded, not a gap.
+ */
+export const COVERAGE_LEVELS: readonly (readonly [CoverageLevel, string])[] = [
+  ['full', '99% or more'],
+  ['most', '50% to 99%'],
+  ['some', 'Under 50%'],
+  ['none', 'No readings'],
+  ['unknown', 'Not recorded yet'],
+];
+/** A day's band, from its coverage as printed: 98.96% prints "99.0%" and is full. */
+export function coverageLevel(percent: number | null): CoverageLevel {
+  if (percent === null) return 'unknown';
+  const shown = Math.round(percent * 10) / 10;
+  if (shown >= 99) return 'full';
+  if (shown >= 50) return 'most';
+  return shown > 0 ? 'some' : 'none';
+}
+
 /** "every minute", "every 60 minutes"; see capitalise() for the start of a sentence. */
 export function everyMinutes(minutes: number): string {
   return minutes === 1 ? 'every minute' : `every ${plural(minutes, 'minute')}`;

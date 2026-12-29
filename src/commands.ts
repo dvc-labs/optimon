@@ -44,7 +44,7 @@ const PUBLIC_COMMANDS = [
   ['about', 'About Optimon: version, features and the report schedule.'],
   ['stats', 'Live CPU, memory, swap, load, temperatures, pressure stall, disk and per-CPU detail.'],
   ['uptime', 'Host and monitor uptimes, boot time and 7/30-day monitoring coverage.'],
-  ['outages', 'Recent monitoring gaps, with 7/30-day coverage.'],
+  ['outages', 'Recent monitoring gaps, with 7/30-day coverage and the last 30 days day by day.'],
   ['history', 'CPU, memory, temperature and memory stall trends over a chosen window.'],
   ['compare', 'Compare a window with the window just before it.'],
   ['ping', 'Discord gateway and API latency.'],
@@ -245,7 +245,7 @@ export async function handleCommand(
       const days = interaction.options.getInteger('days') ?? 7;
       const window = availability.windows.find((value) => value.days === days);
       if (!window) throw new Error('Unsupported availability window.');
-      return edit(outagesEmbed(window));
+      return edit(outagesEmbed(window, availability.daily));
     }
     case 'stats':
       return edit(statsEmbed(await cache.getSnapshot(), config));

@@ -524,6 +524,117 @@ export function coverageSentence(period, since) {
   return `${lead}, ${missing}. ${gaps} over 3.5 minutes.`;
 }
 
+// ---------------------------------------------------------------------------------------------
+// The coverage calendar: one square per day. Keep the bands and words in step with the /outages
+// strip in src/embeds.ts (test/format-sync.test.mjs checks both against one table).
+// ---------------------------------------------------------------------------------------------
+
+const calendarDay = new Intl.DateTimeFormat(LOCALE, {
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+const calendarMonth = new Intl.DateTimeFormat(LOCALE, { month: 'short', timeZone: 'UTC' });
+const conjunction = new Intl.ListFormat(LOCALE, { style: 'long', type: 'conjunction' });
+
+/** A YYYY-MM-DD day as a number of days since 1970-01-01, free of any time zone. */
+function dayNumber(day) {
+  const [year, month, date] = day.split('-').map(Number);
+  return Date.UTC(year, month - 1, date) / DAY;
+}
+
+/**
+ * A calendar day given as YYYY-MM-DD: "Mon, 28 Dec 2026". The export's days are already the
+ * machine's calendar days, so a visitor in another time zone sees the same date.
+ */
+export const formatDay = (day) => calendarDay.format(dayNumber(day) * DAY);
+
+/** The calendar's bands and their legend words; unknown is a day before the archive began. */
+export const COVERAGE_LEVELS = [
+  ['full', '99% or more'],
+  ['most', '50% to 99%'],
+  ['some', 'Under 50%'],
+  ['none', 'No readings'],
+  ['unknown', 'Not recorded yet'],
+];
+
+/** A day's band, from its coverage as printed: 98.96% prints "99.0%" and is full. */
+export function coverageLevel(percent) {
+  if (percent === null || percent === undefined) return 'unknown';
+  const shown = Math.round(percent * 10) / 10;
+  if (shown >= 99) return 'full';
+  if (shown >= 50) return 'most';
+  return shown > 0 ? 'some' : 'none';
+}
+
+/** What one day's square says in words: "87.5% covered", "No readings", "Not recorded yet". */
+export function dayCoverageText(percent) {
+  const level = coverageLevel(percent);
+  if (level === 'unknown') return 'Not recorded yet';
+  if (level === 'none') return 'No readings';
+  return `${formatPercent(percent)} covered`;
+}
+
+/**
+ * The calendar grid: one column per week, Monday at the top, in date order. `daily` is oldest
+ * first, as the export has it. Days are dates, not instants, so a daylight saving change cannot
+ * move a square. Slots before the first day and after the last stay null. A month is named above
+ * the week that holds its first day, and the first week gets its month too when the next label
+ * leaves room; a label needs two columns, so none starts in the last one.
+ */
+export function calendarWeeks(daily) {
+  if (!daily?.length) return { weeks: [], months: [] };
+  const first = dayNumber(daily[0].day);
+  // 1 January 1970 was a Thursday: (n + 3) % 7 counts days since Monday.
+  const monday = first - ((first + 3) % 7);
+  const weeks = [];
+  daily.forEach((entry, index) => {
+    const offset = dayNumber(entry.day) - monday;
+    const column = Math.floor(offset / 7);
+    while (weeks.length <= column) weeks.push(Array(7).fill(null));
+    weeks[column][offset % 7] = {
+      index,
+      day: entry.day,
+      coveragePercent: entry.coveragePercent,
+      level: coverageLevel(entry.coveragePercent),
+      last: index === daily.length - 1,
+    };
+  });
+  const label = (day) => calendarMonth.format(dayNumber(day) * DAY);
+  const months = [];
+  weeks.forEach((week, column) => {
+    const start = week.find((cell) => cell?.day.endsWith('-01'));
+    if (start && column < weeks.length - 1) months.push({ column, label: label(start.day) });
+  });
+  if ((months[0]?.column ?? Infinity) >= 2 && weeks.length > 1)
+    months.unshift({ column: 0, label: label(weeks[0].find(Boolean).day) });
+  return { weeks, months };
+}
+
+/**
+ * The calendar in one sentence: its span, and how many days fell in each band. The last day is
+ * counted until the export, so it reads "so far".
+ */
+export function calendarSummary(daily) {
+  if (!daily?.length) return 'The calendar will appear after a compatible history export.';
+  const counts = Object.fromEntries(COVERAGE_LEVELS.map(([level]) => [level, 0]));
+  for (const entry of daily) counts[coverageLevel(entry.coveragePercent)]++;
+  const parts = [
+    counts.full && `${plural(counts.full, 'day')} at 99% or more`,
+    counts.most && `${plural(counts.most, 'day')} at 50% to 99%`,
+    counts.some && `${plural(counts.some, 'day')} under 50%`,
+    counts.none && `${plural(counts.none, 'day')} without readings`,
+  ].filter(Boolean);
+  const span = `${formatDay(daily[0].day)} to ${formatDay(daily.at(-1).day)} (so far)`;
+  const observed = parts.length ? conjunction.format(parts) : 'no recorded days yet';
+  const before = counts.unknown
+    ? ` ${plural(counts.unknown, 'day')} came before the archive began.`
+    : '';
+  return `${span}: ${observed}.${before}`;
+}
+
 export function hottestReading(data) {
   let best = null;
   for (const reading of data.live.temperatures)

@@ -1,14 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TelemetryStore } from '../dist/telemetry.js';
-import { queryAvailability, COVERAGE_GRACE_MS, GAP_THRESHOLD_MS } from '../dist/availability.js';
+import {
+  coverageBetween,
+  dailyCoverage,
+  queryAvailability,
+  COVERAGE_GRACE_MS,
+  GAP_THRESHOLD_MS,
+} from '../dist/availability.js';
+import { CALENDAR_DAYS } from '../dist/dashboard-data.js';
 import { outagesEmbed, statsEmbed, uptimeEmbed } from '../dist/embeds.js';
 import { VERSION } from '../dist/version.js';
 import { config, snapshot } from './fixtures.mjs';
 
+// The bot container runs with TZ=Europe/Brussels; the coverage calendar follows its local days.
+process.env.TZ = 'Europe/Brussels';
+
 const MINUTE = 60_000;
+const HOUR = 3600_000;
 const DAY = 86400_000;
 const now = Date.parse('2026-10-26T12:00:00Z');
+/** Local midnight at the start of the day of `ms`, `days` days later. */
+function midnight(ms, days = 0) {
+  const date = new Date(ms);
+  date.setHours(0, 0, 0, 0);
+  date.setDate(date.getDate() + days);
+  return date.getTime();
+}
+/** One reading a minute over [from, to], except inside the given [start, end) gaps. */
+function cadence(from, to, gaps = [], spacing = MINUTE) {
+  const times = [];
+  for (let at = from; at <= to; at += spacing)
+    if (!gaps.some(([start, end]) => at > start && at < end)) times.push(at);
+  return times;
+}
 async function archive(t, times = []) {
   const store = await TelemetryStore.open(':memory:');
   t.after(() => store.close());
@@ -183,6 +208,104 @@ test('recent gaps are bounded and availability does not publish the command audi
   assert.match(
     uptime.fields.find((field) => field.name === 'Monitoring coverage · 7 days').value,
     /· 19 gaps longer than/,
+  );
+});
+
+test('the calendar has 90 local days ending today, each with the window rules of the 7/30-day figures', async (t) => {
+  const from = now - 20 * DAY;
+  // A four-hour gap across midnight, a 30-minute one and an ongoing tail of a few minutes.
+  const crossing = midnight(now, -5) - 2 * HOUR;
+  const gaps = [
+    [crossing, crossing + 4 * HOUR],
+    [now - 3 * DAY, now - 3 * DAY + 30 * MINUTE],
+  ];
+  const store = await archive(t, cadence(from, now - 5 * MINUTE, gaps));
+  const result = queryAvailability(store.db, now);
+  const days = result.daily;
+  assert.equal(days.length, CALENDAR_DAYS);
+  assert.equal(days.at(-1).day, '2026-10-26');
+  assert.equal(days[0].day, '2026-07-29');
+  // Every day is a coverage window of its own, ending at the next local midnight or now.
+  const firstAt = result.firstAt;
+  days.forEach((entry, index) => {
+    const start = midnight(now, index - (CALENDAR_DAYS - 1));
+    const end = Math.min(midnight(start, 1), now);
+    assert.equal(
+      entry.coveragePercent,
+      coverageBetween(store.db, start, end, firstAt).coveragePercent,
+      entry.day,
+    );
+  });
+  // The gap across midnight is split: each side loses its own part, the 90 s allowance once.
+  const before = days.at(-7);
+  const after = days.at(-6);
+  assert.equal(before.day, '2026-10-20');
+  assert.equal(before.coveragePercent, Math.round(((22 * HOUR + 90_000) / DAY) * 1000) / 10);
+  assert.equal(after.coveragePercent, Math.round(((22 * HOUR) / DAY) * 1000) / 10);
+  // Today counts until now, and the tail after the allowance is missing.
+  const today = now - midnight(now);
+  assert.equal(
+    days.at(-1).coveragePercent,
+    Math.round(((today - 5 * MINUTE + 90_000) / today) * 1000) / 10,
+  );
+  // Days before the first reading are unknown, never 0; the first day counts from that reading.
+  const first = days.findIndex((entry) => entry.coveragePercent !== null);
+  assert.equal(days[first].day, '2026-10-06');
+  assert.ok(days.slice(0, first).every((entry) => entry.coveragePercent === null));
+  assert.equal(days[first].coveragePercent, 100);
+  assert.ok(!JSON.stringify(days).includes('private'));
+});
+
+test('a day without readings after the archive began is 0%, and an empty archive is unknown throughout', async (t) => {
+  const empty = await archive(t);
+  const unknown = queryAvailability(empty.db, now).daily;
+  assert.equal(unknown.length, CALENDAR_DAYS);
+  assert.ok(unknown.every((entry) => entry.coveragePercent === null));
+  // Off for two whole days: they are observed and empty, not unknown.
+  const store = await archive(t, cadence(now - 10 * DAY, now, [[now - 6 * DAY, now - 3 * DAY]]));
+  const days = queryAvailability(store.db, now).daily;
+  const byDay = Object.fromEntries(days.map((entry) => [entry.day, entry.coveragePercent]));
+  assert.equal(byDay['2026-10-21'], 0);
+  assert.equal(byDay['2026-10-22'], 0);
+  assert.equal(byDay['2026-10-15'], null);
+  assert.equal(byDay['2026-10-16'], 100);
+  // Readings from the future are ignored, as in the windows.
+  store.recordMetrics([{ at: now + DAY, cpu: 5, memory: 10, temperature: 31 }]);
+  assert.deepEqual(queryAvailability(store.db, now).daily, days);
+});
+
+test('calendar days follow the local clock across daylight saving: 25 and 23 hours long', async (t) => {
+  // Autumn: 25 October 2026 has 25 hours in Brussels; an hour without readings is 1/25 of it.
+  const autumn = midnight(Date.parse('2026-10-25T12:00:00Z'));
+  assert.equal(midnight(autumn, 1) - autumn, 25 * HOUR);
+  const autumnNow = midnight(autumn, 2) + 12 * HOUR;
+  const store = await archive(
+    t,
+    cadence(autumn - DAY, autumnNow, [[autumn + 10 * HOUR, autumn + 11 * HOUR]]),
+  );
+  const days = dailyCoverage(store.db, autumnNow, autumn - DAY, 4);
+  assert.deepEqual(
+    days.map((entry) => entry.day),
+    ['2026-10-24', '2026-10-25', '2026-10-26', '2026-10-27'],
+  );
+  assert.equal(
+    days[1].coveragePercent,
+    Math.round(((24 * HOUR + 90_000) / (25 * HOUR)) * 1000) / 10,
+  );
+  assert.equal(days[2].coveragePercent, 100);
+  // Spring: 29 March 2026 has 23 hours; with readings all day it is fully covered.
+  const spring = midnight(Date.parse('2026-03-29T12:00:00Z'));
+  assert.equal(midnight(spring, 1) - spring, 23 * HOUR);
+  const springNow = midnight(spring, 1) + 12 * HOUR;
+  const march = await archive(t, cadence(spring - DAY, springNow));
+  const springDays = dailyCoverage(march.db, springNow, spring - DAY, 3);
+  assert.deepEqual(
+    springDays.map((entry) => [entry.day, entry.coveragePercent]),
+    [
+      ['2026-03-28', 100],
+      ['2026-03-29', 100],
+      ['2026-03-30', 100],
+    ],
   );
 });
 

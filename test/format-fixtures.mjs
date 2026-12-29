@@ -115,4 +115,25 @@ export const SHARED_FORMATS = {
     [[9 * DAY + 23 * HOUR], `9${NBSP}d 23${NBSP}h`],
     [[1000 * DAY + 5 * HOUR], `1000${NBSP}d 5${NBSP}h`],
   ],
+  // A calendar day of the machine, printed as it is: no time zone can move it.
+  formatDay: [
+    [['2026-12-28'], 'Mon, 28 Dec 2026'],
+    [['2026-09-03'], 'Thu, 3 Sept 2026'],
+    [['2026-10-25'], 'Sun, 25 Oct 2026'],
+    [['2027-01-01'], 'Fri, 1 Jan 2027'],
+  ],
+  // The coverage calendar's bands, decided by the percentage as printed.
+  coverageLevel: [
+    [[100], 'full'],
+    [[99.96], 'full'],
+    [[98.96], 'full'],
+    [[98.94], 'most'],
+    [[50], 'most'],
+    [[49.96], 'most'],
+    [[49.9], 'some'],
+    [[0.05], 'some'],
+    [[0.04], 'none'],
+    [[0], 'none'],
+    [[null], 'unknown'],
+  ],
 };

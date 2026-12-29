@@ -103,7 +103,16 @@ function window(days, overrides = {}) {
 }
 
 function availability(windows = [window(7), window(30)]) {
-  return { generatedAt: at, firstAt: at - 30 * DAY, lastAt: at, windows };
+  return { generatedAt: at, firstAt: at - 30 * DAY, lastAt: at, windows, daily: daily() };
+}
+
+/** The 90-day calendar ending on 24 October 2026, oldest first, with the given coverage. */
+function daily(coverage = (i) => (i < 70 ? null : 100)) {
+  const last = Date.parse('2026-10-24T00:00:00Z');
+  return Array.from({ length: 90 }, (_, i) => ({
+    day: new Date(last - (89 - i) * DAY).toISOString().slice(0, 10),
+    coveragePercent: coverage(i),
+  }));
 }
 
 test('every embed has the shared footer, a timestamp and Discord-valid field lengths', () => {
@@ -130,6 +139,7 @@ test('every embed has the shared footer, a timestamp and Discord-valid field len
     uptime: uptimeEmbed(data, cfg),
     uptimeWithCoverage: uptimeEmbed(data, cfg, availability([gappy, window(30)])),
     outages: outagesEmbed(gappy),
+    outagesWithStrip: outagesEmbed(gappy, daily()),
     noOutages: outagesEmbed(window(30)),
     vibe: vibeEmbed(data, cfg),
     stats: statsEmbed(data, cfg),
@@ -320,7 +330,17 @@ test('every embed stays within Discord limits in its largest form', () => {
     audit: auditEmbed(entries),
     compare: comparisonEmbed({ current: year, previous: year }),
     uptime: uptimeEmbed(big, cfg, availability([gaps, gaps])),
-    outages: outagesEmbed(gaps),
+    outages: outagesEmbed(
+      gaps,
+      // The longest day names (September) at both ends of the strip.
+      daily((i) => [100, 99, 50, 0.1, 0, null][i % 6]).map((entry, i) =>
+        i === 60
+          ? { ...entry, day: '2026-09-23' }
+          : i === 89
+            ? { ...entry, day: '2026-09-30' }
+            : entry,
+      ),
+    ),
     vibe: vibeEmbed(big, cfg),
     stats: statsEmbed(big, cfg),
     startup,
@@ -986,6 +1006,42 @@ test('outages list one line per gap, say how many are shown and state caveats on
     ),
     'None yet: no archived readings.',
   );
+});
+
+test('/outages draws the last 30 days as a strip in the calendar bands, oldest first, with a legend', () => {
+  const levels = [100, 99.2, 75, 12.5, 0, null];
+  const result = outagesEmbed(
+    window(30),
+    daily((i) => levels[i % levels.length]),
+  ).toJSON();
+  assert.deepEqual(
+    result.fields.map((item) => item.name),
+    ['Monitoring coverage', 'Daily coverage · 30 days', 'Gaps'],
+  );
+  const [strip, span, legend] = field(result, 'Daily coverage · 30 days').split('\n');
+  // One character per day: the 30 days from 25 September to 24 October.
+  const marks = strip.match(/^`(.+)`$/)[1];
+  assert.equal([...marks].length, 30);
+  assert.equal(marks, '██▓▒░·'.repeat(5));
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  assert.equal(
+    span,
+    `Fri, 25 Sept 2026 → Sat, 24 Oct 2026 (today so far), one character per day in ${zone} time.`,
+  );
+  // The dashboard's legend words, and a dot for days before the archive, never a 0%.
+  assert.equal(
+    legend,
+    '`█` 99% or more · `▓` 50% to 99% · `▒` under 50% · `░` no readings · `·` not recorded yet',
+  );
+  // A shorter calendar draws what it has; none at all, or an older reader, draws no strip.
+  const young = outagesEmbed(window(7), daily().slice(-3)).toJSON();
+  assert.match(field(young, 'Daily coverage · 30 days'), /^`███`\n/);
+  for (const value of [[], null, undefined])
+    assert.ok(
+      !outagesEmbed(window(7), value)
+        .toJSON()
+        .fields.some((item) => item.name.startsWith('Daily coverage')),
+    );
 });
 
 test('history uses readings, counts with separators and an honest empty state', () => {

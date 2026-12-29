@@ -1,4 +1,5 @@
 import {
+  COVERAGE_LEVELS,
   HOUR,
   LOCALE,
   MEMORY_STALL_PERCENT,
@@ -8,13 +9,17 @@ import {
   SPARK_WIDTH,
   WINDOWS,
   availableWindows,
+  calendarSummary,
+  calendarWeeks,
   clockSentence,
   coverageSentence,
   cpuRows,
+  dayCoverageText,
   defaultWindow,
   describeAge,
   describeMachine,
   formatBytes,
+  formatDay,
   formatFrequency,
   formatLoad,
   formatPercent,
@@ -567,6 +572,132 @@ function renderAvailability() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Coverage calendar: one square per day, Monday at the top of each week's column
+// ---------------------------------------------------------------------------------------------
+
+// The drawn calendar: its squares by day index, the days, and the selected index (-1: none).
+let calendar = null;
+
+function renderCalendarLegend() {
+  const legend = $('calendar-legend');
+  legend.replaceChildren();
+  for (const [level, words] of COVERAGE_LEVELS) {
+    const item = document.createElement('li');
+    const swatch = document.createElement('span');
+    swatch.className = 'calendar-swatch';
+    swatch.dataset.level = level;
+    const label = document.createElement('span');
+    label.textContent = words;
+    item.append(swatch, label);
+    legend.append(item);
+  }
+}
+
+/** "Mon, 28 Dec 2026", or with "(so far)" for the last day, which runs until the export. */
+function dayHeading(index) {
+  const day = formatDay(calendar.entries[index].day);
+  return index === calendar.entries.length - 1 ? `${day} (so far)` : day;
+}
+
+function renderCalendar() {
+  const daily = history?.availability?.daily ?? null;
+  const keep = calendar?.entries[calendar.selected]?.day ?? null;
+  clearDay();
+  calendar = null;
+  setText('calendar-summary', calendarSummary(daily));
+  const grid = $('calendar-grid');
+  const rows = $('calendar-rows');
+  grid.replaceChildren();
+  rows.replaceChildren();
+  // Nothing to step through: no focus stop and no empty box.
+  $('calendar').hidden = !daily?.length;
+  if (!daily?.length) return;
+  const { weeks, months } = calendarWeeks(daily);
+  // Placed through the CSSOM, which the strict CSP allows: column 1 holds the weekday names,
+  // row 1 the month names.
+  const place = (element, column, row) => {
+    element.style.gridColumn = column;
+    element.style.gridRow = row;
+    grid.append(element);
+  };
+  for (const [row, name] of [
+    [0, 'Mon'],
+    [2, 'Wed'],
+    [4, 'Fri'],
+  ]) {
+    const label = document.createElement('span');
+    label.className = 'calendar-weekday';
+    label.textContent = name;
+    place(label, '1', String(row + 2));
+  }
+  for (const month of months) {
+    const label = document.createElement('span');
+    label.className = 'calendar-month';
+    label.textContent = month.label;
+    place(label, `${month.column + 2} / span 2`, '1');
+  }
+  const cells = [];
+  weeks.forEach((week, column) =>
+    week.forEach((day, row) => {
+      if (!day) return;
+      const cell = document.createElement('span');
+      cell.className = 'calendar-cell';
+      cell.dataset.level = day.level;
+      cell.dataset.index = String(day.index);
+      cells[day.index] = cell;
+      place(cell, String(column + 2), String(row + 2));
+    }),
+  );
+  calendar = { cells, entries: daily, selected: -1 };
+  // The same days in words, newest first, for reading and for screen readers.
+  for (let index = daily.length - 1; index >= 0; index--) {
+    const row = document.createElement('tr');
+    const head = document.createElement('th');
+    head.scope = 'row';
+    head.textContent = dayHeading(index);
+    const value = document.createElement('td');
+    value.textContent = dayCoverageText(daily[index].coveragePercent);
+    row.append(head, value);
+    rows.append(row);
+  }
+  const index = keep === null ? -1 : daily.findIndex((entry) => entry.day === keep);
+  if (index >= 0) selectDay(index);
+}
+
+function selectDay(index, { speak = false } = {}) {
+  const cell = calendar?.cells[index];
+  if (!cell) return;
+  const previous = calendar.cells[calendar.selected];
+  if (previous) delete previous.dataset.selected;
+  calendar.selected = index;
+  cell.dataset.selected = 'true';
+  const heading = dayHeading(index);
+  const detail = dayCoverageText(calendar.entries[index].coveragePercent);
+  const tip = $('calendar-tip');
+  const strong = document.createElement('strong');
+  strong.textContent = heading;
+  const span = document.createElement('span');
+  span.textContent = detail;
+  tip.replaceChildren(strong, span);
+  tip.hidden = false;
+  // Above the square, or below it in the top rows; never past either side of the box.
+  const half = tip.offsetWidth / 2;
+  const x = cell.offsetLeft + cell.offsetWidth / 2;
+  tip.style.left = `${Math.max(half, Math.min($('calendar').clientWidth - half, x))}px`;
+  const above = cell.offsetTop - tip.offsetHeight - 6;
+  tip.style.top = `${above >= 0 ? above : cell.offsetTop + cell.offsetHeight + 6}px`;
+  if (speak) setText('calendar-live', `${heading}: ${detail}.`);
+}
+
+function clearDay() {
+  $('calendar-tip').hidden = true;
+  if (!calendar) return;
+  const previous = calendar.cells[calendar.selected];
+  if (previous) delete previous.dataset.selected;
+  calendar.selected = -1;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Sparklines: the last hour in each reading row
 // ---------------------------------------------------------------------------------------------
 
@@ -995,6 +1126,7 @@ function syncControls() {
 function renderHistory() {
   renderArchiveNote();
   renderAvailability();
+  renderCalendar();
   renderSparklines();
   syncControls();
   renderChart();
@@ -1050,6 +1182,49 @@ chartBox.addEventListener('keydown', (event) => {
   } else return;
   event.preventDefault();
   select(next, { speak: true });
+});
+
+const calendarBox = $('calendar');
+/** The day index of the square under the pointer, or -1 between squares. */
+const dayAt = (event) => {
+  const index = event.target?.dataset?.index;
+  return index === undefined ? -1 : Number(index);
+};
+calendarBox.addEventListener('pointerdown', (event) => {
+  const index = dayAt(event);
+  if (index >= 0) selectDay(index);
+  else clearDay();
+});
+calendarBox.addEventListener('pointermove', (event) => {
+  if (event.pointerType === 'touch') return;
+  const index = dayAt(event);
+  if (index >= 0 && index !== calendar?.selected) selectDay(index);
+});
+calendarBox.addEventListener('pointerleave', (event) => {
+  if (event.pointerType !== 'touch') clearDay();
+});
+// A tapped day stays until the next tap lands somewhere else.
+document.addEventListener('pointerdown', (event) => {
+  if (!calendarBox.contains(event.target)) clearDay();
+});
+calendarBox.addEventListener('blur', clearDay);
+// Up and down step a day, left and right a week, as the squares are laid out.
+const DAY_STEPS = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 };
+calendarBox.addEventListener('keydown', (event) => {
+  if (!calendar) return;
+  const last = calendar.entries.length - 1;
+  const step = DAY_STEPS[event.key];
+  let next;
+  if (step !== undefined)
+    next = calendar.selected < 0 ? last : Math.min(last, Math.max(0, calendar.selected + step));
+  else if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = last;
+  else if (event.key === 'Escape') {
+    clearDay();
+    return;
+  } else return;
+  event.preventDefault();
+  selectDay(next, { speak: true });
 });
 
 let frame = 0;
@@ -1184,6 +1359,7 @@ setInterval(() => {
 }, 10_000);
 
 readViewState();
+renderCalendarLegend();
 renderStatus();
 renderHistory();
 restart();
