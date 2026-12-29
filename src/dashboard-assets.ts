@@ -35,6 +35,7 @@ const assets = new Map<string, readonly [file: string, type: string, policy: Pol
     ['fonts/league-spartan-OFL.txt', 'text/plain; charset=utf-8', 'static'],
   ],
   ['/assets/preview.png', ['preview.png', 'image/png', 'static']],
+  ['/assets/icon.png', ['icon.png', 'image/png', 'static']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml', 'static']],
 ]);
 function escapeAttribute(value: string): string {

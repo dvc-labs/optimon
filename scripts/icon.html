@@ -1,0 +1,38 @@
+<!doctype html>
+<!--
+  Source of web/icon.png, the 1024x1024 app icon. It is the logo from web/favicon.svg on a
+  full-bleed black square, the background of the dashboard: iOS, Discord and GitHub round
+  or crop the corners themselves, and a transparent corner turns black on an iOS home
+  screen. Keep the ring and the dot in step with web/favicon.svg. To regenerate it, with
+  Playwright available:
+
+    npx playwright screenshot --viewport-size=1024,1024 "file://$PWD/scripts/icon.html" web/icon.png
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>optimon icon</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        background: #000000;
+      }
+      svg {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+    </style>
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true">
+      <rect width="64" height="64" fill="#000000" />
+      <circle cx="32" cy="32" r="17" fill="none" stroke="#e8eae5" stroke-width="6" />
+      <circle cx="32" cy="32" r="6" fill="#45c2ca" />
+    </svg>
+  </body>
+</html>

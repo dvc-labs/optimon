@@ -1,11 +1,16 @@
 <!doctype html>
 <!--
   Source of web/preview.png, the 1200x630 social card. It uses the same font and colours as
-  the dashboard. To regenerate it, with Playwright available:
+  the dashboard, and the logo from web/favicon.svg without its tile: keep the ring and the
+  dot in step with that file.
+  To regenerate it, with Playwright available:
 
     npx playwright screenshot --viewport-size=1200,630 "file://$PWD/scripts/og-card.html" web/preview.png
 
-  Keep the og:image:alt text in web/index.html in step with the words on this card.
+  The layout follows the viewport, so the same file renders the 1280x640 social preview of
+  the GitHub repository (Settings, Social preview) with --viewport-size=1280,640.
+
+  Keep the og:image:alt text in web/index.html in step with this card.
 -->
 <html lang="en">
   <head>
@@ -30,8 +35,8 @@
       html,
       body {
         margin: 0;
-        width: 1200px;
-        height: 630px;
+        width: 100vw;
+        height: 100vh;
         overflow: hidden;
         background: #000000;
         color: #e8e9eb;
@@ -42,8 +47,8 @@
         display: flex;
         flex-direction: column;
         justify-content: space-between;
-        width: 1200px;
-        height: 630px;
+        width: 100vw;
+        height: 100vh;
         padding: 64px 72px 72px;
       }
       .mark {
@@ -56,11 +61,24 @@
       .mark span {
         color: #26bcc5;
       }
+      .lockup {
+        display: flex;
+        align-items: center;
+        gap: 40px;
+      }
+      .logo {
+        display: block;
+        flex: none;
+        width: 168px;
+        height: 168px;
+        /* Centre the logo on the x-height of the word, not on its line box. */
+        margin-top: 22px;
+      }
       h1 {
-        margin: 0 0 0 -12px;
-        font-size: 284px;
+        margin: 0;
+        font-size: 228px;
         font-weight: 600;
-        line-height: 0.95;
+        line-height: 1;
         letter-spacing: -0.045em;
       }
       p {
@@ -74,7 +92,13 @@
     <div class="card">
       <div class="mark">dvc<span>.</span></div>
       <div>
-        <h1>optimon</h1>
+        <div class="lockup">
+          <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+            <circle cx="20" cy="20" r="17" fill="none" stroke="#e8eae5" stroke-width="6" />
+            <circle cx="20" cy="20" r="6" fill="#45c2ca" />
+          </svg>
+          <h1>optimon</h1>
+        </div>
         <p>A Dell OptiPlex home server, live.</p>
       </div>
     </div>

@@ -498,7 +498,7 @@ test('oversized or symlinked exports fail without following a path outside the p
   endpoint = await serve(t, f);
   assert.equal((await fetch(`${endpoint.url}/api/metrics`)).status, 503);
 });
-test('HTML includes escaped canonical/social URLs, usable assets, CSP and a real 1200x630 PNG', async (t) => {
+test('HTML includes escaped canonical/social URLs, usable assets, CSP, a 1200x630 card and a 1024x1024 icon', async (t) => {
   const f = await fixture(t);
   const { url } = await serve(t, f);
   const response = await fetch(url);
@@ -515,6 +515,13 @@ test('HTML includes escaped canonical/social URLs, usable assets, CSP and a real
   const png = Buffer.from(await (await fetch(`${url}/assets/preview.png`)).arrayBuffer());
   assert.equal(png.readUInt32BE(16), 1200);
   assert.equal(png.readUInt32BE(20), 630);
+  // The PNG icon serves iOS home screens and link previews that do not read SVG icons.
+  assert.ok(html.includes('<link rel="apple-touch-icon" href="/assets/icon.png" />'));
+  const icon = await fetch(`${url}/assets/icon.png`);
+  assert.equal(icon.headers.get('content-type'), 'image/png');
+  const iconPng = Buffer.from(await icon.arrayBuffer());
+  assert.equal(iconPng.readUInt32BE(16), 1024);
+  assert.equal(iconPng.readUInt32BE(20), 1024);
   for (const path of [
     '/assets/dashboard.css',
     '/assets/dashboard.js',

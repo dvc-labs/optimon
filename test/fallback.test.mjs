@@ -59,6 +59,7 @@ test('the VPS serves matching self-hosted branding, valid assets and an uncachea
   assert.doesNotMatch(html, /\bsamples?\b|\bmeasurements?\b/i);
   assert.ok(html.includes('href="https://dashboard.test/"'));
   assert.ok(html.includes('summary_large_image'));
+  assert.ok(html.includes('<link rel="apple-touch-icon" href="/assets/icon.png" />'));
   assert.ok(!html.includes('__ASSET_VERSION__'));
   assert.ok(!html.includes('__PUBLIC_URL__'));
   assert.ok(!html.includes('0°C'));
