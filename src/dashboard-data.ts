@@ -1,4 +1,4 @@
-import type { MonitoringAvailability } from './availability.js';
+import type { DailyCoverage, MonitoringAvailability } from './availability.js';
 import type {
   CpuClock,
   CpuDetails,
@@ -12,6 +12,8 @@ export const PUBLIC_FILE_LIMIT = 256 * 1024;
 export const PUBLIC_STALE_MS = 180_000;
 export const PUBLIC_HISTORY_MS = 300_000;
 export const PUBLIC_BUCKETS = 96;
+/** Days in the public coverage calendar; /outages draws the last 30 of them. */
+export const CALENDAR_DAYS = 90;
 /** CPU sensor labels allowed in the public export. The writer filters and the reader validates with it. */
 export const TEMPERATURE_LABEL = /^(Package id \d+|Core \d+|temp\d+)$/;
 export const DASHBOARD_WINDOWS = [
@@ -144,6 +146,35 @@ function aggregate(value: unknown, min: number, max: number): PublicAggregate | 
   };
 }
 
+const DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+/** A real calendar date as YYYY-MM-DD: 2026-02-30 is refused. */
+function calendarDay(value: unknown): string {
+  const match = typeof value === 'string' ? DAY_PATTERN.exec(value) : null;
+  if (!match) throw new Error('InvalidPublicData');
+  const [year, month, day] = match.slice(1).map(Number) as [number, number, number];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  )
+    throw new Error('InvalidPublicData');
+  return value as string;
+}
+/** Absent from older writers. At most CALENDAR_DAYS days, each once and in order. */
+function daily(value: unknown): DailyCoverage[] | null {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value) || value.length > CALENDAR_DAYS) throw new Error('InvalidPublicData');
+  let previous = '';
+  return value.map((raw) => {
+    const entry = object(raw);
+    const day = calendarDay(entry.day);
+    if (day <= previous) throw new Error('InvalidPublicData');
+    previous = day;
+    return { day, coveragePercent: nullable(entry.coveragePercent, 0, 100) };
+  });
+}
+
 function availability(value: unknown): MonitoringAvailability | null {
   if (value === undefined || value === null) return null;
   const v = object(value);
@@ -177,6 +208,7 @@ function availability(value: unknown): MonitoringAvailability | null {
         }),
       };
     }),
+    daily: daily(v.daily),
   };
 }
 

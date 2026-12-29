@@ -154,6 +154,38 @@ test('cold year-long comparisons allow main-thread timers to run while SQLite sc
   assert.equal(result.current.count + result.previous.count, 600000);
   assert.equal(result.current.cpu.graph.length, 24);
 });
+test('the public export and its 90-day coverage calendar leave main-thread timers running', async (t) => {
+  const f = await fixture(t);
+  // More than a year at one sample/minute, with the last 20 days missing every other hour.
+  f.store.db
+    .prepare(
+      `WITH RECURSIVE samples(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM samples WHERE n<599999)
+ INSERT INTO metrics(at,cpu,memory,temperature)
+ SELECT ?-n*60000,n%100,25,30 FROM samples WHERE n>=28800 OR (n/60)%2=0`,
+    )
+    .run(f.now());
+  await f.reader.summary(60);
+  let ticks = 0;
+  const timer = setInterval(() => {
+    ticks++;
+  }, 1);
+  let history;
+  try {
+    history = await f.reader.dashboard();
+  } finally {
+    clearInterval(timer);
+  }
+  assert.ok(ticks > 0, 'the Discord event loop must remain responsive during the export');
+  const daily = history.availability.daily;
+  assert.equal(daily.length, 90);
+  assert.ok(daily.every((entry) => entry.coveragePercent !== null));
+  // Days well inside the archive and before the hourly gaps are fully covered; the last ones
+  // lose about half of each day.
+  assert.ok(daily.slice(0, 60).every((entry) => entry.coveragePercent === 100));
+  for (const entry of daily.slice(-15, -1))
+    assert.ok(entry.coveragePercent > 45 && entry.coveragePercent < 55, entry.day);
+});
+
 test('worker startup failures are redacted and the next query can start a fresh worker', async (t) => {
   const f = await fixture(t, false);
   await assert.rejects(f.reader.summary(60), (error) => {

@@ -374,6 +374,28 @@ test('about, help, history and Discord ping work without host readings', async (
   }
 });
 
+test('/outages adds the 30-day strip from the archive calendar to either window', async () => {
+  const { context, interaction } = harness();
+  context.cooldown = new Cooldown(0);
+  const daily = Array.from({ length: 90 }, (_, i) => ({
+    day: new Date(Date.UTC(2026, 9, 1) + i * 86400_000).toISOString().slice(0, 10),
+    coveragePercent: i < 75 ? null : 100,
+  }));
+  context.archive.availability = async () => ({
+    windows: [7, 30].map((days) => ({ days, coveragePercent: null, recentGaps: [] })),
+    daily,
+  });
+  for (const days of [7, 30]) {
+    const request = interaction('outages', { days });
+    await handleCommand(request, context);
+    const embed = request.calls[1][1].embeds[0];
+    const json = typeof embed.toJSON === 'function' ? embed.toJSON() : embed;
+    assert.equal(json.title, `Monitoring gaps · ${days} days`);
+    const strip = json.fields.find((item) => item.name === 'Daily coverage · 30 days');
+    assert.match(strip.value, /^`·{15}█{15}`\n/);
+  }
+});
+
 test('history and compare read the window option in hours', async () => {
   const { context, interaction } = harness();
   const asked = [];

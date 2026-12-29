@@ -622,6 +622,140 @@ test('availability renders observed coverage and dated monitoring gaps as histor
   );
 });
 
+test('the coverage calendar draws a square per day with its words, and unknown is never 0%', async (t) => {
+  const payload = reading();
+  const at = payload.data.generatedAt;
+  const archive = history(at);
+  // Ten days to Tuesday 29 December, as the machine counts them: two before the archive, a day
+  // off, then partial and full days.
+  const coverage = [null, null, 0, 12.5, 75, 99.2, 100, 100, 100, 87.5];
+  archive.availability = {
+    generatedAt: at,
+    firstAt: at - 8 * DAY,
+    lastAt: at,
+    windows: [7, 30].map((days) => ({
+      days,
+      observedFrom: at - days * DAY,
+      coveragePercent: 90,
+      observedMs: days * DAY,
+      coveredMs: days * DAY * 0.9,
+      missingMs: days * DAY * 0.1,
+      gapCount: 1,
+      recentGaps: [],
+    })),
+    daily: coverage.map((coveragePercent, i) => ({
+      day: `2026-12-${20 + i}`,
+      coveragePercent,
+    })),
+  };
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  assert.equal(ui.element('calendar').hidden, false);
+  assert.equal(
+    ui.element('calendar-summary').textContent,
+    'Sun, 20 Dec 2026 to Tue, 29 Dec 2026 (so far): 4 days at 99% or more, 2 days at 50% to 99%, 1 day under 50% and 1 day without readings. 2 days came before the archive began.',
+  );
+  // Weekday names in the first column, months above, then one square per day in its week.
+  const children = ui.element('calendar-grid').children;
+  const named = (name) => children.filter((child) => child.className === name);
+  assert.deepEqual(
+    named('calendar-weekday').map((child) => [child.textContent, child.style.gridRow]),
+    [
+      ['Mon', '2'],
+      ['Wed', '4'],
+      ['Fri', '6'],
+    ],
+  );
+  assert.deepEqual(
+    named('calendar-month').map((child) => [child.textContent, child.style.gridColumn]),
+    [['Dec', '2 / span 2']],
+  );
+  const cells = named('calendar-cell');
+  assert.deepEqual(
+    cells.map((cell) => cell.dataset.level),
+    ['unknown', 'unknown', 'none', 'some', 'most', 'full', 'full', 'full', 'full', 'most'],
+  );
+  // Sunday 20 December closes the first week; Monday 21 December opens the second.
+  assert.deepEqual(
+    cells.slice(0, 2).map((cell) => [cell.style.gridColumn, cell.style.gridRow]),
+    [
+      ['2', '8'],
+      ['3', '2'],
+    ],
+  );
+  // The table: newest first, every day in words.
+  const rows = ui
+    .element('calendar-rows')
+    .children.map((row) => row.children.map((cell) => cell.textContent));
+  assert.equal(rows.length, 10);
+  assert.deepEqual(rows[0], ['Tue, 29 Dec 2026 (so far)', '87.5% covered']);
+  assert.deepEqual(rows.at(-3), ['Tue, 22 Dec 2026', 'No readings']);
+  assert.deepEqual(rows.at(-1), ['Sun, 20 Dec 2026', 'Not recorded yet']);
+  assert.ok(rows.every(([, words]) => !/^0%/.test(words)));
+  // The legend names every band in words beside its swatch.
+  assert.deepEqual(
+    ui
+      .element('calendar-legend')
+      .children.map((item) => [item.children[0].dataset.level, item.children[1].textContent]),
+    [
+      ['full', '99% or more'],
+      ['most', '50% to 99%'],
+      ['some', 'Under 50%'],
+      ['none', 'No readings'],
+      ['unknown', 'Not recorded yet'],
+    ],
+  );
+  // Keyboard: the first key picks the last day; up and down step a day, left and right a week.
+  const keydown = ui.element('calendar').listeners.get('keydown');
+  const press = (key) => keydown({ key, preventDefault() {} });
+  press('ArrowLeft');
+  assert.equal(
+    ui.element('calendar-live').textContent,
+    'Tue, 29 Dec 2026 (so far): 87.5% covered.',
+  );
+  assert.equal(cells[9].dataset.selected, 'true');
+  press('ArrowLeft');
+  assert.equal(ui.element('calendar-live').textContent, 'Tue, 22 Dec 2026: No readings.');
+  assert.equal(cells[9].dataset.selected, undefined);
+  press('ArrowDown');
+  assert.equal(ui.element('calendar-live').textContent, 'Wed, 23 Dec 2026: 12.5% covered.');
+  press('ArrowUp');
+  press('ArrowUp');
+  assert.equal(ui.element('calendar-live').textContent, 'Mon, 21 Dec 2026: Not recorded yet.');
+  press('Home');
+  assert.equal(ui.element('calendar-live').textContent, 'Sun, 20 Dec 2026: Not recorded yet.');
+  press('ArrowLeft');
+  assert.equal(cells[0].dataset.selected, 'true', 'the first day stays the first');
+  // The same words in the tooltip, for a pointer.
+  ui.element('calendar').listeners.get('pointerdown')({ target: cells[5] });
+  assert.equal(ui.element('calendar-tip').hidden, false);
+  assert.deepEqual(
+    ui.element('calendar-tip').children.map((child) => child.textContent),
+    ['Fri, 25 Dec 2026', '99.2% covered'],
+  );
+  press('Escape');
+  assert.equal(ui.element('calendar-tip').hidden, true);
+  assert.equal(cells[5].dataset.selected, undefined);
+});
+
+test('an export without the calendar shows none and says so, with no empty stop for the keyboard', async (t) => {
+  const payload = reading();
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload),
+  );
+  assert.equal(ui.element('calendar').hidden, true);
+  assert.match(ui.element('calendar-summary').textContent, /after a compatible history export/);
+  assert.deepEqual(ui.element('calendar-grid').children, []);
+  assert.deepEqual(ui.element('calendar-rows').children, []);
+  ui.element('calendar').listeners.get('keydown')({
+    key: 'End',
+    preventDefault() {
+      assert.fail('no calendar, no key handling');
+    },
+  });
+});
+
 test('first archived reading waits for an elapsed interval without claiming missing history', async (t) => {
   const payload = reading();
   const at = payload.data.generatedAt;
@@ -1043,6 +1177,43 @@ test('the stylesheet keeps focus rings whole, only column headers sticky and con
     /\[aria-pressed='true'\] \{\s*forced-color-adjust: none;\s*background: Highlight;/,
   );
   assert.match(css, /@media \(max-height: 500px\) \{\s*\.chart \{\s*height: min\(16rem, 70vh\);/);
+});
+
+test('calendar squares stand out from the page, no readings is hatched and contrast themes keep the bands', async () => {
+  const css = await readFile(new URL('../web/dashboard.css', import.meta.url), 'utf8');
+  const [screen, forced] = css.split('@media (forced-colors: active)');
+  const band = (level, from) =>
+    from.match(
+      new RegExp(
+        `:is\\(\\.calendar-cell, \\.calendar-swatch\\)\\[data-level='${level}'\\] \\{([^}]*)\\}`,
+      ),
+    )?.[1] ?? '';
+  const variable = (name) => css.match(new RegExp(`--${name}: (#[0-9a-f]{6})`))[1];
+  const luminance = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const paper = luminance(variable('paper'));
+  // Each square with readings has at least 3:1 against the page, and darker means fewer.
+  const fills = ['full', 'most', 'some'].map((level) => {
+    const fill = band(level, screen).match(/background: (#[0-9a-f]{6}|var\(--(\w+)\))/);
+    return luminance(fill[1].startsWith('#') ? fill[1] : variable(fill[2]));
+  });
+  for (const fill of fills) assert.ok((fill + 0.05) / (paper + 0.05) >= 3, String(fill));
+  assert.ok(fills[0] > fills[1] && fills[1] > fills[2]);
+  // No readings is hatched in the gap colour, as the charts hatch their gaps.
+  assert.match(band('none', screen), /repeating-linear-gradient\(135deg, var\(--hatch\)/);
+  assert.match(band('unknown', screen), /box-shadow: inset 0 0 0 1px var\(--rule\)/);
+  // The tooltip is placed against the calendar box.
+  assert.match(css, /\.calendar \{\s*position: relative;/);
+  // In a contrast theme every band still looks different, in system colours.
+  assert.match(forced, /\.calendar-cell,\s*\.calendar-swatch \{\s*forced-color-adjust: none;/);
+  const looks = ['full', 'most', 'some', 'none', 'unknown'].map((level) => band(level, forced));
+  assert.equal(new Set(looks).size, 5);
+  assert.ok(looks.every((look) => /CanvasText|GrayText/.test(look)));
 });
 
 test('the warning mark sits on the temperature bar in the warning colour and in contrast themes', async () => {

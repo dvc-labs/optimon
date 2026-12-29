@@ -15,9 +15,14 @@ const {
   SPARK_HEIGHT,
   SPARK_WIDTH,
   availableWindows,
+  calendarSummary,
+  calendarWeeks,
   clockSentence,
+  coverageLevel,
   coverageSentence,
   cpuRows,
+  dayCoverageText,
+  formatDay,
   sampleCountSentence,
   seriesStart,
   defaultWindow,
@@ -896,4 +901,118 @@ test('the temperature bar spans 0 °C to 100 °C and marks the warning level it 
   // No reading, no bar: an empty bar would announce 0 °C.
   for (const missing of [null, undefined, Number.NaN])
     assert.equal(temperatureBar(missing, 80), null);
+});
+
+/** `count` consecutive calendar days from `first` (YYYY-MM-DD), with the given coverage. */
+function days(first, count, coverage = () => 100) {
+  const start = Date.parse(`${first}T00:00:00Z`);
+  return Array.from({ length: count }, (_, i) => ({
+    day: new Date(start + i * DAY).toISOString().slice(0, 10),
+    coveragePercent: coverage(i),
+  }));
+}
+
+test('the calendar puts each day in its week column, Monday on top, whatever the clock change', () => {
+  // 1 October 2026 is a Thursday; the range crosses 25 October, the 25-hour day in Brussels.
+  const daily = days('2026-10-01', 90);
+  const { weeks, months } = calendarWeeks(daily);
+  // 28 September to 3 January: 14 weeks, the last one holding only Monday and Tuesday.
+  assert.equal(weeks.length, 14);
+  assert.ok(weeks.every((week) => week.length === 7));
+  // The first week starts on Monday 28 September: three empty slots, then Thursday.
+  assert.deepEqual(
+    weeks[0].map((cell) => cell?.day ?? null),
+    [null, null, null, '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04'],
+  );
+  // Sunday 25 October closes its week and Monday 26 October opens the next.
+  const at = (day) => {
+    const column = weeks.findIndex((week) => week.some((cell) => cell?.day === day));
+    return [column, weeks[column].findIndex((cell) => cell?.day === day)];
+  };
+  assert.deepEqual(at('2026-10-25'), [3, 6]);
+  assert.deepEqual(at('2026-10-26'), [4, 0]);
+  assert.deepEqual(at('2026-12-28'), [13, 0]);
+  assert.deepEqual(weeks[13].slice(2), [null, null, null, null, null]);
+  // Every day appears once, in order, and the last one is marked.
+  const cells = weeks.flat().filter(Boolean);
+  assert.deepEqual(
+    cells.map((cell) => cell.day),
+    daily.map((entry) => entry.day),
+  );
+  assert.deepEqual(
+    cells.map((cell) => cell.index),
+    daily.map((_, i) => i),
+  );
+  assert.deepEqual(
+    cells.filter((cell) => cell.last).map((cell) => cell.day),
+    ['2026-12-29'],
+  );
+  // Months are named above the week of their first day; the first week holds 1 October, and
+  // Sunday 1 November belongs to the week of 26 October.
+  assert.deepEqual(months, [
+    { column: 0, label: 'Oct' },
+    { column: 4, label: 'Nov' },
+    { column: 9, label: 'Dec' },
+  ]);
+  // The visitor's own time zone cannot move a day: dates are dates.
+  process.env.TZ = 'Pacific/Kiritimati';
+  try {
+    assert.deepEqual(calendarWeeks(daily), { weeks, months });
+  } finally {
+    process.env.TZ = 'Europe/Brussels';
+  }
+});
+
+test('the first week is named only when there is room, and no month label starts in the last week', () => {
+  // From Tuesday 20 October: November starts in the second week, so the first gets no label.
+  assert.deepEqual(calendarWeeks(days('2026-10-20', 50)).months, [
+    { column: 1, label: 'Nov' },
+    { column: 6, label: 'Dec' },
+  ]);
+  // From Tuesday 6 October: the next label is three weeks on, so the first week is named.
+  assert.deepEqual(calendarWeeks(days('2026-10-06', 40)).months, [
+    { column: 0, label: 'Oct' },
+    { column: 3, label: 'Nov' },
+  ]);
+  // 1 December in the last column: there is no room for its label.
+  assert.deepEqual(calendarWeeks(days('2026-11-10', 22)).months, [{ column: 0, label: 'Nov' }]);
+  assert.deepEqual(calendarWeeks([]), { weeks: [], months: [] });
+  assert.deepEqual(calendarWeeks(null), { weeks: [], months: [] });
+});
+
+test('each day falls in a band and says its coverage in words; unknown is never 0%', () => {
+  const bands = [
+    [100, 'full', '100% covered'],
+    [99.96, 'full', '100% covered'],
+    [99, 'full', '99.0% covered'],
+    [98.96, 'full', '99.0% covered'],
+    [98.94, 'most', '98.9% covered'],
+    [50, 'most', '50.0% covered'],
+    [49.9, 'some', '49.9% covered'],
+    [0.1, 'some', '0.1% covered'],
+    [0.04, 'none', 'No readings'],
+    [0, 'none', 'No readings'],
+    [null, 'unknown', 'Not recorded yet'],
+  ];
+  for (const [percent, level, words] of bands) {
+    assert.equal(coverageLevel(percent), level, String(percent));
+    assert.equal(dayCoverageText(percent), words, String(percent));
+  }
+  assert.equal(formatDay('2026-12-28'), 'Mon, 28 Dec 2026');
+  assert.equal(formatDay('2026-09-03'), 'Thu, 3 Sept 2026');
+});
+
+test('the calendar summary counts the days in each band and those before the archive', () => {
+  const levels = [null, null, 100, 100, 99.5, 75, 0, 12.5, 100];
+  const summary = calendarSummary(days('2026-12-21', levels.length, (i) => levels[i]));
+  assert.equal(
+    summary,
+    'Mon, 21 Dec 2026 to Tue, 29 Dec 2026 (so far): 4 days at 99% or more, 1 day at 50% to 99%, 1 day under 50% and 1 day without readings. 2 days came before the archive began.',
+  );
+  assert.equal(
+    calendarSummary(days('2026-12-28', 2, () => null)),
+    'Mon, 28 Dec 2026 to Tue, 29 Dec 2026 (so far): no recorded days yet. 2 days came before the archive began.',
+  );
+  assert.match(calendarSummary(null), /after a compatible history export/);
+  assert.doesNotMatch(summary, /NaN|undefined/);
 });

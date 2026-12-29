@@ -26,6 +26,7 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 - Optional same-address VPS fallback when the home server is off; see [deployment steps](FALLBACK.md).
 - A [live status badge](#live-status-badge) for this README, served by the dashboard.
 - Seven/thirty-day monitoring coverage and derived gaps, with sampling independent of Discord connectivity.
+- A day-by-day coverage calendar of the last 90 days on the dashboard, and of the last 30 in `/outages`.
 - Optional root filesystem capacity and sustained disk-space alerts through an empty read-only bind mount.
 
 ## Commands
@@ -39,7 +40,7 @@ public reply is removed and the reason is sent privately.
 | `/about` | About Optimon: version, features and the report schedule. |
 | `/stats` | Live CPU, memory, swap, load, temperatures, pressure stall, disk and per-CPU detail. |
 | `/uptime` | Host and monitor uptimes, boot time and 7/30-day monitoring coverage. |
-| `/outages days:7` | Recent monitoring gaps, with 7/30-day coverage. Choose 7 or 30 days. |
+| `/outages days:7` | Recent monitoring gaps, with 7/30-day coverage and the last 30 days day by day. Choose 7 or 30 days. |
 | `/history window:1 hour` | CPU, memory, temperature and memory stall trends over a chosen window. Choices: 1, 6 or 24 hours, or 7, 30 or 365 days. |
 | `/compare window:24 hours` | Compare a window with the window just before it. Same choices as `/history`. |
 | `/ping` | Discord gateway and API latency. |
@@ -276,6 +277,21 @@ readings from after the recorded stop (an older image ran in between), say nothi
 the previous stop. After an offline restore from a backup, the restored archive holds no
 marker, so the next start reports no clean stop. This is Discord only; the public export
 is unchanged.
+
+**Day by day.** The dashboard draws the last **90 days** as a calendar, one square per
+day, and `/outages` the last **30** as a strip of block characters. Days are the bot's
+local calendar days (`TZ`, `Europe/Brussels` in Compose), so a 23- or 25-hour daylight
+saving day counts the hours it has. Each day is a coverage window of its own, with the
+rules above: a gap across midnight is split between its two days, and the last day
+counts until the export. Days before the archive's first reading are **not recorded
+yet**, never 0%. The bands are 99% or more, 50% to 99%, under 50% and no readings;
+the dashboard hatches days without readings as its charts hatch gaps, and each square
+gives its exact percentage on hover, tap or with the arrow keys, with a table of every
+day as well. The read-only worker computes it at each export with one prepared,
+indexed range query per day (about 50 ms for 90 days of a year-long archive); the
+public history gains about 4 KB. This makes it public on which days the machine was
+off or unmonitored, which the hatching in the 30-day and one-year charts already
+suggested.
 
 The dashboard labels availability with its history-export time (normally within
 five minutes). These summaries are historical, and cannot keep observing a host

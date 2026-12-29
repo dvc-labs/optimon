@@ -1,7 +1,8 @@
 // Local visual QA only. No Discord login, production database, secrets or external requests.
 //   npm run build && node scripts/preview.mjs [--port 3000] [--host 0.0.0.0]
 //     [--scenario normal|young|stale|hot|stall]
-// normal: ten days of history with two outages. young: forty minutes of history.
+// normal: 64 days of history: a week away, two weeks switched off at night and three outages,
+// so the coverage calendar shows every band and days before the archive. young: forty minutes.
 // stale: the last reading is 25 minutes old. hot: the CPU package is above the warning level,
 // all cores run near their top clock and the CPU throttled in the last hour.
 // stall: memory is nearly full and every running task waits for it: memory is stalling work.
@@ -39,7 +40,7 @@ const DAY = 86_400_000;
 const directory = await mkdtemp(join(tmpdir(), 'optimon-preview-'));
 const started = Date.now();
 const firstMinute = Math.floor(
-  (started - (scenario === 'young' ? 40 * MINUTE : 10 * DAY)) / MINUTE,
+  (started - (scenario === 'young' ? 40 * MINUTE : 64 * DAY)) / MINUTE,
 );
 
 // Deterministic, so two runs draw the same pictures.
@@ -53,6 +54,10 @@ function reading(at) {
   const ago = (started - at) / DAY;
   // A three-hour outage and a twelve-minute one.
   if ((ago > 5.5 && ago < 5.625) || (ago > 1.1 && ago < 1.108)) return null;
+  // Older history for the coverage calendar: a week away, then two weeks switched off at night,
+  // and an afternoon without readings.
+  if ((ago > 40 && ago < 47) || (ago > 20 && ago < 34 && hour > 1 && hour < 7)) return null;
+  if (ago > 52.4 && ago < 52.6) return null;
   let cpu = 1.4 + noise() * 1.6 + (noise() < 0.03 ? noise() * 18 : 0);
   if (hour > 3 && hour < 3.4) cpu += 18 + noise() * 8;
   if (hour > 12 && hour < 12.1) cpu += 6;

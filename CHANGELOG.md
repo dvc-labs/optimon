@@ -102,6 +102,18 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   for it. It needs no setting. The owner command `/digest` previews last week's digest
   privately, `/about` and `/help` give the next one, and `/diagnostics` counts failed
   digest posts.
+- A day-by-day monitoring coverage calendar. The dashboard shows the last 90 days under
+  Monitoring availability, one square per day in four bands (99% or more, 50% to 99%,
+  under 50%, no readings) and an outline for days before the archive began, which are
+  "not recorded yet", never 0%. A summary sentence, a legend in words, the exact
+  percentage on hover, tap or with the arrow keys, and a table of every day carry the same
+  information without colour. `/outages` gains a strip of the last 30 days in the same
+  bands, and its picker description and `/help` mention it. Days are the bot's calendar
+  days (Europe/Brussels), computed in the read-only worker with the same coverage rules as
+  the 7- and 30-day figures, so a gap across midnight is split between its days and
+  daylight saving days count 23 or 25 hours. The public history export gains these 90 days
+  (about 4 KB), which shows on which days the machine was off. The dashboard preview has
+  64 days of sample history.
 - A live status badge for the README: `GET /api/badge` on the dashboard answers in the
   Shields.io endpoint format with the label "optiplex" and the status chip's words: "live ·
   34.0 °C" (green), "hot · 82.0 °C" (orange), "stale" (yellow) or "no readings" (grey).

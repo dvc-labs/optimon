@@ -11,6 +11,7 @@ import { ArchiveReader } from '../dist/history-reader.js';
 import { DashboardPublisher } from '../dist/dashboard-publisher.js';
 import { queryDashboard } from '../dist/dashboard-query.js';
 import {
+  CALENDAR_DAYS,
   parsePublicData,
   parsePublicHistory,
   PUBLIC_BUCKETS,
@@ -483,6 +484,59 @@ test('drift-tolerant time coverage survives publication, validation and the publ
   const all = result.windows.find((window) => window.key === 'all');
   assert.equal(all.count, 101, 'all-null samples still establish that monitoring ran');
   assert.equal(all.cpu, null, 'coverage never invents actual sensor measurements');
+  // The calendar: 90 days ending today, full where observed and unknown before the archive.
+  const daily = result.availability.daily;
+  assert.equal(daily.length, CALENDAR_DAYS);
+  assert.deepEqual(Object.keys(daily[0]), ['day', 'coveragePercent']);
+  const observed = daily.filter((entry) => entry.coveragePercent !== null);
+  assert.ok(observed.length >= 1 && observed.length <= 2);
+  assert.ok(observed.every((entry) => entry.coveragePercent === 100));
+  assert.equal(daily.at(-1).coveragePercent, 100);
+  assert.ok(daily.slice(0, -2).every((entry) => entry.coveragePercent === null));
+  assert.deepEqual(parsePublicHistory(result).availability.daily, daily);
+});
+
+test('the public coverage calendar is bounded and validated, and an older export has none', async (t) => {
+  const f = await fixture(t);
+  f.store.recordMetrics(
+    Array.from({ length: 200 }, (_, index) => ({
+      at: f.now() - 100 * 86400_000 + index * 12 * 3600_000,
+      cpu: 5,
+      memory: 10,
+      temperature: 31,
+    })),
+  );
+  const history = queryDashboard(f.store.db, f.now());
+  const daily = history.availability.daily;
+  assert.equal(daily.length, CALENDAR_DAYS);
+  // About 4 KB of the 256 KiB export limit.
+  assert.ok(JSON.stringify(daily).length < 5 * 1024);
+  assert.ok(daily.every(({ day }) => /^\d{4}-\d{2}-\d{2}$/.test(day)));
+  const parsed = (change) => {
+    const copy = structuredClone(history);
+    change(copy.availability);
+    return parsePublicHistory(copy).availability;
+  };
+  // Unknown properties are dropped, never forwarded.
+  assert.deepEqual(parsed((a) => (a.daily[0].note = 'private')).daily[0], {
+    day: daily[0].day,
+    coveragePercent: daily[0].coveragePercent,
+  });
+  // An export from before the calendar parses, without one.
+  assert.equal(parsed((a) => delete a.daily).daily, null);
+  for (const [name, change] of Object.entries({
+    'too many days': (a) => a.daily.unshift({ day: '2000-01-01', coveragePercent: null }),
+    'an impossible date': (a) => (a.daily[0].day = '2026-02-30'),
+    'a date with a time': (a) => (a.daily[0].day = `${a.daily[0].day}T00:00`),
+    'a number instead of a date': (a) => (a.daily[0].day = 20261228),
+    'days out of order': (a) => a.daily.reverse(),
+    'a repeated day': (a) => (a.daily[1].day = a.daily[0].day),
+    'coverage over 100%': (a) => (a.daily.at(-1).coveragePercent = 100.1),
+    'negative coverage': (a) => (a.daily.at(-1).coveragePercent = -1),
+    'coverage as text': (a) => (a.daily.at(-1).coveragePercent = '100'),
+    'not a list': (a) => (a.daily = { length: 1 }),
+  }))
+    assert.throws(() => parsed(change), /InvalidPublicData/, name);
 });
 test('repeated history failures back off up to fifteen minutes while live readings stay current', async (t) => {
   const f = await fixture(t);

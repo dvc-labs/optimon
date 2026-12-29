@@ -150,7 +150,10 @@ the public data contract instead of spreading internal objects or forwarding
 unknown JSON properties. Oversized, symlinked or invalid exports are refused.
 
 The public endpoint intentionally exposes performance readings, history and static
-hardware details. It omits user/Discord IDs, audit records, addresses and secrets.
+hardware details, including monitoring coverage per calendar day for the last 90
+days. That calendar shows on which days the machine was off or unmonitored, for
+example during a holiday; the maintainer accepted this, as the hatched gaps in the
+public charts already suggested it. It omits user/Discord IDs, audit records, addresses and secrets.
 Unknown sensor labels are omitted too. `/api/badge`, the README's status badge, is
 a subset of `/api/live`: the state and the hottest temperature. Shields.io fetches it,
 about once per cache window, to draw the badge, so that third party sees this public
