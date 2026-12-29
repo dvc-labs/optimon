@@ -850,7 +850,7 @@ test('numbers, sizes and counts use one en-GB style with real plurals and logica
   assert.equal(ui.element('load-value').textContent, '0.08');
   assert.equal(
     ui.element('load-context').textContent,
-    'Averages over 1, 5 and 15 minutes: 0.08, 0.20, 1,234.50, on 1 logical CPU.',
+    'Averages over 1, 5 and 15 minutes: 0.08, 0.20, 1,234.50.',
   );
   assert.equal(
     ui.element('process-note').textContent,

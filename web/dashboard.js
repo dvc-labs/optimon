@@ -338,7 +338,7 @@ function renderLive() {
   setText(
     'load-context',
     load
-      ? `Averages over 1, 5 and 15 minutes: ${load.map(formatLoad).join(', ')}${cpus ? `, on ${cpus}` : ''}.`
+      ? `Averages over 1, 5 and 15 minutes: ${load.map(formatLoad).join(', ')}.`
       : 'Not reported.',
   );
 
