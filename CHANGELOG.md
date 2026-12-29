@@ -38,9 +38,9 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
 - Wide screens, from 1280 px at the default text size, get a wider page, a sparkline
   column in each reading row and a three-column lower part. Running text keeps its
   measure.
-- A 1024×1024 PNG of the optimon mark, the ring and teal dot from the favicon, served as
+- A 1024×1024 PNG of the optimon logo, the ring and teal dot from the favicon, served as
   the Apple touch icon of the dashboard and the fallback page. The social card shows the
-  mark beside the word optimon, and both pages describe it in `og:image:alt`. Their
+  logo beside the word optimon, and both pages describe it in `og:image:alt`. Their
   sources are `scripts/icon.html` and `scripts/og-card.html`.
 
 ### Changed
@@ -82,6 +82,8 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   level, and a small orange mark shows the warning level on it. The bar is labelled with
   its range and gives the temperature as its value text instead of a share of the
   warning level, and the text beside it says what the mark is.
+- The favicon and the new icon use the black background of the dashboard instead of
+  dark grey.
 
 ### Removed
 

@@ -1,7 +1,8 @@
 <!doctype html>
 <!--
   Source of web/preview.png, the 1200x630 social card. It uses the same font and colours as
-  the dashboard, and the mark from web/favicon.svg: keep the tile in step with that file.
+  the dashboard, and the logo from web/favicon.svg without its tile: keep the ring and the
+  dot in step with that file.
   To regenerate it, with Playwright available:
 
     npx playwright screenshot --viewport-size=1200,630 "file://$PWD/scripts/og-card.html" web/preview.png
@@ -65,12 +66,12 @@
         align-items: center;
         gap: 40px;
       }
-      .tile {
+      .logo {
         display: block;
         flex: none;
-        width: 200px;
-        height: 200px;
-        /* Centre the tile on the x-height of the word, not on its line box. */
+        width: 168px;
+        height: 168px;
+        /* Centre the logo on the x-height of the word, not on its line box. */
         margin-top: 22px;
       }
       h1 {
@@ -92,10 +93,9 @@
       <div class="mark">dvc<span>.</span></div>
       <div>
         <div class="lockup">
-          <svg class="tile" viewBox="0 0 64 64" aria-hidden="true">
-            <rect width="64" height="64" rx="8" fill="#151719" />
-            <circle cx="32" cy="32" r="17" fill="none" stroke="#e8eae5" stroke-width="6" />
-            <circle cx="32" cy="32" r="6" fill="#45c2ca" />
+          <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+            <circle cx="20" cy="20" r="17" fill="none" stroke="#e8eae5" stroke-width="6" />
+            <circle cx="20" cy="20" r="6" fill="#45c2ca" />
           </svg>
           <h1>optimon</h1>
         </div>
