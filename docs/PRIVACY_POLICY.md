@@ -1,6 +1,6 @@
 # Optimon Privacy Policy
 
-**Effective 16 November 2026**
+**Effective 29 December 2026**
 
 Dave Van Cauwenberghe (dvc.labs, Belgium) is the controller for personal data processed by the
 official Optimon Discord bot and public optiplex dashboard. This policy covers those services.
@@ -20,9 +20,13 @@ Independent operators of the open-source code are responsible for their own depl
   command options, chat content or credentials. It helps the operator diagnose failures, investigate
   abuse and verify the use of owner controls.
 - **Host monitoring.** Optimon collects hardware and performance readings from the monitored server.
-  These include CPU and memory usage, temperatures, uptime and, when enabled, disk capacity. Optimon
-  posts readings and alerts in Discord and publishes selected aggregate readings and history on its
-  public dashboard. The public dashboard does not receive Discord user IDs or command audit records.
+  These include CPU and memory usage, CPU clock speeds and thermal throttling, pressure stall
+  information (the share of time that work waited for the CPU, memory or disk I/O), temperatures,
+  uptime and, when enabled, disk capacity. Optimon posts readings, alerts and a weekly digest in
+  Discord. It publishes selected aggregate readings and history on its public dashboard, including
+  how much of each day the server was monitored, and a status badge with the current state and the
+  hottest temperature. The public dashboard and the badge do not receive Discord user IDs or command
+  audit records.
 - **Dashboard visits.** The dashboard application does not set cookies or run tracking or analytics
   scripts. Cloudflare processes request metadata, such as IP address and request information, to
   deliver and protect the site. A reverse proxy may also keep ordinary access logs.
@@ -45,6 +49,9 @@ obligations, including responding to privacy requests where required by law.
 - Cloudflare delivers the dashboard and may process network metadata for it. If an external uptime
   check is enabled, its provider receives a heartbeat request without Discord user records or host
   readings. See the [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/).
+- The status badge in the project's README is drawn by Shields.io, which fetches the public badge
+  endpoint, and GitHub serves the image through its own proxy. They receive only the public state
+  and temperature, not Discord user records or audit data.
 
 Providers may process data outside the European Economic Area. Where required, transfers use an
 applicable adequacy decision or safeguards such as standard contractual clauses. You can contact the
@@ -59,9 +66,11 @@ user data for advertising. The operator may disclose data when legally required.
   legal obligations and valid deletion requests.
 - **Backups** may contain older audit records until the relevant backup expires, is replaced or is
   deleted. Backup retention is managed separately from live audit expiry.
-- **Host metric history** has no automatic expiry. Dashboard infrastructure logs follow the relevant
-  service's rotation or retention settings. Contact correspondence is kept as long as needed to
-  resolve the request and meet applicable legal obligations.
+- **Host metric history** has no automatic expiry. The log of posted alerts that the weekly digest
+  summarizes holds at most 500 entries; each new alert removes entries older than six weeks, so
+  older entries can remain while no new alert is posted. Dashboard infrastructure logs follow the
+  relevant service's rotation or retention settings. Contact correspondence is kept as long as
+  needed to resolve the request and meet applicable legal obligations.
 
 ## Your rights and how to request deletion
 
