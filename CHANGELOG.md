@@ -102,6 +102,12 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   for it. It needs no setting. The owner command `/digest` previews last week's digest
   privately, `/about` and `/help` give the next one, and `/diagnostics` counts failed
   digest posts.
+- A live status badge for the README: `GET /api/badge` on the dashboard answers in the
+  Shields.io endpoint format with the label "optiplex" and the status chip's words: "live ·
+  34.0 °C" (green), "hot · 82.0 °C" (orange), "stale" (yellow) or "no readings" (grey).
+  The fallback answers "offline" (grey), and so does the Worker when neither origin
+  answers, so the badge never breaks. It may be cached for a minute and publishes nothing
+  beyond `/api/live`.
 
 ### Changed
 

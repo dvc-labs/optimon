@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import { resolve } from 'node:path';
 import { loadDashboardAssets, matchesTag, publicHeaders } from './dashboard-assets.js';
 import { loadDashboardConfig } from './dashboard-config.js';
+import { BADGE_CACHE, BADGE_PATH, statusBadge } from './badge.js';
 
 export function loadFallbackConfig(env: NodeJS.ProcessEnv = process.env) {
   const host = env.FALLBACK_BIND || '127.0.0.1';
@@ -64,6 +65,18 @@ export async function createFallback(config: ReturnType<typeof loadFallbackConfi
         503,
         'application/json',
         '{"status":{"state":"unavailable","reason":"origin_unreachable"},"data":null}',
+      );
+      return;
+    }
+    // The README badge stays valid while home is down: it says so instead of failing to load.
+    if (path === BADGE_PATH) {
+      send(
+        response,
+        method,
+        200,
+        'application/json',
+        JSON.stringify(statusBadge('offline')),
+        BADGE_CACHE,
       );
       return;
     }

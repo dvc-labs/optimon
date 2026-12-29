@@ -151,8 +151,11 @@ unknown JSON properties. Oversized, symlinked or invalid exports are refused.
 
 The public endpoint intentionally exposes performance readings, history and static
 hardware details. It omits user/Discord IDs, audit records, addresses and secrets.
-Unknown sensor labels are omitted too. A process-local validated cache limits file
-reads; data becomes visibly stale after three minutes and unavailable at a cold
+Unknown sensor labels are omitted too. `/api/badge`, the README's status badge, is
+a subset of `/api/live`: the state and the hottest temperature. Shields.io fetches it,
+about once per cache window, to draw the badge, so that third party sees this public
+answer; GitHub's image proxy stands between it and README visitors. A process-local
+validated cache limits file reads; data becomes visibly stale after three minutes and unavailable at a cold
 start without an export. Browser requests are same-origin with no cookies,
 tracking or persistent visitor storage. Cloudflare processes network metadata as
 the delivery provider. Search noindex is a preference, not authentication.
@@ -172,7 +175,8 @@ surface; isolation reduces impact rather than making it risk-free.
 
 The separate VPS resource in `compose.fallback.yaml` has no private database,
 metrics export, host mounts or bot environment. It uses the same public fonts and
-styles and exposes unavailable metrics as 503 JSON with `data: null`. It never
+styles and exposes unavailable metrics as 503 JSON with `data: null`, and an
+`offline` status badge. When neither origin answers, the Worker gives the same badge. It never
 samples the VPS as if it were optiplex, replicates an audit record or generates
 zero-valued measurements during an outage.
 

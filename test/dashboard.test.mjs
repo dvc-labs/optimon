@@ -616,6 +616,26 @@ test('HTTP API reconstructs an allowlist and does not serve private files or arb
   const head = await fetch(url, { method: 'HEAD' });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
+  // The README badge is rebuilt from the validated snapshot, never from the raw file.
+  const badge = await fetch(`${url}/api/badge?cacheBust=1`);
+  assert.equal(badge.status, 200);
+  const badgeBody = await badge.text();
+  assert.ok(!badgeBody.includes(privateId));
+  assert.deepEqual(Object.keys(JSON.parse(badgeBody)), [
+    'schemaVersion',
+    'label',
+    'message',
+    'color',
+  ]);
+  assert.equal(badge.headers.get('access-control-allow-origin'), null);
+  assert.ok(badge.headers.get('content-security-policy').includes("default-src 'none'"));
+  const badgeHead = await fetch(`${url}/api/badge`, { method: 'HEAD' });
+  assert.equal(badgeHead.status, 200);
+  assert.equal(await badgeHead.text(), '');
+  const badgePost = await fetch(`${url}/api/badge`, { method: 'POST', body: 'anything' });
+  assert.equal(badgePost.status, 405);
+  for (const path of ['/api/badge/', '/api/badge.json', '/api/badges'])
+    assert.equal((await fetch(url + path)).status, 404, path);
 });
 test('missing exports return 503, retained values become stale, and an invalid export cannot replace validated data', async (t) => {
   const f = await fixture(t);
@@ -629,6 +649,64 @@ test('missing exports return 503, retained values become stale, and an invalid e
   const stale = await (await fetch(`${url}/api/metrics`)).json();
   assert.equal(stale.status.state, 'stale');
   assert.equal(stale.data.live.cpuPercent, 5);
+  // The badge follows the same retained snapshot: stale, not a new reading.
+  assert.equal((await (await fetch(`${url}/api/badge`)).json()).message, 'stale');
+});
+
+test('the README badge is Shields endpoint JSON: live or hot with a temperature, stale, or no readings', async (t) => {
+  const f = await fixture(t);
+  const { url } = await serve(t, f);
+  const badge = async () => {
+    const response = await fetch(`${url}/api/badge`);
+    assert.equal(response.status, 200, 'Shields shows an error badge for any other status');
+    assert.equal(response.headers.get('content-type'), 'application/json');
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=60');
+    assert.equal(response.headers.get('x-optimon-origin'), 'dashboard');
+    return response.json();
+  };
+  // A cold start without an export says so, in grey, instead of failing.
+  assert.deepEqual(await badge(), {
+    schemaVersion: 1,
+    label: 'optiplex',
+    message: 'no readings',
+    color: 'lightgrey',
+  });
+  await publish(f.publisher, f.sample());
+  f.advance(5001);
+  assert.deepEqual(await badge(), {
+    schemaVersion: 1,
+    label: 'optiplex',
+    message: 'live · 31.0\u00a0°C',
+    color: 'brightgreen',
+  });
+  // The hottest sensor decides, at the published warning level, as the status chip does.
+  await f.publisher.publishLive(
+    snapshot({
+      capturedAt: new Date(f.now()),
+      temperatures: [
+        { label: 'Core 0', celsius: 79.9 },
+        { label: 'Package id 0', celsius: 80 },
+      ],
+    }),
+  );
+  f.advance(5001);
+  assert.deepEqual(await badge(), {
+    schemaVersion: 1,
+    label: 'optiplex',
+    message: 'hot · 80.0\u00a0°C',
+    color: 'orange',
+  });
+  // No temperature sensor: live without a figure, never a made-up one.
+  await f.publisher.publishLive(snapshot({ capturedAt: new Date(f.now()), temperatures: [] }));
+  f.advance(5001);
+  assert.equal((await badge()).message, 'live');
+  f.advance(180_001);
+  assert.deepEqual(await badge(), {
+    schemaVersion: 1,
+    label: 'optiplex',
+    message: 'stale',
+    color: 'yellow',
+  });
 });
 test('oversized or symlinked exports fail without following a path outside the public volume', async (t) => {
   const f = await fixture(t);

@@ -8,6 +8,7 @@ import { createFallback, loadFallbackConfig } from '../dist/fallback-server.js';
 import { createDashboard } from '../dist/dashboard-server.js';
 import { loadDashboardConfig } from '../dist/dashboard-config.js';
 import { handleRequest } from '../deploy/worker.mjs';
+import { statusBadge } from '../dist/badge.js';
 import { hasFreshReading, isFallbackResponse } from '../web/availability.js';
 
 const env = {
@@ -105,9 +106,21 @@ test('fallback health is separate from absent metrics and no private path or met
     assert.equal(data.status.state, 'unavailable');
     assert.equal(hasFreshReading(data), false);
   }
+  // The README badge stays a valid badge while home is down: offline, in grey, briefly cached.
+  const badge = await fetch(base + '/api/badge');
+  assert.equal(badge.status, 200);
+  assert.equal(badge.headers.get('cache-control'), 'public, max-age=60');
+  assert.equal(isFallbackResponse(badge), true);
+  assert.deepEqual(await badge.json(), {
+    schemaVersion: 1,
+    label: 'optiplex',
+    message: 'offline',
+    color: 'lightgrey',
+  });
   for (const path of [
     '/.env',
     '/api/audit',
+    '/api/badge/x',
     '/metrics.json',
     '/optiplex.sqlite',
     '/%2e%2e/private.sqlite',
@@ -356,6 +369,74 @@ test('invalid configuration, unsafe requests and both origins down fail closed w
   assert.ok(!(await unexpected.text()).includes('wrong app'));
 });
 
+test('the Worker passes the home badge, takes the fallback badge on a gateway error and says offline itself', async (t) => {
+  const home = '{"schemaVersion":1,"label":"optiplex","message":"live","color":"brightgreen"}';
+  let calls = [];
+  let response = await handleRequest(get('/api/badge'), env, async (request) => {
+    calls.push(request.url);
+    return new Response(home, {
+      headers: { 'Cache-Control': 'public, max-age=60', 'X-Optimon-Origin': 'dashboard' },
+    });
+  });
+  assert.deepEqual(calls, ['https://dashboard.test/api/badge']);
+  assert.equal(await response.text(), home);
+  assert.equal(response.headers.get('cache-control'), 'public, max-age=60');
+  assert.equal(isFallbackResponse(response), false);
+  // The real fallback answers offline once the tunnel fails.
+  const base = await listen(t, await createFallback(loadFallbackConfig({ FALLBACK_PORT: '0' })));
+  calls = [];
+  response = await handleRequest(get('/api/badge'), env, async (request) => {
+    calls.push(request.url);
+    return new URL(request.url).hostname === 'dashboard.test'
+      ? new Response('down tunnel', { status: 530 })
+      : fetch(new Request(base + '/api/badge', request));
+  });
+  assert.deepEqual(calls, ['https://dashboard.test/api/badge', 'https://fallback.test/api/badge']);
+  assert.equal(response.status, 200);
+  assert.equal(isFallbackResponse(response), true);
+  const offline = await response.text();
+  assert.deepEqual(JSON.parse(offline), statusBadge('offline'));
+  // Both origins down, or a fallback that answers with something else: the Worker's own badge
+  // is the same JSON, so Shields never shows an error for an outage.
+  for (const fallback of [
+    () => {
+      throw new Error('fallback unreachable');
+    },
+    () => new Response('challenge page'),
+    () => new Response('bad gateway', { status: 502, headers: { 'X-Optimon-Origin': 'fallback' } }),
+  ]) {
+    response = await handleRequest(get('/api/badge'), env, async (request) =>
+      new URL(request.url).hostname === 'dashboard.test'
+        ? new Response('down tunnel', { status: 530 })
+        : fallback(),
+    );
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), JSON.stringify(statusBadge('offline')));
+    assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8');
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=60');
+    assert.equal(isFallbackResponse(response), true);
+  }
+  assert.equal(offline, JSON.stringify(statusBadge('offline')));
+  const never = () => {
+    throw new Error('must not fetch');
+  };
+  // A broken Worker configuration cannot reach either origin either.
+  response = await handleRequest(get('/api/badge', { method: 'HEAD' }), {}, never);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), '');
+  // Only GET and HEAD, and only that exact path.
+  assert.equal(
+    (await handleRequest(get('/api/badge', { method: 'POST', body: 'x' }), env, never)).status,
+    405,
+  );
+  assert.equal(
+    (await handleRequest(get('/api/badge', { method: 'POST', body: 'x' }), {}, never)).status,
+    503,
+  );
+  for (const path of ['/api/badge/', '/api/badges', '/api/badge.svg'])
+    assert.equal((await handleRequest(get(path), env, never)).status, 404, path);
+});
+
 test('recovery requires a fresh real sample, not just a reachable web server', () => {
   const live = { status: { state: 'live', ageSeconds: 1 }, data: { schema: 1 } };
   assert.equal(hasFreshReading(live), true);
@@ -418,6 +499,8 @@ test('real home and VPS HTTP services fail over and recover behind the same Work
   assert.equal(response.status, 503);
   assert.equal(isFallbackResponse(response), true);
   assert.equal((await response.json()).data, null, 'an outage is not a zero-valued sample');
+  response = await handleRequest(get('/api/badge'), config, bridge);
+  assert.equal((await response.json()).message, 'offline');
   homeUrl = await listen(t, home);
   response = await handleRequest(get('/api/live'), config, bridge);
   data = await response.json();
@@ -425,4 +508,7 @@ test('real home and VPS HTTP services fail over and recover behind the same Work
   assert.equal(isFallbackResponse(response), false);
   response = await handleRequest(get(), config, bridge);
   assert.ok((await response.text()).includes('Loading the latest reading.'));
+  response = await handleRequest(get('/api/badge'), config, bridge);
+  assert.equal((await response.json()).message, 'live');
+  assert.equal(isFallbackResponse(response), false);
 });

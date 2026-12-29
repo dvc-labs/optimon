@@ -87,10 +87,20 @@ try {
   const data = JSON.parse(api.body);
   assert.equal(data.status.state, 'live');
   assert.equal(parsePublicData(data.data).live.cores, 6);
+  // The README badge: Shields endpoint JSON from the same snapshot (no sensors in this fixture).
+  const badge = await get('/api/badge');
+  assert.equal(badge.status, 200);
+  assert.equal(badge.headers['cache-control'], 'public, max-age=60');
+  assert.deepEqual(JSON.parse(badge.body), {
+    schemaVersion: 1,
+    label: 'optiplex',
+    message: 'live',
+    color: 'brightgreen',
+  });
   assert.equal((await get('/private.sqlite')).status, 404);
   assert.equal((await get('/api/audit')).status, 404);
   console.log(
-    'Public dashboard: verified TLS, metrics, privacy isolation and hardened 128 MiB container passed.',
+    'Public dashboard: verified TLS, metrics, badge, privacy isolation and hardened 128 MiB container passed.',
   );
 } finally {
   server.closeAllConnections();

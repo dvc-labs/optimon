@@ -215,7 +215,8 @@ curl --fail --silent --show-error \
 
 Expect HTTP 200, `X-Optimon-Origin: fallback`, and
 `{"ok":true,"mode":"fallback"}`. `/api/live` intentionally returns **503 JSON with
-`data: null`** on this backend. Its health endpoint checks the fallback web process,
+`data: null`** on this backend, and `/api/badge` the README's status badge with the
+message `offline`. Its health endpoint checks the fallback web process,
 not the home host. Direct visits to the backend remain on the offline page; recovery
 is meant to run under the primary dashboard address after the next step.
 
@@ -316,7 +317,9 @@ curl --silent --show-error --include \
 ```
 
 The page returns HTTP 200 with `X-Optimon-Fallback: 1`; the API returns HTTP 503,
-an unavailable status and `data: null`. The primary URL's `/healthz` returns **503**,
+an unavailable status and `data: null`. `/api/badge` returns HTTP 200 with the message
+`offline`, so the README badge turns grey instead of breaking; the Worker answers the
+same when the VPS cannot be reached either. The primary URL's `/healthz` returns **503**,
 `Retry-After: 30` and `{"ok":false,"mode":"fallback"}` during failover. A status-code
 uptime monitor should check this endpoint, not `/`: the branded page intentionally
 remains HTTP 200. The backend hostname's `/healthz` remains 200 so Coolify can tell

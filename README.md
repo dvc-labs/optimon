@@ -1,5 +1,6 @@
 # Optimon
 
+[![optiplex status](https://img.shields.io/endpoint?url=https://dashboard.davevancauwenberghe.be/api/badge)](https://dashboard.davevancauwenberghe.be/)
 [![CI](https://github.com/dvc-labs/optimon/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dvc-labs/optimon/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/github/package-json/v/dvc-labs/optimon)](package.json)
 [![License: MIT](https://img.shields.io/github/license/dvc-labs/optimon)](LICENSE)
@@ -23,6 +24,7 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 - Responsive dashboard with live readings, last-hour CPU/RAM/temperature/memory stall sparklines, 1h–365d/all-time charts and social previews.
 - The public container reads only a metrics export, with no Discord secrets or private database.
 - Optional same-address VPS fallback when the home server is off; see [deployment steps](FALLBACK.md).
+- A [live status badge](#live-status-badge) for this README, served by the dashboard.
 - Seven/thirty-day monitoring coverage and derived gaps, with sampling independent of Discord connectivity.
 - Optional root filesystem capacity and sustained disk-space alerts through an empty read-only bind mount.
 
@@ -515,6 +517,30 @@ host/network check can distinguish a host outage from a Discord-only failure.
 The container health check measures a fresh **sampling loop**, independently
 of Discord. A Discord outage therefore does not make the working sampler unhealthy;
 the external heartbeat remains the combined bot/Discord check described above.
+
+## Live status badge
+
+The first badge at the top of this README comes from `GET /api/badge` on the dashboard,
+in the [Shields.io endpoint format](https://shields.io/badges/endpoint-badge), with the
+label `optiplex`. It uses the status chip's words, from the same validated snapshot as
+`/api/live`:
+
+| Message | Colour | When |
+| --- | --- | --- |
+| `live · 34.0 °C` | green | Current readings, with the hottest temperature (`live` alone without a sensor). |
+| `hot · 82.0 °C` | orange | Current readings at or above the temperature warning level. |
+| `stale` | yellow | The last reading is more than three minutes old. |
+| `no readings` | grey | The dashboard has no readable export yet. |
+| `offline` | grey | The home origin is unreachable: the fallback and the Worker answer it. |
+
+The answer is always HTTP 200, so the badge never turns into a Shields error, and may be
+cached for a minute (`Cache-Control: public, max-age=60`). Shields and GitHub's image
+proxy keep a badge for several minutes more, so it lags behind the dashboard. Only `GET`
+and `HEAD` are accepted. Nothing new is published: it is the state and the hottest
+temperature from `/api/live`. To show it elsewhere, use
+`https://img.shields.io/endpoint?url=<dashboard origin>/api/badge`. If Cloudflare
+challenges the Shields fetcher, let `/api/badge` through in the same WAF skip rule as
+`/api/live`.
 
 ## Development
 
