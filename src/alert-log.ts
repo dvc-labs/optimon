@@ -8,7 +8,10 @@ export interface AlertRecord {
   kind: AlertKind;
   event: ThermalEvent;
 }
-/** The metadata key of the alert log, and of the time it began; no new table or column. */
+/**
+ * The metadata key of the alert log, and of the time from which it is complete: when it began,
+ * moved later when the log drops recent alerts. No new table or column.
+ */
 export const ALERT_LOG_KEY = 'alert_log';
 export const ALERT_LOG_SINCE_KEY = 'alert_log_since';
 /** The weekly digest needs two weeks; six leave room for a late or repeated digest. */
@@ -52,11 +55,23 @@ export function parseAlertLog(value: unknown): AlertRecord[] {
   });
 }
 
-/** The log with one more record, without entries older than six weeks and at most 500 long. */
-export function appendAlert(log: readonly AlertRecord[], record: AlertRecord): string {
-  const kept = [...log, record]
+/**
+ * The log with one more record, without entries older than six weeks and at most 500 long.
+ * Dropping by age only removes alerts older than any week the digest compares. Dropping by count
+ * removes recent ones, so completeFrom then says from when the log still holds every alert: just
+ * after the newest one it dropped. It is null when nothing recent was dropped.
+ */
+export function appendAlert(
+  log: readonly AlertRecord[],
+  record: AlertRecord,
+): { value: string; completeFrom: number | null } {
+  const recent = [...log, record]
     .filter((entry) => entry.at > record.at - ALERT_LOG_MS)
-    .sort((a, b) => a.at - b.at)
-    .slice(-ALERT_LOG_LIMIT);
-  return JSON.stringify(kept.map((entry) => [entry.at, entry.kind, entry.event]));
+    .sort((a, b) => a.at - b.at);
+  const dropped = Math.max(0, recent.length - ALERT_LOG_LIMIT);
+  const kept = recent.slice(dropped);
+  return {
+    value: JSON.stringify(kept.map((entry) => [entry.at, entry.kind, entry.event])),
+    completeFrom: dropped > 0 ? recent[dropped - 1]!.at + 1 : null,
+  };
 }
