@@ -51,9 +51,10 @@ Optional disk capacity uses only a dedicated empty directory bind, read-only,
 on the intended root filesystem. The collector verifies that it is a mount point
 and empty, then calls `statfs`; it does not open files within that directory,
 mount `/`, access block devices or need elevated capabilities. The default Compose
-file does not add this mount. Memory/CPU/process detail, pressure stall averages and boot
-timestamps are public aggregate host readings, selected explicitly by the public-data
-contract. The pressure stall totals since boot are not kept or published.
+file does not add this mount. Memory/CPU/process detail, pressure stall averages, the CPU
+clock and topology ids, thermal throttle counts and boot timestamps are public aggregate host
+readings, selected explicitly by the public-data contract. The pressure stall totals since
+boot and the per-core throttle counters are not kept or published.
 Derived monitoring gaps contain only sample timestamps and durations. Discord
 identities, command audit rows, mount paths and connection diagnostics stay private.
 
@@ -63,12 +64,22 @@ and rotating Docker logs. It has no published ports, host networking, host PID
 namespace, Docker socket, or mount of the host root filesystem.
 
 It can read four selected `/proc` counters, the three pressure stall files
-(`/proc/pressure/cpu`, `/proc/pressure/memory` and `/proc/pressure/io`) and the Intel
-`coretemp` sensor directory through read-only bind mounts. These reveal aggregate
-hardware/usage information; treat the Discord reporting channel as visible to its members.
+(`/proc/pressure/cpu`, `/proc/pressure/memory` and `/proc/pressure/io`), the Intel
+`coretemp` sensor directory and the CPU directory `/sys/devices/system/cpu` through read-only
+bind mounts. These reveal aggregate hardware/usage information; treat the Discord reporting
+channel as visible to its members.
 On the host the pressure stall files are writable by any user, because a write registers a
 PSI trigger. The read-only binds, the non-root user and the dropped capabilities keep the
 container from registering one; it only reads them.
+The CPU directory bind also exposes files Optimon does not need, such as CPU vulnerability
+reports, microcode and idle-state details, and, on the host, root-writable settings such as
+the frequency governor. The bind is read-only, so the container cannot change any setting,
+and the collector opens only an allowlist of world-readable files per CPU: the current and
+hardware clock (`cpufreq/scaling_cur_freq`, `cpuinfo_min_freq`, `cpuinfo_max_freq`), the
+topology ids (`topology/core_id`, `physical_package_id`), the thermal throttle counters
+(`thermal_throttle/*_throttle_count` and `*_throttle_total_time_ms`) and `online`. Nothing
+else from the tree is read, logged or published. Per-file binds would be narrower, but their
+number depends on the CPU count, and a missing file would fail the deployment.
 Public command responses also expose aggregate metrics in the channel where they
 are invoked, and the bot's activity exposes a CPU/RAM/temperature summary. Restrict
 command and channel access in Discord if those readings should be private.

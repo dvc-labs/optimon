@@ -1,6 +1,13 @@
 import { EmbedBuilder } from 'discord.js';
 import type { Config } from './config.js';
-import type { Pressure, PressureAverages, Snapshot, Temperature } from './metrics.js';
+import type {
+  Pressure,
+  PressureAverages,
+  Snapshot,
+  Temperature,
+  ThrottleCounters,
+  ThrottleRecent,
+} from './metrics.js';
 import type { ReportStatus } from './controls.js';
 import { POST_KINDS } from './controls.js';
 import {
@@ -34,13 +41,17 @@ import {
   MEMORY_STALL_RECOVER_PERCENT,
   memoryStall,
   memoryWarnings,
+  THROTTLE_QUIET_MINUTES,
   type ThermalEvent,
+  type ThrottleEpisode,
 } from './monitoring.js';
 import {
   capitalise,
   everyMinutes,
   formatCount,
   formatDelta,
+  formatDuration,
+  formatFrequency,
   formatLoad,
   formatPercent,
   formatSize,
@@ -198,17 +209,35 @@ function sortedSensors(temperatures: readonly Temperature[]): Temperature[] {
 }
 
 interface Column {
-  title: string;
-  rows: (readonly [string, string])[];
+  /**
+   * One heading per cell (the first over the left-aligned names, the rest right-aligned over
+   * their values), or a single heading that spans the whole column.
+   */
+  headings: readonly string[];
+  rows: (readonly string[])[];
 }
-/** A fixed-width column: left-aligned names, right-aligned values. */
+/** A fixed-width column: left-aligned names, right-aligned values, each under its heading. */
 function columnCell(column: Column, index: number): string {
-  const names = Math.max(0, ...column.rows.map(([name]) => name.length));
-  const values = Math.max(0, ...column.rows.map(([, value]) => value.length));
-  const width = Math.max(column.title.length, names + 1 + values);
-  if (index < 0) return column.title.padEnd(width);
+  const spanning = column.headings.length === 1;
+  const cells = Math.max(column.headings.length, ...column.rows.map((row) => row.length));
+  const widths = Array.from({ length: cells }, (_, cell) =>
+    Math.max(
+      spanning ? 0 : (column.headings[cell]?.length ?? 0),
+      ...column.rows.map((row) => row[cell]?.length ?? 0),
+    ),
+  );
+  // One space after the name, two between values.
+  const line = (row: readonly string[]) =>
+    row
+      .map((cell, i) => (i ? cell.padStart(widths[i]!) : cell.padEnd(widths[i]!)))
+      .reduce((text, cell, i) => (i ? `${text}${i === 1 ? ' ' : '  '}${cell}` : cell), '');
+  const width = Math.max(
+    spanning ? column.headings[0]!.length : 0,
+    line(widths.map((value) => ''.padEnd(value))).length,
+  );
+  if (index < 0) return (spanning ? column.headings[0]! : line(column.headings)).padEnd(width);
   const row = column.rows[index];
-  return (row ? `${row[0].padEnd(names)} ${row[1].padStart(values)}` : '').padEnd(width);
+  return (row ? line(row) : '').padEnd(width);
 }
 
 type PressureRow = readonly [string, Pressure | null, 'some' | 'full'];
@@ -252,8 +281,9 @@ const PRESSURE_KEY =
   'Share of time tasks waited: some = at least one task, all = every running task at once.';
 
 /**
- * Per-CPU busy and sensor temperatures in one aligned code block. They stay two columns: logical
- * CPUs (cpuN) and coretemp's physical "Core N" sensors are not the same thing on every CPU.
+ * Per-CPU busy and clock, and sensor temperatures, in one aligned code block. They stay two
+ * columns: logical CPUs (cpuN) and coretemp's physical "Core N" sensors are not the same thing on
+ * every CPU. The dashboard joins them through the CPU topology where it can.
  */
 function cpuDetail(snapshot: Snapshot): string | null {
   const details = snapshot.cpuDetails;
@@ -267,18 +297,26 @@ function cpuDetail(snapshot: Snapshot): string | null {
   ]
     .filter((value) => value !== null)
     .join(' · ');
+  // The CPUs /proc/stat and the CPU tree report, in id order; either may lack some.
+  const clocks = new Map((snapshot.cpuClock?.perCpu ?? []).map((cpu) => [cpu.id, cpu.mhz]));
+  const busyById = new Map((details?.perCore ?? []).map((core) => [core.id, core.percent]));
+  const ids = [...new Set([...busyById.keys(), ...clocks.keys()])].sort((a, b) => a - b);
+  const withClock = (snapshot.cpuClock?.averageMhz ?? null) !== null;
   const busy: Column = {
-    title: 'Busy',
-    rows: (details?.perCore ?? []).map(
-      (core) =>
-        [`CPU ${core.id}`, core.percent === null ? '–' : formatPercent(core.percent)] as const,
-    ),
+    headings: withClock ? ['', 'Busy', 'Clock'] : ['', 'Busy'],
+    rows: ids.map((id) => {
+      const percent = busyById.get(id) ?? null;
+      const clock = clocks.get(id) ?? null;
+      const cells = [`CPU ${id}`, percent === null ? '–' : formatPercent(percent)];
+      return withClock ? [...cells, clock === null ? '–' : formatFrequency(clock)] : cells;
+    }),
   };
   const sensors: Column = {
-    title: 'Temperature',
-    rows: sortedSensors(snapshot.temperatures).map(
-      (sensor) => [shortSensorName(sensor.label), formatTemperature(sensor.celsius)] as const,
-    ),
+    headings: ['Temperature'],
+    rows: sortedSensors(snapshot.temperatures).map((sensor) => [
+      shortSensorName(sensor.label),
+      formatTemperature(sensor.celsius),
+    ]),
   };
   const columns = [busy, sensors].filter((column) => column.rows.length);
   if (!summary && !columns.length) return null;
@@ -308,6 +346,50 @@ function cpuDetail(snapshot: Snapshot): string | null {
   ]
     .filter((value) => value)
     .join('\n');
+}
+
+/** "2,573 MHz on average, a recent estimate (hardware 800–3,300 MHz)", or Not reported. */
+function clockText(snapshot: Snapshot): string {
+  const clock = snapshot.cpuClock;
+  if (!clock || clock.averageMhz === null) return STATES.notReported;
+  const range =
+    clock.minMhz !== null && clock.maxMhz !== null
+      ? ` (hardware ${formatCount(clock.minMhz)}–${formatFrequency(clock.maxMhz)})`
+      : '';
+  return `${formatFrequency(clock.averageMhz)} on average, a recent estimate${range}`;
+}
+/** "2 core events and 1 package event", with the time each spent throttled where known. */
+function throttleEvents(
+  core: number,
+  pkg: number | null,
+  coreMs: number | null = null,
+  packageMs: number | null = null,
+): string {
+  const part = (count: number, kind: string, ms: number | null) =>
+    `${plural(count, `${kind} event`)}${count && ms !== null ? ` (${formatDuration(ms)})` : ''}`;
+  return list.format([
+    part(core, 'core', coreMs),
+    ...(pkg === null ? [] : [part(pkg, 'package', packageMs)]),
+  ]);
+}
+/** "the last hour", or "the last 12 min" while the monitor has run for less. */
+function recentSpan(recent: ThrottleRecent): string {
+  return recent.minutes >= 60 ? 'the last hour' : `the last ${formatSpan(recent.minutes * 60_000)}`;
+}
+/**
+ * Throttling since boot and, once the monitor has watched for a minute, in the last hour:
+ * "none since boot", or "3 core events (1.2 s) and 0 package events since boot · **2 core events
+ * and 0 package events in the last hour**".
+ */
+function throttleText(throttle: ThrottleCounters | null): string {
+  if (!throttle) return STATES.notReported;
+  if (!throttle.coreEvents && !throttle.packageEvents) return 'none since boot';
+  const boot = `${throttleEvents(throttle.coreEvents, throttle.packageEvents, throttle.coreMs, throttle.packageMs)} since boot`;
+  const recent = throttle.recent;
+  if (!recent || recent.minutes < 1) return boot;
+  return recent.coreEvents || recent.packageEvents
+    ? `${boot} · **${throttleEvents(recent.coreEvents, recent.packageEvents)} in ${recentSpan(recent)}**`
+    : `${boot} · none in ${recentSpan(recent)}`;
 }
 
 export function statsEmbed(
@@ -373,6 +455,14 @@ export function statsEmbed(
     });
   const detail = cpuDetail(snapshot);
   if (detail) embed.addFields({ name: 'CPU detail', value: detail });
+  if (snapshot.cpuClock || snapshot.throttle)
+    embed.addFields({
+      name: `${LABELS.clock} and ${LABELS.throttling.toLowerCase()}`,
+      value: [
+        `Clock: ${clockText(snapshot)}`,
+        `Throttling: ${throttleText(snapshot.throttle ?? null)}`,
+      ].join('\n'),
+    });
   if (snapshot.pressure)
     embed.addFields({
       name: `${LABELS.pressure} · 1-minute average`,
@@ -416,7 +506,7 @@ export function helpEmbed(config: Config): EmbedBuilder {
       {
         name: 'Live readings',
         value: [
-          '`/stats` — CPU, memory, swap, load, temperatures, pressure stall, disk and per-CPU detail.',
+          '`/stats` — CPU, memory, swap, load, temperatures, CPU clock and throttling, pressure stall, disk and per-CPU detail.',
           '`/uptime` — host and monitor uptimes, boot time and 7/30-day coverage.',
           '`/vibe` — a playful take on the current readings.',
         ].join('\n'),
@@ -725,6 +815,7 @@ export function diagnosticsEmbed(
           `Report channel: ${channelText(data.channel)}`,
           `Thermal alerts: ${config.thermalAlerts ? `On · ${formatTemperature(THERMAL_WARN_C)} warning / ${formatTemperature(THERMAL_RECOVER_C)} recovery` : STATES.off}`,
           `Disk alerts: ${!config.diskAlerts ? STATES.off : !config.diskPath ? 'Inactive (no disk mount)' : `On · ${formatPercent(DISK_WARN_PERCENT)} warning / ${formatPercent(DISK_RECOVER_PERCENT)} recovery`}`,
+          `Throttle alerts: ${!config.thermalAlerts ? STATES.off : !snapshot.throttle ? 'Inactive (throttle counters not reported)' : `On · the first new throttle event warns; ${plural(THROTTLE_QUIET_MINUTES, 'minute')} without one recovers`}`,
           `Memory alerts: On · ${formatPercent(MEMORY_WARN_PERCENT)} used or ${formatPercent(MEMORY_STALL_WARN_PERCENT)} stall warning / ${formatPercent(MEMORY_RECOVER_PERCENT)} and ${formatPercent(MEMORY_STALL_RECOVER_PERCENT)} recovery, ${MEMORY_STREAK}${snapshot.pressure?.memory?.full ? '' : ' · stall not reported, so memory use alone decides'}`,
           `Alert mentions: ${config.alertRoleId ? `<@&${config.alertRoleId}> on warnings` : STATES.off}`,
         ].join('\n'),
@@ -947,14 +1038,69 @@ export function memoryEmbed(event: ThermalEvent, snapshot: Snapshot, config: Con
     );
 }
 
-/** The plain-text line that goes with an alert, for push notifications, search and previews. */
-export function alertText(
-  kind: 'thermal' | 'disk' | 'memory',
+/** The events of a throttle episode, or of the last hour when there is no episode. */
+function episodeText(episode: ThrottleEpisode | null, snapshot: Snapshot): string {
+  if (episode) return throttleEvents(episode.coreEvents, episode.packageEvents);
+  const recent = snapshot.throttle?.recent;
+  return recent ? throttleEvents(recent.coreEvents, recent.packageEvents) : 'new events';
+}
+
+export function throttleEmbed(
   event: ThermalEvent,
   snapshot: Snapshot,
   config: Config,
+  episode: ThrottleEpisode | null = null,
+): EmbedBuilder {
+  const hot = event === 'hot';
+  const since = episode ? ` since ${timestamp(episode.startedAt, 't')}` : '';
+  const embed = baseEmbed(
+    hot ? 'Warning · CPU throttling' : 'Recovered · CPU throttling',
+    snapshot.capturedAt,
+    hot ? STATUS_COLORS.warn : STATUS_COLORS.ok,
+  )
+    .setDescription(
+      hot
+        ? `The CPU on **${config.hostName}** slowed itself down to stay within its thermal limits: **${episodeText(episode, snapshot)}**${since}.`
+        : `No new thermal throttling on **${config.hostName}** for **${plural(THROTTLE_QUIET_MINUTES, 'minute')}**.`,
+    )
+    .addFields(
+      { name: LABELS.hottest, value: hottestText(hottestSensor(snapshot)), inline: true },
+      {
+        name: LABELS.clock,
+        value:
+          (snapshot.cpuClock?.averageMhz ?? null) === null
+            ? STATES.notReported
+            : `${formatFrequency(snapshot.cpuClock!.averageMhz!)} average`,
+        inline: true,
+      },
+      { name: LABELS.throttling, value: capitalise(throttleText(snapshot.throttle ?? null)) },
+    );
+  if (hot)
+    embed.addFields({
+      name: 'What to check',
+      value:
+        'Optimon cannot read the fan speed, so check the airflow: dust in the vents, the fan, and what stands around the case. ' +
+        'Package events can also come from the board (PROCHOT) rather than heat.',
+    });
+  return embed.addFields({
+    name: 'About this alert',
+    value: `Read from the kernel's throttle counters about once a minute. One warning per episode, and a recovery after ${plural(THROTTLE_QUIET_MINUTES, 'minute')} without new events. ${config.alertRoleId ? 'Warnings mention the alert role; recoveries mention no one.' : 'No one is mentioned.'}`,
+  });
+}
+
+/** The plain-text line that goes with an alert, for push notifications, search and previews. */
+export function alertText(
+  kind: 'thermal' | 'disk' | 'memory' | 'throttle',
+  event: ThermalEvent,
+  snapshot: Snapshot,
+  config: Config,
+  episode: ThrottleEpisode | null = null,
 ): string {
   const host = config.hostName;
+  if (kind === 'throttle')
+    return event === 'hot'
+      ? `Warning: ${host} CPU throttled to stay within its thermal limits: ${episodeText(episode, snapshot)}.`
+      : `Recovered: ${host} CPU has not throttled for ${plural(THROTTLE_QUIET_MINUTES, 'minute')}.`;
   if (kind === 'thermal') {
     const hottest = hottestSensor(snapshot);
     const reading = hottest

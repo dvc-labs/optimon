@@ -57,7 +57,8 @@ const runtime = new MonitorRuntime(config, {
     ? { publisher: new DashboardPublisher(config.publicDataPath, () => archive.dashboard()) }
     : {}),
   reporter: new BotReporter(() => clients.current, config),
-  collect: () => collectSnapshot(config.procPath, config.sensorPath, config.diskPath),
+  collect: () =>
+    collectSnapshot(config.procPath, config.sensorPath, config.diskPath, config.cpuPath),
   connectionStatus: () => connection.status(),
   gateway: {
     applicationId: () => clients.current.application?.id ?? '',

@@ -45,6 +45,20 @@ if (process.env.PRESSURE_EXPECTED === 'true') {
     'the bind is read-only, so no pressure trigger can be registered',
   );
 } else assert.equal(metrics.live.pressure, null);
+// The CPU sysfs tree comes through one read-only bind. It always lists the online CPUs; the clock
+// and the throttle counters only where the runner has them, and they are never invented.
+const cpuBind = (await readFile('/proc/self/mountinfo', 'utf8'))
+  .split('\n')
+  .find((line) => line.split(' ')[4] === '/host-metrics/cpu');
+assert.ok(cpuBind?.split(' ')[5].split(',').includes('ro'), 'the CPU sysfs bind is read-only');
+assert.ok(metrics.live.cpuClock?.perCpu.length > 0, 'the bound CPU tree lists the online CPUs');
+if (process.env.CPU_CLOCK_EXPECTED === 'true')
+  assert.ok(metrics.live.cpuClock.averageMhz > 0, 'the CPU clock is published');
+else assert.equal(metrics.live.cpuClock.averageMhz, null, 'no CPU clock is invented');
+if (process.env.THROTTLE_EXPECTED === 'true') {
+  assert.ok(Number.isInteger(metrics.live.throttle?.coreEvents), 'throttle counts are published');
+  assert.equal(metrics.live.throttle.counters, undefined, 'per-core counters stay private');
+} else assert.equal(metrics.live.throttle, null);
 const db = new DatabaseSync('/tmp/optimon-private/optiplex.sqlite', { readOnly: true });
 assert.ok(db.prepare('SELECT COUNT(*) AS n FROM metrics').get().n > 0);
 assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);

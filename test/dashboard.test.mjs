@@ -118,6 +118,23 @@ test('public projection excludes audit IDs, credentials, addresses and unknown n
       },
       io: null,
     },
+    cpuClock: {
+      actorId: secret,
+      perCpu: [{ id: 0, packageId: 0, coreId: 0, mhz: 2573, actorId: secret }],
+      averageMhz: 2573,
+      minMhz: 800,
+      maxMhz: 3300,
+    },
+    throttle: {
+      actorId: secret,
+      coreEvents: 3,
+      packageEvents: 1,
+      coreMs: 140,
+      packageMs: 35,
+      // The per-core counters only serve the monitor's comparison; they are never published.
+      counters: { 'core 0/0': 3, 'package 0': 1 },
+      recent: { coreEvents: 1, packageEvents: 0, minutes: 60, actorId: secret },
+    },
   });
   const files = await readdir(f.dataPath);
   assert.deepEqual(files.sort(), ['history.json', 'metrics.json']);
@@ -133,6 +150,8 @@ test('public projection excludes audit IDs, credentials, addresses and unknown n
       'commands',
       '123456789',
       '987654321',
+      'counters',
+      'core 0/0',
     ])
       assert.ok(!value.includes(marker), `${file} leaked ${marker}`);
     assert.equal((await stat(join(f.dataPath, file))).mode & 0o777, 0o640);
@@ -150,6 +169,58 @@ test('public projection excludes audit IDs, credentials, addresses and unknown n
     },
     io: null,
   });
+  assert.deepEqual(raw.live.cpuClock, {
+    perCpu: [{ id: 0, packageId: 0, coreId: 0, mhz: 2573 }],
+    averageMhz: 2573,
+    minMhz: 800,
+    maxMhz: 3300,
+  });
+  assert.deepEqual(raw.live.throttle, {
+    coreEvents: 3,
+    packageEvents: 1,
+    coreMs: 140,
+    packageMs: 35,
+    recent: { coreEvents: 1, packageEvents: 0, minutes: 60 },
+  });
+  // An older writer has no CPU clock or throttle counts: "not reported", not an error.
+  const older = parsePublicData({
+    ...raw,
+    live: { ...raw.live, cpuClock: undefined, throttle: undefined },
+  });
+  assert.equal(older.live.cpuClock, null);
+  assert.equal(older.live.throttle, null);
+  // Unknown fields inside them are dropped; out-of-range or fractional values are refused.
+  const extra = structuredClone(raw);
+  extra.live.cpuClock.perCpu[0].serial = 'secret';
+  extra.live.throttle.counters = { 'core 0/0': 3 };
+  assert.equal(parsePublicData(extra).live.cpuClock.perCpu[0].serial, undefined);
+  assert.equal(parsePublicData(extra).live.throttle.counters, undefined);
+  for (const [label, mutate] of [
+    ['zero MHz', (bad) => (bad.live.cpuClock.perCpu[0].mhz = 0)],
+    ['over 100 GHz', (bad) => (bad.live.cpuClock.averageMhz = 100_001)],
+    ['fractional MHz', (bad) => (bad.live.cpuClock.minMhz = 800.5)],
+    ['text MHz', (bad) => (bad.live.cpuClock.maxMhz = '3300')],
+    ['fractional CPU id', (bad) => (bad.live.cpuClock.perCpu[0].id = 0.5)],
+    [
+      'over 128 CPUs',
+      (bad) =>
+        (bad.live.cpuClock.perCpu = Array.from({ length: 129 }, (_, id) => ({
+          id,
+          packageId: 0,
+          coreId: id,
+          mhz: 800,
+        }))),
+    ],
+    ['negative events', (bad) => (bad.live.throttle.coreEvents = -1)],
+    ['missing events', (bad) => delete bad.live.throttle.coreEvents],
+    ['fractional time', (bad) => (bad.live.throttle.coreMs = 1.5)],
+    ['over an hour', (bad) => (bad.live.throttle.recent.minutes = 61)],
+    ['text count', (bad) => (bad.live.throttle.recent.coreEvents = '1')],
+  ]) {
+    const bad = structuredClone(raw);
+    mutate(bad);
+    assert.throws(() => parsePublicData(bad), /InvalidPublicData/, label);
+  }
   raw.private = 'secret';
   raw.live.secret = 'hidden';
   raw.live.pressure.memory.full.total = 5;

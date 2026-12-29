@@ -232,12 +232,27 @@
             <section aria-labelledby="cpu-detail-title">
               <h3 id="cpu-detail-title">CPU detail</h3>
               <p class="fine" id="cpu-detail-note">Waiting for readings.</p>
-              <table class="sensors">
+              <p class="fine" id="cpu-clock-note"></p>
+              <p class="fine throttle-note" id="cpu-throttle-note" data-hot="false"></p>
+              <table class="sensors figures">
                 <caption class="sr-only">
-                  Per-core CPU busy, one-second reading
+                  Per logical CPU: busy over one second, recent clock, and the temperature of its
+                  physical core
                 </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">CPU</th>
+                    <th scope="col">Busy</th>
+                    <th scope="col">Clock</th>
+                    <th scope="col">Tempera&shy;ture</th>
+                  </tr>
+                </thead>
                 <tbody id="cpu-core-rows"></tbody>
               </table>
+              <p class="fine">
+                Temperatures are those of each CPU’s physical core, matched through the kernel’s CPU
+                topology; a dash means no single core sensor matched.
+              </p>
               <p class="fine" id="process-note"></p>
             </section>
             <section aria-labelledby="memory-detail-title">

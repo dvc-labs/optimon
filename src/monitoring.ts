@@ -1,4 +1,4 @@
-import { hottestTemperature, type Snapshot } from './metrics.js';
+import { hottestTemperature, type Snapshot, type ThrottleRecent } from './metrics.js';
 
 export const SAMPLE_INTERVAL_MS = 60_000;
 export const SNAPSHOT_CACHE_MS = 15_000;
@@ -155,5 +155,144 @@ export class MemoryWatch extends SustainedWatch {
       percent <= MEMORY_RECOVER_PERCENT &&
       (stall === null || stall <= MEMORY_STALL_RECOVER_PERCENT)
     );
+  }
+}
+
+/** A throttle warning recovers after this long without a new throttle event. */
+export const THROTTLE_QUIET_MINUTES = 30;
+/** "Recent" throttling, as /stats and the dashboard show it. */
+export const THROTTLE_RECENT_MINUTES = 60;
+/** The throttling a warning is about: its first and latest new events and how many came. */
+export interface ThrottleEpisode {
+  startedAt: number;
+  lastAt: number;
+  coreEvents: number;
+  /** Null when the kernel has no package counter. */
+  packageEvents: number | null;
+}
+interface ThrottleIncrease {
+  at: number;
+  core: number;
+  package: number | null;
+}
+function episodeOf(increases: readonly ThrottleIncrease[]): ThrottleEpisode | null {
+  if (!increases.length) return null;
+  const packages = increases.map((value) => value.package).filter((value) => value !== null);
+  return {
+    startedAt: increases[0]!.at,
+    lastAt: increases.at(-1)!.at,
+    coreEvents: increases.reduce((total, value) => total + value.core, 0),
+    packageEvents: packages.length ? packages.reduce((total, value) => total + value, 0) : null,
+  };
+}
+
+/**
+ * Thermal throttling. The kernel counts throttle events since boot, so a count that rose between
+ * two readings is a throttle that already happened: the first rise warns at once, with no streak
+ * to wait for. The warning does not repeat while new events keep coming, and recovers after
+ * THROTTLE_QUIET_MINUTES without one, so one episode posts one warning and one recovery however
+ * often the CPU throttles within it. Counters that fall (a reboot) and CPUs that come or go only
+ * move the baseline. As with the other watches, the state changes only once Discord accepted the
+ * notice, so a failed send retries on a later sample.
+ *
+ * Every collected snapshot is recorded, not only the background samples, and the watch also
+ * counts the events of the last hour for /stats and the dashboard. The count lives in the bot
+ * process: after a restart it reaches back only to the restart.
+ */
+export class ThrottleWatch {
+  active = false;
+  /** The throttling being warned about, from its first new event until its recovery is sent. */
+  episode: ThrottleEpisode | null = null;
+  private previous: Record<string, number> | null = null;
+  private since: number | null = null;
+  private lastAt: number | null = null;
+  private increases: ThrottleIncrease[] = [];
+  /** The episode's last event when its recovery was reported; later events start a new one. */
+  private recoveryAt: number | null = null;
+
+  /** Compare the counters with the previous reading; then count the events of the last hour. */
+  record(snapshot: Snapshot): ThrottleRecent | null {
+    const throttle = snapshot.throttle;
+    if (!throttle) return null;
+    const at = snapshot.capturedAt.getTime();
+    if (at !== this.lastAt) {
+      this.lastAt = at;
+      this.compare(throttle.counters, throttle.packageEvents !== null, at);
+    }
+    const recent = this.increases.filter(
+      (value) => at - value.at < THROTTLE_RECENT_MINUTES * 60_000,
+    );
+    const window = episodeOf(recent);
+    return {
+      coreEvents: window?.coreEvents ?? 0,
+      packageEvents: throttle.packageEvents === null ? null : (window?.packageEvents ?? 0),
+      minutes: Math.min(
+        THROTTLE_RECENT_MINUTES,
+        Math.max(0, Math.floor((at - (this.since ?? at)) / 60_000)),
+      ),
+    };
+  }
+
+  private compare(counters: Record<string, number>, packages: boolean, at: number): void {
+    const previous = this.previous;
+    this.previous = { ...counters };
+    if (!previous) {
+      this.since = at;
+      return;
+    }
+    let core = 0;
+    let pkg = 0;
+    for (const [key, value] of Object.entries(counters)) {
+      const before = previous[key];
+      // A CPU that just came online has no baseline yet; its count since boot is not news.
+      if (before === undefined) continue;
+      // Counters only fall when they restart: count again from this reading.
+      if (value < before) {
+        this.since = at;
+        this.increases = [];
+        return;
+      }
+      if (key.startsWith('core ')) core += value - before;
+      else pkg += value - before;
+    }
+    // Keep what the last hour and an unconfirmed episode still need, and no more.
+    const keepFrom = Math.min(
+      at - THROTTLE_RECENT_MINUTES * 60_000,
+      this.recoveryAt ?? Number.POSITIVE_INFINITY,
+    );
+    this.increases = this.increases.filter((value) => value.at >= keepFrom).slice(-1024);
+    if (!core && !pkg) return;
+    const increase = { at, core, package: packages ? pkg : null };
+    this.increases.push(increase);
+    const episode = this.episode;
+    this.episode = episode
+      ? (episodeOf([
+          { at: episode.startedAt, core: episode.coreEvents, package: episode.packageEvents },
+          increase,
+        ]) as ThrottleEpisode)
+      : episodeOf([increase]);
+  }
+
+  observe(snapshot: Snapshot): ThermalEvent | null {
+    this.record(snapshot);
+    if (!this.episode) return null;
+    if (!this.active) return 'hot';
+    // Recovery needs a reading of the counters and nothing new for the quiet time.
+    const quiet = snapshot.capturedAt.getTime() - this.episode.lastAt;
+    if (!snapshot.throttle || quiet < THROTTLE_QUIET_MINUTES * 60_000) return null;
+    this.recoveryAt = this.episode.lastAt;
+    return 'recovered';
+  }
+
+  confirm(event: ThermalEvent): void {
+    if (event === 'hot') {
+      this.active = true;
+      return;
+    }
+    this.active = false;
+    // Throttling that came back while the recovery was being sent is a new episode.
+    const after = this.recoveryAt;
+    this.episode = after === null ? null : episodeOf(this.increases.filter((v) => v.at > after));
+    this.recoveryAt = null;
   }
 }

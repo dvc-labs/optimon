@@ -14,6 +14,8 @@ export const LABELS = {
   coverage: 'Monitoring coverage',
   pressure: 'Pressure stall',
   memoryStall: 'Memory stall',
+  clock: 'CPU clock',
+  throttling: 'Thermal throttling',
 } as const;
 
 /** The user-facing word for one archived or live sample. */
@@ -54,6 +56,8 @@ const COLLECTOR_LABELS: Record<string, string> = {
   'CPU pressure': 'CPU pressure stall',
   'Memory pressure': 'Memory pressure stall',
   'I/O pressure': 'I/O pressure stall',
+  'CPU clock': LABELS.clock,
+  'Thermal throttle counters': 'Thermal throttle counters',
 };
 
 /** Readable names for unreadable collectors; unknown names pass through unchanged. */

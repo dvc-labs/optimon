@@ -676,18 +676,18 @@ summary {
   max-height: 18rem;
   margin-top: 0.75rem;
   overflow: auto;
-} /* Five chart columns and the four pressure columns fit a 320 px screen: closer cells, slightly
-   smaller figures, and long headings that may break ("Memory stall" between its words,
+} /* Five chart columns and the four pressure and CPU columns fit a 320 px screen: closer cells,
+   slightly smaller figures, and long headings that may break ("Memory stall" between its words,
    "Temperature" at its soft hyphen). */
 @media (max-width: 479px) {
   .table-scroll table,
-  table.pressure {
+  table:is(.pressure, .figures) {
     font-size: 0.875rem;
   }
-  :is(.table-scroll, .pressure) :is(th, td) {
+  :is(.table-scroll, .pressure, .figures) :is(th, td) {
     padding-right: 0.5rem;
   }
-  :is(.table-scroll, .pressure) :is(th, td):last-child {
+  :is(.table-scroll, .pressure, .figures) :is(th, td):last-child {
     padding-right: 0;
   }
 }
@@ -778,19 +778,23 @@ thead th {
 .sensors .flag {
   font-weight: 400;
 }
-/* Pressure stall: three averages per row, lined up on the right under their headings. */
-.pressure th:not(:first-child),
-.pressure td {
+/* Pressure stall and the per-CPU table: figures lined up on the right under their headings. */
+:is(.pressure, .figures) th:not(:first-child),
+:is(.pressure, .figures) td {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.pressure th:last-child {
+:is(.pressure, .figures) th:last-child {
   padding-right: 0;
 }
-.pressure tbody th {
+:is(.pressure, .figures) tbody th {
   font-weight: 400;
 }
-.pressure tr[data-hot='true'] :is(th, td) {
+:is(.pressure, .figures) tr[data-hot='true'] :is(th, td) {
+  color: var(--warn);
+}
+/* Recent throttling: in the warning colour, and in words. */
+.throttle-note[data-hot='true'] {
   color: var(--warn);
 }
 

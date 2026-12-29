@@ -11,8 +11,15 @@ import {
   type PublicData,
   type PublicHistory,
   type PublicPressure,
+  type PublicThrottle,
 } from './dashboard-data.js';
-import type { Pressure, PressureAverages, Snapshot } from './metrics.js';
+import type {
+  CpuClock,
+  Pressure,
+  PressureAverages,
+  Snapshot,
+  ThrottleCounters,
+} from './metrics.js';
 import { THERMAL_RECOVER_C, THERMAL_WARN_C } from './monitoring.js';
 import { VERSION } from './version.js';
 
@@ -24,6 +31,39 @@ function publicPressure(value: Pressure | null): PublicPressure | null {
     avg300: line.avg300,
   });
   return value && { some: averages(value.some), full: value.full && averages(value.full) };
+}
+
+/** Each CPU's ids and clock, and the summary figures, by name. */
+function publicClock(value: CpuClock | null): CpuClock | null {
+  return (
+    value && {
+      perCpu: value.perCpu.map((cpu) => ({
+        id: cpu.id,
+        packageId: cpu.packageId,
+        coreId: cpu.coreId,
+        mhz: cpu.mhz,
+      })),
+      averageMhz: value.averageMhz,
+      minMhz: value.minMhz,
+      maxMhz: value.maxMhz,
+    }
+  );
+}
+/** The sums since boot and the recent count; the per-core counters stay private. */
+function publicThrottle(value: ThrottleCounters | null): PublicThrottle | null {
+  return (
+    value && {
+      coreEvents: value.coreEvents,
+      packageEvents: value.packageEvents,
+      coreMs: value.coreMs,
+      packageMs: value.packageMs,
+      recent: value.recent && {
+        coreEvents: value.recent.coreEvents,
+        packageEvents: value.recent.packageEvents,
+        minutes: value.recent.minutes,
+      },
+    }
+  );
 }
 
 export interface SnapshotPublisher {
@@ -111,6 +151,8 @@ export class DashboardPublisher implements SnapshotPublisher {
                 io: publicPressure(snapshot.pressure.io),
               }
             : null,
+          cpuClock: publicClock(snapshot.cpuClock ?? null),
+          throttle: publicThrottle(snapshot.throttle ?? null),
           temperatures: snapshot.temperatures
             .filter((t) => TEMPERATURE_LABEL.test(t.label))
             .map((t) => ({ label: t.label, celsius: t.celsius })),

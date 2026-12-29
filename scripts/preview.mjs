@@ -2,7 +2,8 @@
 //   npm run build && node scripts/preview.mjs [--port 3000] [--host 0.0.0.0]
 //     [--scenario normal|young|stale|hot|stall]
 // normal: ten days of history with two outages. young: forty minutes of history.
-// stale: the last reading is 25 minutes old. hot: the CPU package is above the warning level.
+// stale: the last reading is 25 minutes old. hot: the CPU package is above the warning level,
+// all cores run near their top clock and the CPU throttled in the last hour.
 // stall: memory is nearly full and every running task waits for it: memory is stalling work.
 // Memory stall history covers the last three days, as after an upgrade.
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
@@ -110,6 +111,8 @@ async function update() {
   const hot = scenario === 'hot';
   const stall = scenario === 'stall';
   const cores = [29, 31, 30, 28, 29, 27].map((celsius) => (hot ? celsius + 47 : celsius));
+  // The clock of an idle intel_pstate machine is bursty: one core at its floor, others higher.
+  const clocks = hot ? [3012, 2998, 3005, 2987, 3001, 2994] : [2573, 800, 1896, 2310, 1205, 3092];
   await writeFile(
     join(directory, 'metrics.json'),
     JSON.stringify({
@@ -141,6 +144,27 @@ async function update() {
           kernelStack: 5000000,
           pageTables: 7500000,
         },
+        cpuClock: {
+          perCpu: clocks.map((mhz, id) => ({ id, packageId: 0, coreId: id, mhz })),
+          averageMhz: Math.round(clocks.reduce((total, mhz) => total + mhz, 0) / clocks.length),
+          minMhz: 800,
+          maxMhz: 3300,
+        },
+        throttle: hot
+          ? {
+              coreEvents: 14,
+              packageEvents: 3,
+              coreMs: 2140,
+              packageMs: 610,
+              recent: { coreEvents: 4, packageEvents: 1, minutes: 60 },
+            }
+          : {
+              coreEvents: 0,
+              packageEvents: 0,
+              coreMs: 0,
+              packageMs: 0,
+              recent: { coreEvents: 0, packageEvents: 0, minutes: 60 },
+            },
         disk: { total: 250000000000, used: 10000000000, available: 228000000000, percent: 4.2 },
         memory: stall
           ? { total: 8136000000, used: 7480000000, available: 656000000, percent: 91.9 }

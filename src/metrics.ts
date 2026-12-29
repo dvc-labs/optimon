@@ -62,6 +62,52 @@ export interface PressureSet {
   memory: Pressure | null;
   io: Pressure | null;
 }
+/** One logical CPU from /sys/devices/system/cpu: its place in the topology and its clock. */
+export interface CpuClockReading {
+  id: number;
+  /** topology/physical_package_id and topology/core_id; null when the kernel has no topology. */
+  packageId: number | null;
+  coreId: number | null;
+  /** cpufreq/scaling_cur_freq in MHz: the kernel's recent estimate, not a boost promise. */
+  mhz: number | null;
+}
+export interface CpuClock {
+  /** Online logical CPUs in id order, at most 128. */
+  perCpu: CpuClockReading[];
+  /** The mean of the per-CPU clocks that could be read; null when none could. */
+  averageMhz: number | null;
+  /** The hardware range (cpuinfo_min_freq and cpuinfo_max_freq) across these CPUs. */
+  minMhz: number | null;
+  maxMhz: number | null;
+}
+/** Throttle events counted by the monitor itself, over the last hour or since it started. */
+export interface ThrottleRecent {
+  coreEvents: number;
+  /** Null when the kernel has no package counter (CPUs without package thermal status). */
+  packageEvents: number | null;
+  /** How far back the count reaches: 60, or less when the monitor has run for less. */
+  minutes: number;
+}
+/**
+ * The kernel's thermal throttle counters since boot (thermal_throttle/). Hyper-threads of one
+ * core report the same core events, so each physical core counts once; each package counts
+ * once too. Package events can also come from the board (PROCHOT), not only heat.
+ */
+export interface ThrottleCounters {
+  coreEvents: number;
+  /** Null when the kernel has no package counter (CPUs without package thermal status). */
+  packageEvents: number | null;
+  /** Time spent throttled since boot; null when the kernel does not report it. */
+  coreMs: number | null;
+  packageMs: number | null;
+  /**
+   * The event counters behind the sums, by physical core and by package. Private: the monitor
+   * compares them between readings, so a CPU going offline cannot pass for new events.
+   */
+  counters: Record<string, number>;
+  /** Filled in by the monitor (see ThrottleWatch); null until it has read the counters. */
+  recent: ThrottleRecent | null;
+}
 export interface Snapshot {
   capturedAt: Date;
   hostUptime: number | null;
@@ -80,6 +126,10 @@ export interface Snapshot {
   disk: Memory | null;
   /** Pressure stall information (PSI); null when none of the three files could be read. */
   pressure: PressureSet | null;
+  /** Per-CPU clock and topology; null when the CPU sysfs tree has no online CPU to read. */
+  cpuClock: CpuClock | null;
+  /** Thermal throttle counters; null when the kernel reports none (VMs, other CPUs). */
+  throttle: ThrottleCounters | null;
 }
 
 function cpuTicks(line: string | undefined): CpuTicks {
@@ -288,6 +338,120 @@ export function parsePressure(text: string): Pressure {
   return { some, full: lines.get('full') ?? null };
 }
 
+/** At most this many logical CPUs are read, as /proc/stat per-core rows are bounded. */
+export const CPU_SYSFS_LIMIT = 128;
+/** A clock outside 1 MHz–100 GHz is a garbled file, not a reading. */
+const MAX_KHZ = 100_000_000;
+
+/** One whole, non-negative number from a sysfs file; null when it is missing or garbled. */
+async function sysfsNumber(path: string): Promise<number | null> {
+  try {
+    const text = (await readFile(path, 'utf8')).trim();
+    const value = /^\d{1,16}$/.test(text) ? Number(text) : NaN;
+    return Number.isSafeInteger(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+const mhz = (khz: number | null): number | null =>
+  khz !== null && khz > 0 && khz <= MAX_KHZ ? Math.round(khz / 1000) : null;
+const sum = (values: number[]): number => values.reduce((total, value) => total + value, 0);
+
+/**
+ * Per-CPU clock and topology, and the thermal throttle counters, from a read-only bind of the
+ * host's /sys/devices/system/cpu. Only these files are opened, for each online cpuN: cpufreq/
+ * scaling_cur_freq, cpuinfo_min_freq and cpuinfo_max_freq; topology/core_id and
+ * physical_package_id; thermal_throttle/{core,package}_throttle_count and _total_time_ms; and
+ * `online` to skip offline CPUs. A missing or garbled file is null, never zero: a VM, another CPU
+ * or an older kernel lacks some of them. Throws when the tree holds no online CPU at all, which
+ * is what an unbound, empty placeholder looks like.
+ */
+export async function readCpuSysfs(
+  root: string,
+): Promise<{ clock: CpuClock; throttle: ThrottleCounters | null }> {
+  const ids = (await readdir(root))
+    .filter((name) => /^cpu\d{1,4}$/.test(name))
+    .map((name) => Number(name.slice(3)))
+    .filter((id) => id <= 4095)
+    .sort((a, b) => a - b)
+    .slice(0, CPU_SYSFS_LIMIT);
+  const cpus = (
+    await Promise.all(
+      ids.map(async (id) => {
+        const file = (...path: string[]) => sysfsNumber(join(root, `cpu${id}`, ...path));
+        // cpu0 usually has no "online" file: it cannot be taken offline.
+        if ((await file('online')) === 0) return null;
+        const [cur, min, max, packageId, coreId, core, coreMs, pkg, packageMs] = await Promise.all([
+          file('cpufreq', 'scaling_cur_freq'),
+          file('cpufreq', 'cpuinfo_min_freq'),
+          file('cpufreq', 'cpuinfo_max_freq'),
+          file('topology', 'physical_package_id'),
+          file('topology', 'core_id'),
+          file('thermal_throttle', 'core_throttle_count'),
+          file('thermal_throttle', 'core_throttle_total_time_ms'),
+          file('thermal_throttle', 'package_throttle_count'),
+          file('thermal_throttle', 'package_throttle_total_time_ms'),
+        ]);
+        return { id, cur, min, max, packageId, coreId, core, coreMs, pkg, packageMs };
+      }),
+    )
+  ).filter((cpu) => cpu !== null);
+  if (!cpus.length) throw new Error('No online CPUs in the CPU sysfs tree.');
+  const perCpu = cpus.map(({ id, packageId, coreId, cur }) => ({
+    id,
+    packageId,
+    coreId,
+    mhz: mhz(cur),
+  }));
+  const clocks = perCpu.map((cpu) => cpu.mhz).filter((value) => value !== null);
+  const mins = cpus.map((cpu) => mhz(cpu.min)).filter((value) => value !== null);
+  const maxes = cpus.map((cpu) => mhz(cpu.max)).filter((value) => value !== null);
+  const minMhz = mins.length ? Math.min(...mins) : null;
+  const maxMhz = maxes.length ? Math.max(...maxes) : null;
+  const range = minMhz !== null && maxMhz !== null && minMhz > maxMhz ? null : { minMhz, maxMhz };
+  const clock: CpuClock = {
+    perCpu,
+    averageMhz: clocks.length ? Math.round(sum(clocks) / clocks.length) : null,
+    minMhz: range?.minMhz ?? null,
+    maxMhz: range?.maxMhz ?? null,
+  };
+  // Siblings of one core and CPUs of one package repeat the same events: keep the highest
+  // count of each group, then add the groups up.
+  const groups = new Map<string, { events: number; ms: number | null }>();
+  const keep = (key: string, events: number | null, ms: number | null) => {
+    if (events === null) return;
+    const group = groups.get(key);
+    groups.set(key, {
+      events: Math.max(group?.events ?? 0, events),
+      ms: ms === null ? (group?.ms ?? null) : Math.max(group?.ms ?? 0, ms),
+    });
+  };
+  for (const cpu of cpus) {
+    const pkg = cpu.packageId ?? 'unknown';
+    keep(`core ${pkg}/${cpu.coreId ?? `cpu${cpu.id}`}`, cpu.core, cpu.coreMs);
+    keep(`package ${pkg}`, cpu.pkg, cpu.packageMs);
+  }
+  const of = (kind: string) => [...groups].filter(([key]) => key.startsWith(`${kind} `));
+  const cores = of('core');
+  if (!cores.length) return { clock, throttle: null };
+  const packages = of('package');
+  const time = (list: typeof cores) =>
+    list.some(([, group]) => group.ms !== null)
+      ? sum(list.map(([, group]) => group.ms ?? 0))
+      : null;
+  return {
+    clock,
+    throttle: {
+      coreEvents: sum(cores.map(([, group]) => group.events)),
+      packageEvents: packages.length ? sum(packages.map(([, group]) => group.events)) : null,
+      coreMs: time(cores),
+      packageMs: packages.length ? time(packages) : null,
+      counters: Object.fromEntries([...groups].map(([key, group]) => [key, group.events])),
+      recent: null,
+    },
+  };
+}
+
 export function hottestTemperature(snapshot: Snapshot): number | null {
   return snapshot.temperatures.length
     ? Math.max(...snapshot.temperatures.map((sensor) => sensor.celsius))
@@ -341,6 +505,7 @@ export async function collectSnapshot(
   procPath: string,
   sensorPath: string,
   diskPath: string | null = null,
+  cpuPath: string | null = null,
 ): Promise<Snapshot> {
   const unavailable: string[] = [];
   async function read<T>(name: string, operation: () => Promise<T>): Promise<T | null> {
@@ -355,6 +520,8 @@ export async function collectSnapshot(
   const statText = readFile(join(procPath, 'stat'), 'utf8');
   const pressure = (file: string) => async () =>
     parsePressure(await readFile(join(procPath, 'pressure', file), 'utf8'));
+  // One pass over the CPU tree serves both readings; each is reported unavailable on its own.
+  const cpuSysfs = cpuPath ? readCpuSysfs(cpuPath).catch(() => null) : null;
   const [
     cpu,
     memory,
@@ -368,6 +535,8 @@ export async function collectSnapshot(
     cpuPressure,
     memoryPressure,
     ioPressure,
+    cpuClock,
+    throttle,
   ] = await Promise.all([
     read('CPU usage', async () => {
       const before = parseCpu(await statText);
@@ -393,6 +562,23 @@ export async function collectSnapshot(
     read('CPU pressure', pressure('cpu')),
     read('Memory pressure', pressure('memory')),
     read('I/O pressure', pressure('io')),
+    // The per-CPU topology stays useful without a clock (it maps CPUs to core sensors), but a
+    // tree with no clock at all is still reported: never a made-up zero.
+    cpuSysfs
+      ? read('CPU clock', async () => {
+          const clock = (await cpuSysfs)?.clock;
+          if (!clock) throw new Error('No readable CPU sysfs tree.');
+          if (clock.averageMhz === null) unavailable.push('CPU clock');
+          return clock;
+        })
+      : Promise.resolve(null),
+    cpuSysfs
+      ? read('Thermal throttle counters', async () => {
+          const counters = (await cpuSysfs)?.throttle;
+          if (!counters) throw new Error('No readable thermal throttle counters.');
+          return counters;
+        })
+      : Promise.resolve(null),
   ]);
   return {
     capturedAt: new Date(),
@@ -419,5 +605,7 @@ export async function collectSnapshot(
             io: ioPressure,
           }
         : null,
+    cpuClock,
+    throttle,
   };
 }

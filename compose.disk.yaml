@@ -100,6 +100,14 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # CPU clock, topology and thermal throttle counters. The collector opens only allowlisted
+      # files in this tree, and nothing from it is published beyond the clock and the counts.
+      - type: bind
+        source: /sys/devices/system/cpu
+        target: /host-metrics/cpu
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ${CORETEMP_HOST_PATH:-/sys/devices/platform/coretemp.0/hwmon}
         target: /host-metrics/hwmon

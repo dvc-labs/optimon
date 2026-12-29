@@ -96,6 +96,21 @@ export function formatSpan(ms: number): string {
   return `${rest}${NBSP}min`;
 }
 
+/** A CPU clock in whole MHz with separators: "2,573 MHz", "800 MHz". */
+export function formatFrequency(mhz: number): string {
+  return `${formatCount(mhz)}${NBSP}MHz`;
+}
+
+/**
+ * A short duration, such as time spent throttled: whole milliseconds below a second ("350 ms"),
+ * seconds with one decimal below a minute ("1.4 s"), and the span format from there ("4 min").
+ */
+export function formatDuration(ms: number): string {
+  if (ms < 999.5) return `${formatCount(ms)}${NBSP}ms`;
+  if (ms < 59_950) return `${signed(oneDecimal.format(ms / 1000), ms)}${NBSP}s`;
+  return formatSpan(ms);
+}
+
 /** "every minute", "every 60 minutes"; see capitalise() for the start of a sentence. */
 export function everyMinutes(minutes: number): string {
   return minutes === 1 ? 'every minute' : `every ${plural(minutes, 'minute')}`;

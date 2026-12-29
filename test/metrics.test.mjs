@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -18,6 +18,8 @@ import {
   diskFromStatfs,
   readDisk,
   parsePressure,
+  readCpuSysfs,
+  CPU_SYSFS_LIMIT,
 } from '../dist/metrics.js';
 
 test('CPU sampling excludes double-counted guest counters and includes iowait in idle', () => {
@@ -74,17 +76,216 @@ test('coretemp sensors convert millidegrees and tolerate missing labels and inva
 });
 
 test('missing host mounts produce explicit unavailable metrics, never container fallbacks', async () => {
-  const snapshot = await collectSnapshot('/does-not-exist/proc', '/does-not-exist/hwmon');
+  const snapshot = await collectSnapshot(
+    '/does-not-exist/proc',
+    '/does-not-exist/hwmon',
+    null,
+    '/does-not-exist/cpu',
+  );
   assert.equal(snapshot.memory, null);
   assert.equal(snapshot.hostUptime, null);
   assert.equal(snapshot.cpuPercent, null);
   assert.equal(snapshot.load, null);
   assert.equal(snapshot.swap, null);
   assert.equal(snapshot.pressure, null);
-  assert.equal(snapshot.unavailable.length, 11);
-  for (const name of ['CPU pressure', 'Memory pressure', 'I/O pressure'])
+  assert.equal(snapshot.cpuClock, null);
+  assert.equal(snapshot.throttle, null);
+  assert.equal(snapshot.unavailable.length, 13);
+  for (const name of [
+    'CPU pressure',
+    'Memory pressure',
+    'I/O pressure',
+    'CPU clock',
+    'Thermal throttle counters',
+  ])
     assert.ok(snapshot.unavailable.includes(name), name);
   assert.ok(snapshot.botUptime >= 0);
+  // A collector without a CPU tree configured reads none and reports none missing.
+  const without = await collectSnapshot('/does-not-exist/proc', '/does-not-exist/hwmon');
+  assert.equal(without.cpuClock, null);
+  assert.equal(without.unavailable.length, 11);
+});
+
+/**
+ * A /sys/devices/system/cpu tree: { cpu0: { 'cpufreq/scaling_cur_freq': '2573000', ... } }. As in
+ * sysfs, cpuN/cpufreq is a link to cpufreq/policyN at the top of the tree.
+ */
+async function cpuTree(root, cpus) {
+  await mkdir(join(root, 'vulnerabilities'), { recursive: true });
+  await writeFile(join(root, 'vulnerabilities', 'meltdown'), 'Not affected\n');
+  for (const [cpu, files] of Object.entries(cpus)) {
+    const policy = join(root, 'cpufreq', `policy${cpu.slice(3)}`);
+    await mkdir(policy, { recursive: true });
+    await mkdir(join(root, cpu, 'topology'), { recursive: true });
+    await mkdir(join(root, cpu, 'thermal_throttle'), { recursive: true });
+    await symlink(`../cpufreq/policy${cpu.slice(3)}`, join(root, cpu, 'cpufreq'));
+    for (const [file, value] of Object.entries(files))
+      await writeFile(join(root, cpu, file), `${value}\n`);
+  }
+}
+const freq = (cur, min = 800000, max = 3300000) => ({
+  'cpufreq/scaling_cur_freq': cur,
+  'cpufreq/cpuinfo_min_freq': min,
+  'cpufreq/cpuinfo_max_freq': max,
+});
+const topology = (packageId, coreId) => ({
+  'topology/physical_package_id': packageId,
+  'topology/core_id': coreId,
+});
+const counters = (core, coreMs, pkg, packageMs) => ({
+  'thermal_throttle/core_throttle_count': core,
+  ...(coreMs === undefined ? {} : { 'thermal_throttle/core_throttle_total_time_ms': coreMs }),
+  ...(pkg === undefined ? {} : { 'thermal_throttle/package_throttle_count': pkg }),
+  ...(packageMs === undefined
+    ? {}
+    : { 'thermal_throttle/package_throttle_total_time_ms': packageMs }),
+});
+
+test('the CPU tree gives each online CPU its clock and core, and counts throttling per core and package', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'optimon-cpu-'));
+  try {
+    await cpuTree(root, {
+      cpu0: { ...freq(2573000), ...topology(0, 0), ...counters(2, 40, 1, 15) },
+      // A hyper-thread of core 0: the same core events, counted once. Its clock is garbled.
+      cpu1: { online: 1, ...freq('fast'), ...topology(0, 0), ...counters(2, 40, 1, 15) },
+      // Offline CPUs are skipped, whatever their files say.
+      cpu2: { online: 0, ...freq(9000000), ...topology(0, 4), ...counters(99, 99, 99, 99) },
+      // Ids sort as numbers, and a missing time file is unknown rather than zero.
+      cpu10: { online: 1, ...freq(800000), ...topology(0, 1), ...counters(5, undefined, 1) },
+    });
+    const { clock, throttle } = await readCpuSysfs(root);
+    assert.deepEqual(clock, {
+      perCpu: [
+        { id: 0, packageId: 0, coreId: 0, mhz: 2573 },
+        { id: 1, packageId: 0, coreId: 0, mhz: null },
+        { id: 10, packageId: 0, coreId: 1, mhz: 800 },
+      ],
+      averageMhz: 1687,
+      minMhz: 800,
+      maxMhz: 3300,
+    });
+    assert.deepEqual(throttle, {
+      coreEvents: 7,
+      packageEvents: 1,
+      coreMs: 40,
+      packageMs: 15,
+      counters: { 'core 0/0': 2, 'package 0': 1, 'core 0/1': 5 },
+      recent: null,
+    });
+    // collectSnapshot reports both, and nothing missing from this tree.
+    const snapshot = await collectSnapshot(
+      join(root, 'no-proc'),
+      join(root, 'no-hwmon'),
+      null,
+      root,
+    );
+    assert.deepEqual(snapshot.cpuClock, clock);
+    assert.deepEqual(snapshot.throttle, throttle);
+    assert.ok(!snapshot.unavailable.includes('CPU clock'));
+    assert.ok(!snapshot.unavailable.includes('Thermal throttle counters'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a CPU tree without a clock or throttle counters reports them unavailable, never zero', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'optimon-cpu-vm-'));
+  try {
+    // A virtual machine: topology, but no cpufreq and no thermal_throttle files.
+    await cpuTree(root, { cpu0: topology(0, 0), cpu1: topology(0, 1) });
+    const vm = await collectSnapshot(join(root, 'no-proc'), join(root, 'no-hwmon'), null, root);
+    assert.deepEqual(vm.cpuClock, {
+      perCpu: [
+        { id: 0, packageId: 0, coreId: 0, mhz: null },
+        { id: 1, packageId: 0, coreId: 1, mhz: null },
+      ],
+      averageMhz: null,
+      minMhz: null,
+      maxMhz: null,
+    });
+    assert.equal(vm.throttle, null);
+    assert.ok(vm.unavailable.includes('CPU clock'));
+    assert.ok(vm.unavailable.includes('Thermal throttle counters'));
+    // The image's empty placeholder, where no tree was bound, is no reading at all.
+    const empty = join(root, 'placeholder');
+    await mkdir(empty);
+    await assert.rejects(readCpuSysfs(empty), /No online CPUs/);
+    const unbound = await collectSnapshot(
+      join(root, 'no-proc'),
+      join(root, 'no-hwmon'),
+      null,
+      empty,
+    );
+    assert.equal(unbound.cpuClock, null);
+    assert.equal(unbound.throttle, null);
+    assert.ok(unbound.unavailable.includes('CPU clock'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('garbled CPU files are unknown, an inverted hardware range is dropped and older CPUs have no package counter', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'optimon-cpu-bad-'));
+  try {
+    await cpuTree(root, {
+      cpu0: { ...freq(0, 3300000, 800000), ...topology('x', -1), ...counters(3) },
+      cpu1: {
+        ...freq(-5, 3300000, 800000),
+        ...topology(0, 1),
+        'thermal_throttle/core_throttle_count': 'lots',
+      },
+      cpu2: {
+        ...freq('99999999999999999', 3300000, 800000),
+        ...topology(0, 2),
+        ...counters(1, 10),
+      },
+      // Surrounding white space is fine; a value above 100 GHz is not a clock.
+      cpu3: { ...freq(100000001, 3300000, 800000), ...topology(0, 3), ...counters(' 4') },
+    });
+    const { clock, throttle } = await readCpuSysfs(root);
+    assert.deepEqual(
+      clock.perCpu.map((cpu) => cpu.mhz),
+      [null, null, null, null],
+    );
+    assert.equal(clock.averageMhz, null);
+    assert.equal(clock.minMhz, null, 'a minimum above the maximum is no range');
+    assert.equal(clock.maxMhz, null);
+    assert.deepEqual(clock.perCpu[0], { id: 0, packageId: null, coreId: null, mhz: null });
+    // Without a package counter there are no package events: not zero, unknown.
+    assert.equal(throttle.packageEvents, null);
+    assert.equal(throttle.packageMs, null);
+    assert.equal(throttle.coreEvents, 3 + 1 + 4);
+    assert.equal(throttle.coreMs, 10);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the CPU tree is read for at most 128 logical CPUs, in numeric order', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'optimon-cpu-many-'));
+  try {
+    await cpuTree(
+      root,
+      Object.fromEntries(
+        Array.from({ length: CPU_SYSFS_LIMIT + 2 }, (_, id) => [
+          `cpu${id}`,
+          { ...freq(1000000 + id * 1000), ...topology(0, id) },
+        ]),
+      ),
+    );
+    await mkdir(join(root, 'cpu4096'));
+    const { clock } = await readCpuSysfs(root);
+    assert.equal(CPU_SYSFS_LIMIT, 128);
+    assert.equal(clock.perCpu.length, 128);
+    assert.deepEqual(
+      clock.perCpu.slice(0, 3).map((cpu) => cpu.id),
+      [0, 1, 2],
+    );
+    assert.equal(clock.perCpu.at(-1).id, 127);
+    assert.equal(clock.perCpu.at(-1).mhz, 1127);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 const PSI = {

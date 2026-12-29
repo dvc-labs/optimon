@@ -2,6 +2,11 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 /** Discord snapshot posts run on this fixed interval. */
 export const REPORT_INTERVAL_MINUTES = 60;
+/**
+ * Where Compose binds the host's /sys/devices/system/cpu, read-only. It has no setting of its
+ * own: a bot started on the host itself (HOST_PROC_PATH=/proc) reads the host's own tree.
+ */
+export const HOST_CPU_PATH = '/host-metrics/cpu';
 
 export interface Config {
   token: string;
@@ -17,6 +22,8 @@ export interface Config {
   auditRetentionDays: number;
   procPath: string;
   sensorPath: string;
+  /** The CPU sysfs tree: clock, topology and thermal throttle counters. */
+  cpuPath: string;
   historyFile: string;
   databaseFile: string;
   heartbeatUrl: string | null;
@@ -139,6 +146,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     auditRetentionDays: Number(retention),
     procPath,
     sensorPath,
+    cpuPath: resolve(procPath) === '/proc' ? '/sys/devices/system/cpu' : HOST_CPU_PATH,
     historyFile,
     databaseFile,
     heartbeatUrl,

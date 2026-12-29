@@ -8,11 +8,14 @@ import {
   SPARK_WIDTH,
   WINDOWS,
   availableWindows,
+  clockSentence,
   coverageSentence,
+  cpuRows,
   defaultWindow,
   describeAge,
   describeMachine,
   formatBytes,
+  formatFrequency,
   formatLoad,
   formatPercent,
   formatSize,
@@ -43,6 +46,7 @@ import {
   visibleGaps,
   summarySentence,
   temperatureBar,
+  throttleSentence,
   timeTicks,
   valueScale,
   viewStateHash,
@@ -258,7 +262,7 @@ function renderLive() {
   const reading = hottestReading(data);
   const states = readingStates(data);
   for (const [row, hot] of [
-    ['row-cpu', states.cpu],
+    ['row-cpu', states.cpu || states.throttled],
     ['row-memory', states.memory || states.memoryStall],
     ['row-temperature', states.temperature],
     ['row-stall', states.memoryStall],
@@ -268,7 +272,12 @@ function renderLive() {
 
   setValue('cpu-value', now.cpuPercent === null ? null : percentValue(now.cpuPercent));
   setBar('cpu-bar', now.cpuPercent);
-  setText('cpu-context', states.cpu ? [cpus, 'working hard'].filter(Boolean).join(' · ') : cpus);
+  setText(
+    'cpu-context',
+    [cpus, states.cpu ? 'working hard' : null, states.throttled ? 'throttled lately' : null]
+      .filter(Boolean)
+      .join(' · '),
+  );
 
   const memory = now.memory;
   setSize('memory', memory?.used);
@@ -357,15 +366,37 @@ function renderLive() {
       ? `I/O wait ${percent(details.iowaitPercent)}. Steal ${percent(details.stealPercent)}. One-second readings, not interval averages.`
       : 'CPU detail was not reported.',
   );
+  setText('cpu-clock-note', clockSentence(data));
+  const throttle = throttleSentence(data);
+  setText('cpu-throttle-note', throttle.text);
+  $('cpu-throttle-note').dataset.hot = String(throttle.hot);
+  // One row per logical CPU, with its core's temperature where the topology names the core.
   const coreRows = $('cpu-core-rows');
   coreRows.replaceChildren();
-  for (const core of details?.perCore ?? []) {
+  for (const cpu of cpuRows(data)) {
     const row = document.createElement('tr');
-    const name = document.createElement('td');
-    name.textContent = `Core ${core.id}`;
-    const value = document.createElement('td');
-    value.textContent = percent(core.percent);
-    row.append(name, value);
+    row.dataset.hot = String(cpu.hot);
+    const name = document.createElement('th');
+    name.scope = 'row';
+    name.textContent = `CPU ${cpu.id}`;
+    // A dash for what the machine did not report, as in the pressure table.
+    const cells = [
+      cpu.percent === null ? '–' : formatPercent(cpu.percent),
+      cpu.mhz === null ? '–' : formatFrequency(cpu.mhz),
+      cpu.celsius === null ? '–' : formatTemperature(cpu.celsius),
+    ].map((text) => {
+      const cell = document.createElement('td');
+      cell.textContent = text;
+      return cell;
+    });
+    // The warning colour is never the only signal; the Temperatures section flags it visibly.
+    if (cpu.hot) {
+      const flag = document.createElement('span');
+      flag.className = 'sr-only';
+      flag.textContent = ', above warning';
+      cells[2].append(flag);
+    }
+    row.append(name, ...cells);
     coreRows.append(row);
   }
   const tasks =

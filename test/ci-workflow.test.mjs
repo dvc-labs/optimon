@@ -236,43 +236,51 @@ test('Dependabot groups every ecosystem and waits out a cooldown', () => {
       assert.deepEqual(group['update-types'].sort(), ['minor', 'patch']);
 });
 
-test('the startup check mounts every host /proc file of both Compose files read-only, as the image expects', async () => {
-  const procBinds = async (name) =>
+test('the startup check mounts every host /proc file and the CPU sysfs tree of both Compose files read-only, as the image expects', async () => {
+  // /proc files keep their path under /host-metrics; the CPU tree is the only /sys bind besides
+  // the coretemp directory, whose source is configurable.
+  const targets = { '/sys/devices/system/cpu': '/host-metrics/cpu' };
+  const hostBinds = async (name) =>
     parse(await read(name))
-      .services.optiplex.volumes.filter((volume) => String(volume.source).startsWith('/proc/'))
+      .services.optiplex.volumes.filter((volume) =>
+        /^\/(proc|sys\/devices\/system)\//.test(volume.source),
+      )
       .map((volume) => {
         assert.equal(volume.type, 'bind');
         assert.equal(volume.read_only, true, `${name}: ${volume.source} must be read-only`);
         assert.equal(volume.bind?.create_host_path, false, `${name}: ${volume.source}`);
-        assert.equal(volume.target, `/host-metrics${volume.source}`);
-        return volume.source;
+        assert.equal(volume.target, targets[volume.source] ?? `/host-metrics${volume.source}`);
+        return `${volume.source} -> ${volume.target}`;
       });
-  const compose = await procBinds('compose.yaml');
-  assert.deepEqual(await procBinds('compose.disk.yaml'), compose);
+  const compose = await hostBinds('compose.yaml');
+  assert.deepEqual(await hostBinds('compose.disk.yaml'), compose);
   for (const file of ['cpu', 'memory', 'io'])
-    assert.ok(compose.includes(`/proc/pressure/${file}`), `pressure stall: ${file}`);
+    assert.ok(
+      compose.includes(`/proc/pressure/${file} -> /host-metrics/proc/pressure/${file}`),
+      `pressure stall: ${file}`,
+    );
+  assert.ok(compose.includes('/sys/devices/system/cpu -> /host-metrics/cpu'), 'CPU sysfs tree');
   const { run } = stepNamed(
     verify,
     'Verify real monitor startup without Discord or internet connectivity',
   );
   const loop = /for resource in ([\w ]+); do/.exec(run)[1].split(' ');
   const mounted = [...run.matchAll(/source=([^,\s"]+),target=([^,\s"]+),readonly/g)].flatMap(
-    ([, source, target]) => {
-      assert.equal(target, `/host-metrics${source}`);
-      return source.includes('$resource')
-        ? loop.map((name) => source.replace('$resource', name))
-        : [source];
-    },
+    ([, source, target]) =>
+      source.includes('$resource')
+        ? loop.map((name) => `${source} -> ${target}`.replaceAll('$resource', name))
+        : [`${source} -> ${target}`],
   );
   assert.deepEqual(mounted.sort(), [...compose].sort());
   assert.match(run, /--read-only --cap-drop ALL/);
+  for (const name of ['PRESSURE_EXPECTED', 'CPU_CLOCK_EXPECTED', 'THROTTLE_EXPECTED'])
+    assert.match(run, new RegExp(`--env "${name}=\\$`), name);
   // A read-only root filesystem needs each mount point to exist in the image already.
   const dockerfile = await read('Dockerfile');
-  for (const source of compose)
-    assert.ok(
-      dockerfile.includes(`/host-metrics${source}`),
-      `Dockerfile placeholder for ${source}`,
-    );
+  for (const bind of compose) {
+    const target = bind.split(' -> ')[1];
+    assert.ok(dockerfile.includes(target), `Dockerfile placeholder for ${target}`);
+  }
 });
 
 test('the dashboard container fixture uses the package version, not a stale literal', () => {

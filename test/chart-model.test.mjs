@@ -15,7 +15,9 @@ const {
   SPARK_HEIGHT,
   SPARK_WIDTH,
   availableWindows,
+  clockSentence,
   coverageSentence,
+  cpuRows,
   sampleCountSentence,
   seriesStart,
   defaultWindow,
@@ -46,6 +48,7 @@ const {
   statusChip,
   summarySentence,
   temperatureBar,
+  throttleSentence,
   timeTicks,
   valueScale,
   viewStateHash,
@@ -530,10 +533,11 @@ test('status verdicts do not call missing core readings quiet, and alarms keep p
     memory: false,
     memoryStall: false,
     temperature: true,
+    throttled: false,
   });
   assert.deepEqual(
     readingStates({ ...data, live: { ...data.live, cpuPercent: 80, memory: { percent: 90 } } }),
-    { cpu: true, memory: true, memoryStall: false, temperature: false },
+    { cpu: true, memory: true, memoryStall: false, temperature: false, throttled: false },
   );
   // Stalled work: every running task waiting for memory over the last minute, from 5%. It
   // outranks a full but quiet memory, and the temperature alarm keeps the top spot.
@@ -591,6 +595,129 @@ test('pressure stall rows show every line the machine reported, and never a CPU 
   data.live.pressure.memory.full = null;
   assert.equal(pressureRows(data)[2].hot, false);
   assert.deepEqual(pressureRows(data)[2].values, [null, null, null]);
+});
+
+/** Live data with per-CPU busy, the CPU tree and coretemp sensors. */
+function cpuData({ perCpu, temperatures, busy = [], ...live } = {}) {
+  return {
+    thermalWarnC: 80,
+    thermalRecoverC: 75,
+    live: {
+      cpuDetails: { perCore: busy.map((percent, id) => ({ id, percent })) },
+      cpuClock: perCpu && { perCpu, averageMhz: 2000, minMhz: 800, maxMhz: 3300 },
+      temperatures: temperatures ?? [],
+      ...live,
+    },
+  };
+}
+
+test('each logical CPU gets the temperature of its own core, through the topology, or none', () => {
+  const sensors = [
+    { label: 'Package id 0', celsius: 40 },
+    { label: 'Core 0', celsius: 38 },
+    { label: 'Core 1', celsius: 81 },
+    { label: 'Core 4', celsius: 36 },
+  ];
+  // Two hyper-threads per core, and core ids with a gap: cpu3 is not "Core 3".
+  const perCpu = [0, 0, 1, 4].map((coreId, id) => ({ id, packageId: 0, coreId, mhz: 2000 + id }));
+  const rows = cpuRows(cpuData({ perCpu, temperatures: sensors, busy: [1, 2, 0, null] }));
+  assert.deepEqual(rows, [
+    { id: 0, percent: 1, mhz: 2000, celsius: 38, hot: false },
+    { id: 1, percent: 2, mhz: 2001, celsius: 38, hot: false },
+    { id: 2, percent: 0, mhz: 2002, celsius: 81, hot: true },
+    { id: 3, percent: null, mhz: 2003, celsius: 36, hot: false },
+  ]);
+  // Two packages each have a "Core 0": no sensor can be matched to a CPU with certainty.
+  const twoPackages = perCpu.map((cpu, id) => ({ ...cpu, packageId: id < 2 ? 0 : 1 }));
+  const doubled = [
+    ...sensors,
+    { label: 'Package id 1', celsius: 41 },
+    { label: 'Core 0', celsius: 39 },
+  ];
+  assert.ok(
+    cpuRows(cpuData({ perCpu: twoPackages, temperatures: doubled })).every(
+      (row) => row.celsius === null,
+    ),
+  );
+  // Even a lone sensor label is no match without one known package.
+  const unknown = perCpu.map((cpu) => ({ ...cpu, packageId: null, coreId: null }));
+  assert.ok(
+    cpuRows(cpuData({ perCpu: unknown, temperatures: sensors })).every(
+      (row) => row.celsius === null,
+    ),
+  );
+  // An older export without the CPU tree: busy only, never a guessed "Core N".
+  assert.deepEqual(cpuRows(cpuData({ temperatures: sensors, busy: [5] })), [
+    { id: 0, percent: 5, mhz: null, celsius: null, hot: false },
+  ]);
+  // A CPU the tree lists but /proc/stat does not, and the other way round, both get a row.
+  assert.deepEqual(
+    cpuRows(cpuData({ perCpu: [{ id: 1, packageId: 0, coreId: 1, mhz: 900 }], busy: [3] })).map(
+      (row) => [row.id, row.percent, row.mhz],
+    ),
+    [
+      [0, 3, null],
+      [1, null, 900],
+    ],
+  );
+});
+
+test('the clock and throttling read as plain sentences, and only recent throttling is flagged', () => {
+  const clock = (cpuClock) => clockSentence({ live: { cpuClock } });
+  assert.equal(
+    clock({ perCpu: [], averageMhz: 2573, minMhz: 800, maxMhz: 3300 }),
+    `Clock 2,573${NBSP}MHz on average, a recent estimate that moves with the load. Hardware range 800–${WJ}3,300${NBSP}MHz.`,
+  );
+  assert.equal(
+    clock({ perCpu: [], averageMhz: 2573, minMhz: null, maxMhz: 3300 }),
+    `Clock 2,573${NBSP}MHz on average, a recent estimate that moves with the load.`,
+  );
+  assert.equal(clock({ perCpu: [], averageMhz: null }), 'The CPU clock was not reported.');
+  assert.equal(clock(undefined), 'The CPU clock was not reported.');
+  const counts = (throttle) => throttleSentence({ live: { throttle } });
+  const since = { coreEvents: 3, packageEvents: 1, coreMs: 1400, packageMs: 350 };
+  assert.deepEqual(counts(null), { text: 'Thermal throttling was not reported.', hot: false });
+  assert.deepEqual(counts({ ...since, coreEvents: 0, packageEvents: 0, recent: null }), {
+    text: 'Thermal throttling: none since boot.',
+    hot: false,
+  });
+  assert.deepEqual(counts({ ...since, recent: { coreEvents: 0, packageEvents: 0, minutes: 60 } }), {
+    text: `Thermal throttling: 3 core events (1.4${NBSP}s) and 1 package event (350${NBSP}ms) since boot; none in the last hour.`,
+    hot: false,
+  });
+  assert.deepEqual(
+    counts({ ...since, recent: { coreEvents: 0, packageEvents: 0, minutes: 12 } }).text,
+    `Thermal throttling: 3 core events (1.4${NBSP}s) and 1 package event (350${NBSP}ms) since boot; none in the last 12${NBSP}min.`,
+  );
+  assert.deepEqual(counts({ ...since, recent: { coreEvents: 2, packageEvents: 1, minutes: 60 } }), {
+    text: `Thermal throttling in the last hour: 2 core events and 1 package event. Since boot: 3 core events (1.4${NBSP}s) and 1 package event (350${NBSP}ms).`,
+    hot: true,
+  });
+  // The monitor has not watched yet, or the CPU has no package counter.
+  assert.equal(
+    counts({ ...since, recent: { coreEvents: 0, packageEvents: 0, minutes: 0 } }).text,
+    `Thermal throttling: 3 core events (1.4${NBSP}s) and 1 package event (350${NBSP}ms) since boot.`,
+  );
+  assert.equal(
+    counts({ coreEvents: 2, packageEvents: null, coreMs: null, packageMs: null, recent: null })
+      .text,
+    'Thermal throttling: 2 core events since boot.',
+  );
+  const live = { cpuPercent: 5, memory: { percent: 20 }, temperatures: [] };
+  const throttled = (recent) => ({
+    thermalWarnC: 80,
+    live: { ...live, throttle: { ...since, recent } },
+  });
+  assert.equal(
+    readingStates(throttled({ coreEvents: 0, packageEvents: 1, minutes: 60 })).throttled,
+    true,
+  );
+  assert.equal(
+    readingStates(throttled({ coreEvents: 0, packageEvents: 0, minutes: 60 })).throttled,
+    false,
+  );
+  assert.equal(readingStates(throttled(null)).throttled, false);
+  assert.equal(readingStates({ thermalWarnC: 80, live }).throttled, false);
 });
 
 test('numbers follow one en-GB convention whatever the browser language', () => {

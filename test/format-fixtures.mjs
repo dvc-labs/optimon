@@ -83,6 +83,24 @@ export const SHARED_FORMATS = {
     [[0, 'runnable task'], '0 runnable tasks'],
     [[24944, 'reading'], '24,944 readings'],
   ],
+  // Whole MHz with separators.
+  formatFrequency: [
+    [[800], `800${NBSP}MHz`],
+    [[2573], `2,573${NBSP}MHz`],
+    [[3300], `3,300${NBSP}MHz`],
+  ],
+  // Milliseconds below a second, seconds with one decimal below a minute, then the span format.
+  formatDuration: [
+    [[0], `0${NBSP}ms`],
+    [[350], `350${NBSP}ms`],
+    [[999.4], `999${NBSP}ms`],
+    [[999.5], `1.0${NBSP}s`],
+    [[1400], `1.4${NBSP}s`],
+    [[59_940], `59.9${NBSP}s`],
+    [[59_950], `1${NBSP}min`],
+    [[4 * MINUTE], `4${NBSP}min`],
+    [[HOUR + 5 * MINUTE], `1${NBSP}h 5${NBSP}min`],
+  ],
   // Rounded once, to the nearest minute; minutes are dropped after a day; days are not grouped.
   formatSpan: [
     [[MINUTE], `1${NBSP}min`],
