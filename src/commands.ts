@@ -16,6 +16,7 @@ import {
   cooldownEmbed,
   deniedEmbed,
   diagnosticsEmbed,
+  digestEmbed,
   helpEmbed,
   historyEmbed,
   outagesEmbed,
@@ -28,6 +29,7 @@ import {
   uptimeEmbed,
   vibeEmbed,
 } from './embeds.js';
+import { lastWeekWindow } from './digest.js';
 import type { MetricsCache } from './monitoring.js';
 import type { BotReporter, ChannelAccess } from './reporter.js';
 import type { TelemetryStatus } from './telemetry.js';
@@ -54,6 +56,7 @@ export const OWNER_PREFIX = 'Owner only · ';
 const OWNER_COMMANDS = [
   ['diagnostics', `${OWNER_PREFIX}Bot resources, storage, delivery and Discord session status.`],
   ['snapshot', `${OWNER_PREFIX}Post a host snapshot to the report channel now.`],
+  ['digest', `${OWNER_PREFIX}Preview the weekly digest for last week.`],
   ['pause', `${OWNER_PREFIX}Pause scheduled reports; sampling and alerts continue.`],
   ['resume', `${OWNER_PREFIX}Resume scheduled reports at their usual cadence.`],
   ['audit', `${OWNER_PREFIX}Recent command records with users and outcomes.`],
@@ -172,7 +175,7 @@ export interface CommandContext {
   manualCooldown: Cooldown;
   gatewayPing: () => number;
   historyStorage: { status(): TelemetryStatus };
-  archive: Pick<HistoryReader, 'summary' | 'compare' | 'availability'> &
+  archive: Pick<HistoryReader, 'summary' | 'compare' | 'availability' | 'digest'> &
     Pick<TelemetryStore, 'recentCommands'>;
   heartbeatStatus: () => ExternalHeartbeatStatus;
   exportStatus?: () => ExportStatus | null;
@@ -252,6 +255,9 @@ export async function handleCommand(
       );
     case 'vibe':
       return edit(vibeEmbed(await cache.getSnapshot(), config));
+    case 'digest':
+      // The same embed the Monday post uses, for the last complete week, as a private reply.
+      return edit(digestEmbed(await context.archive.digest(lastWeekWindow(Date.now())), config));
     case 'audit':
       return edit(
         auditEmbed(context.archive.recentCommands(interaction.options.getInteger('limit') ?? 10)),

@@ -1,6 +1,7 @@
 import { Worker } from 'node:worker_threads';
 import type { PublicHistory } from './dashboard-data.js';
 import type { MonitoringAvailability } from './availability.js';
+import { isDigestWindow, type DigestWindow, type WeeklyDigest } from './digest.js';
 import {
   EXPORT_TIMEOUT_MS,
   HISTORY_WINDOWS,
@@ -15,6 +16,7 @@ interface QueryMessage {
   kind: QueryKind;
   minutes: number;
   now: number;
+  window?: DigestWindow;
 }
 interface Pending {
   key: string;
@@ -32,9 +34,10 @@ function namedError(name: string): Error {
 }
 
 /**
- * One lazy read-only worker; twelve command queries plus one coalesced public export. The export
- * has its own budget: when it runs out, only the export fails, and users' queries queued behind it
- * run again on a replacement worker with fresh deadlines.
+ * One lazy read-only worker; twelve command queries, availability, one weekly digest and one
+ * coalesced public export. The export has its own budget: when it runs out, only the export
+ * fails, and users' queries queued behind it run again on a replacement worker with fresh
+ * deadlines.
  */
 export class ArchiveReader implements HistoryReader {
   private worker: Worker | null = null;
@@ -60,16 +63,31 @@ export class ArchiveReader implements HistoryReader {
   availability(): Promise<MonitoringAvailability> {
     return this.request('availability', 0) as Promise<MonitoringAvailability>;
   }
-  private request(kind: QueryKind, minutes: number): Promise<QueryResult> {
+  /** The weekly digest; one cache entry at a time, for the most recently asked week. */
+  digest(window: DigestWindow): Promise<WeeklyDigest> {
+    if (!isDigestWindow(window)) return Promise.reject(namedError('UnsupportedHistoryWindow'));
+    const { baselineFrom, previousFrom, from, to } = window;
+    return this.request('digest', 0, {
+      baselineFrom,
+      previousFrom,
+      from,
+      to,
+    }) as Promise<WeeklyDigest>;
+  }
+  private request(kind: QueryKind, minutes: number, window?: DigestWindow): Promise<QueryResult> {
     if (this.stopping) return Promise.reject(namedError('ArchiveReaderClosed'));
+    // Only the digest carries a window, and it always does.
     if (
-      kind === 'dashboard' || kind === 'availability'
+      (kind === 'digest') !== (window !== undefined) ||
+      (kind === 'dashboard' || kind === 'availability' || kind === 'digest'
         ? minutes !== 0
-        : !(HISTORY_WINDOWS as readonly number[]).includes(minutes)
+        : !(HISTORY_WINDOWS as readonly number[]).includes(minutes))
     )
       return Promise.reject(namedError('UnsupportedHistoryWindow'));
     const now = this.now();
-    const key = `${kind}:${minutes}`;
+    const key = window
+      ? `${kind}:${window.baselineFrom}:${window.previousFrom}:${window.from}:${window.to}`
+      : `${kind}:${minutes}`;
     const cached = this.cache.get(key);
     if (cached && now >= cached.at && now - cached.at < QUERY_CACHE_MS)
       return Promise.resolve(structuredClone(cached.result));
@@ -82,7 +100,9 @@ export class ArchiveReader implements HistoryReader {
       reject = no;
     });
     const id = ++this.sequence;
-    const message = { id, kind, minutes, now };
+    const message: QueryMessage = window
+      ? { id, kind, minutes, now, window }
+      : { id, kind, minutes, now };
     // A query queued behind the export starts its own deadline when the export settles.
     const waiting = kind !== 'dashboard' && this.exporting();
     const request: Pending = {
@@ -183,6 +203,10 @@ export class ArchiveReader implements HistoryReader {
         if (request.timer) clearTimeout(request.timer);
         this.pending.delete(message.id);
         if (message.result) {
+          // A new digest week replaces the last one, so the cache stays bounded.
+          if (request.message.kind === 'digest')
+            for (const key of this.cache.keys())
+              if (key.startsWith('digest:')) this.cache.delete(key);
           this.cache.set(request.key, { at: request.requestedAt, result: message.result });
           request.resolve(message.result);
         } else request.reject(Object.assign(namedError('ArchiveQueryFailed'), message.error));

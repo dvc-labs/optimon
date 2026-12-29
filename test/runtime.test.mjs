@@ -7,6 +7,14 @@ import { DiscordConnection } from '../dist/discord-connection.js';
 import { TelemetryStore } from '../dist/telemetry.js';
 import { querySummary, queryComparison } from '../dist/history-query.js';
 import { queryAvailability } from '../dist/availability.js';
+import {
+  digestWeekKey,
+  digestWindow,
+  nextDigestAt,
+  queryDigest,
+  weekStart,
+} from '../dist/digest.js';
+import { VERSION } from '../dist/version.js';
 import { config, ownerId, snapshot, throttle } from './fixtures.mjs';
 
 function deferred() {
@@ -18,7 +26,7 @@ function deferred() {
 }
 
 async function fixture(t, overrides = {}) {
-  let now = Date.now();
+  let now = overrides.now ?? Date.now();
   let elapsed = 0;
   let temperature = 31;
   const events = [];
@@ -59,6 +67,7 @@ async function fixture(t, overrides = {}) {
     summary: async (minutes) => querySummary(telemetry.db, minutes, now),
     compare: async (minutes) => queryComparison(telemetry.db, minutes, now),
     availability: async () => queryAvailability(telemetry.db, now),
+    digest: async (window) => queryDigest(telemetry.db, window, now),
     close: async () => {},
   };
   overrides.seed?.(telemetry, now);
@@ -441,7 +450,8 @@ test('sampling starts before Discord setup; ready wiring registers and posts onl
   assert.equal(f.sent[0].title, 'Optimon is online');
   assert.deepEqual(
     f.jobs.map((job) => job.interval),
-    [60_000, 60 * 60_000],
+    [60_000, 60 * 60_000, 60_000],
+    'samples, hourly reports and the weekly digest check',
   );
   f.advance();
   await f.jobs[0].task();
@@ -477,10 +487,17 @@ test('thermal send failures have dedicated logs and diagnostic counters and retr
     false,
   );
   assert.ok(!JSON.stringify(f.logs).includes('fixture-private-token-or-endpoint'));
+  const alertLog = () =>
+    JSON.parse(
+      f.telemetry.db.prepare("SELECT value FROM metadata WHERE key='alert_log'").get()?.value ??
+        '[]',
+    );
+  assert.deepEqual(alertLog(), [], 'an alert that did not go out is not logged');
   rejectThermal = false;
   f.advance();
   await f.jobs[0].task();
   assert.equal(f.runtime.thermal.active, true);
+  assert.deepEqual(alertLog(), [[f.now(), 'thermal', 'hot']], 'the weekly digest counts it');
   f.temperature(70);
   f.advance();
   await f.jobs[0].task();
@@ -586,6 +603,11 @@ test('shutdown stops scheduling immediately, drains in-flight delivery, then flu
     f.events.push('flush');
     flush();
   };
+  const marker = f.telemetry.recordCleanStop.bind(f.telemetry);
+  f.telemetry.recordCleanStop = (...args) => {
+    f.events.push('marker');
+    marker(...args);
+  };
   const close = f.telemetry.close.bind(f.telemetry);
   f.telemetry.close = () => {
     f.events.push('close');
@@ -601,9 +623,18 @@ test('shutdown stops scheduling immediately, drains in-flight delivery, then flu
   assert.equal(await f.runtime.dispatch(f.interaction('stats')), false);
   gate.resolve();
   await Promise.all([pending, stopped]);
-  assert.deepEqual(f.events.slice(-5), ['send-done', 'reader-close', 'flush', 'close', 'destroy']);
+  // The clean-stop marker is the last write: after the final flush, before the archive closes.
+  assert.deepEqual(f.events.slice(-6), [
+    'send-done',
+    'reader-close',
+    'flush',
+    'marker',
+    'close',
+    'destroy',
+  ]);
   await f.runtime.stop();
   assert.equal(f.events.filter((event) => event === 'close').length, 1);
+  assert.equal(f.events.filter((event) => event === 'marker').length, 1);
 });
 
 test('shutdown during collection drains it without writing or sending after storage closes', async (t) => {
@@ -688,7 +719,7 @@ test('application mismatch and failed registration leave sampling running and se
   mismatch.gateway.applicationId = () => '888888888888888888';
   await mismatch.runtime.start();
   await assert.rejects(mismatch.runtime.discordReady(), { name: 'ApplicationIdMismatch' });
-  assert.equal(mismatch.jobs.length, 2);
+  assert.equal(mismatch.jobs.length, 3);
   assert.equal(mismatch.telemetry.status().metricCount, 1);
   assert.equal(mismatch.sent.length, 0);
   assert.equal(mismatch.runtime.ready, false);
@@ -1015,4 +1046,182 @@ test('audit cleanup follows elapsed time, so a wall-clock step back does not pos
   f.advance();
   await f.jobs[0].task();
   assert.equal(attempts, 2, 'a step forward does not make it run early either');
+});
+
+test('a stop after a fatal error leaves no clean-stop marker, and a failed marker write is logged', async (t) => {
+  const fatal = await fixture(t);
+  await boot(fatal);
+  const marked = [];
+  fatal.telemetry.recordCleanStop = (...args) => marked.push(args);
+  await fatal.runtime.stop({ clean: false });
+  assert.deepEqual(marked, []);
+  const failing = await fixture(t);
+  await boot(failing);
+  failing.telemetry.recordCleanStop = () => {
+    throw Object.assign(new Error('fixture-disk-detail'), { name: 'SqliteError' });
+  };
+  await failing.runtime.stop();
+  assert.ok(failing.logs.some((entry) => entry.event === 'clean_stop_record_failed'));
+  assert.ok(!JSON.stringify(failing.logs).includes('fixture-disk-detail'));
+  assert.equal(failing.events.at(-1), 'destroy', 'shutdown still closes and disconnects');
+});
+
+test('the startup notice reports an update after a clean stop, or a run that did not stop cleanly', async (t) => {
+  const updated = await fixture(t, {
+    seed: (telemetry, now) => {
+      telemetry.recordMetrics([{ at: now - 60_000, cpu: 5, memory: 10, temperature: 31 }]);
+      telemetry.beginRun('0.0.1', now - 3600_000);
+      telemetry.recordCleanStop('0.0.1', now - 30_000);
+    },
+  });
+  await boot(updated);
+  assert.equal(updated.sent[0].title, `Updated to v${VERSION}`);
+  assert.match(updated.sent[0].description, /Updated from \*\*v0\.0\.1\*\* to /);
+  assert.match(updated.sent[0].description, /stopped cleanly less than a minute before this start/);
+  // This start consumed the marker and recorded its own version.
+  assert.deepEqual(updated.telemetry.beginRun(VERSION), { version: VERSION, cleanStopAt: null });
+  const crashed = await fixture(t, {
+    seed: (telemetry, now) => {
+      telemetry.recordMetrics([{ at: now - 60_000, cpu: 5, memory: 10, temperature: 31 }]);
+      telemetry.beginRun(VERSION, now - 3600_000);
+    },
+  });
+  await boot(crashed);
+  assert.equal(crashed.sent[0].title, 'Monitor restarted');
+  assert.match(crashed.sent[0].description, /\*\*The previous monitor did not stop cleanly\*\*/);
+  // An archive the run cannot read the marker from still starts, without a claim either way.
+  const unreadable = await fixture(t, {
+    seed: (telemetry, now) => {
+      telemetry.recordMetrics([{ at: now - 60_000, cpu: 5, memory: 10, temperature: 31 }]);
+      telemetry.beginRun = () => {
+        throw Object.assign(new Error('fixture'), { name: 'SqliteError' });
+      };
+    },
+  });
+  await boot(unreadable);
+  assert.equal(unreadable.sent[0].title, 'Monitor restarted');
+  assert.doesNotMatch(unreadable.sent[0].description, /cleanly/);
+  assert.ok(unreadable.logs.some((entry) => entry.event === 'previous_run_read_failed'));
+});
+
+/** Monday 09:00 local time after the fixture Saturday, and the digest week that ends then. */
+const DIGEST_DUE = nextDigestAt(Date.parse('2026-10-24T12:00:00Z'));
+const DIGEST_WEEK = digestWeekKey(digestWindow(weekStart(DIGEST_DUE)));
+const digests = (f) => f.sent.filter((embed) => embed.title.startsWith('Weekly digest'));
+
+test('the weekly digest posts once at Monday 09:00 and is never posted twice for a week', async (t) => {
+  const f = await fixture(t, { now: DIGEST_DUE - 60_000 });
+  await boot(f);
+  const check = f.jobs[2];
+  assert.equal(check.interval, 60_000);
+  await check.task();
+  assert.equal(digests(f).length, 0, 'not before 09:00');
+  f.advance();
+  await check.task();
+  assert.equal(digests(f).length, 1);
+  assert.match(digests(f)[0].title, /^Weekly digest · week \d{1,2}, \d{4}$/);
+  assert.equal(f.telemetry.digestWeek(), DIGEST_WEEK);
+  assert.ok(
+    f.logs.some((entry) => entry.event === 'weekly_digest_sent' && entry.week === DIGEST_WEEK),
+  );
+  assert.equal(f.runtime.reports.lastReportAt !== null, true);
+  for (let i = 0; i < 3; i++) {
+    f.advance();
+    await check.task();
+  }
+  assert.equal(digests(f).length, 1);
+});
+
+test('a digest missed while the bot was down goes out within a day, once, and not later', async (t) => {
+  const late = await fixture(t, { now: DIGEST_DUE + 20 * 3600_000 });
+  await boot(late);
+  await late.jobs[2].task();
+  assert.equal(digests(late).length, 1, 'twenty hours late is still in time');
+  // Posted before a restart: the archive remembers the week.
+  const restarted = await fixture(t, {
+    now: DIGEST_DUE + 3600_000,
+    seed: (telemetry) => telemetry.recordDigestWeek(DIGEST_WEEK),
+  });
+  await boot(restarted);
+  await restarted.jobs[2].task();
+  assert.equal(digests(restarted).length, 0);
+  const missed = await fixture(t, { now: DIGEST_DUE + 25 * 3600_000 });
+  await boot(missed);
+  await missed.jobs[2].task();
+  assert.equal(digests(missed).length, 0, 'more than a day late: wait for next Monday');
+  // Discord not ready at 09:00: the digest waits for it instead of being lost.
+  const offline = await fixture(t, { now: DIGEST_DUE });
+  await boot(offline);
+  offline.gateway.isReady = () => false;
+  await offline.jobs[2].task();
+  assert.equal(digests(offline).length, 0);
+  offline.gateway.isReady = () => true;
+  offline.advance();
+  await offline.jobs[2].task();
+  assert.equal(digests(offline).length, 1);
+});
+
+test('a report pause skips the weekly digest for that week, like the hourly reports', async (t) => {
+  const f = await fixture(t, { now: DIGEST_DUE });
+  await boot(f);
+  f.runtime.reports.pause(60);
+  await f.jobs[2].task();
+  assert.equal(digests(f).length, 0);
+  assert.equal(
+    f.telemetry.digestWeek(),
+    DIGEST_WEEK,
+    'a skipped week stays skipped after a restart',
+  );
+  assert.ok(
+    f.logs.some((entry) => entry.event === 'weekly_digest_skipped' && entry.reason === 'paused'),
+  );
+  f.runtime.reports.resume();
+  f.advance();
+  await f.jobs[2].task();
+  assert.equal(digests(f).length, 0);
+});
+
+test('a failed digest counts as a digest failure and retries after fifteen minutes', async (t) => {
+  const f = await fixture(t, { now: DIGEST_DUE });
+  await boot(f);
+  const send = f.reporter.send;
+  let attempts = 0;
+  let reject = true;
+  f.reporter.send = async (embed) => {
+    if (embed.toJSON().title.startsWith('Weekly digest')) {
+      attempts++;
+      if (reject)
+        throw Object.assign(new Error('fixture-private-detail'), {
+          name: 'DiscordAPIError',
+          code: 50013,
+        });
+    }
+    await send(embed);
+  };
+  await f.jobs[2].task();
+  assert.equal(attempts, 1);
+  assert.equal(f.runtime.reports.failures.digest, 1);
+  assert.equal(f.runtime.reports.failures.scheduled, 0);
+  assert.equal(f.telemetry.digestWeek(), null, 'not delivered, so not done');
+  assert.ok(!JSON.stringify(f.logs).includes('fixture-private-detail'));
+  reject = false;
+  for (let minute = 1; minute < 15; minute++) {
+    f.advance();
+    await f.jobs[2].task();
+  }
+  assert.equal(attempts, 1, 'no retry within fifteen minutes');
+  f.advance();
+  await f.jobs[2].task();
+  assert.equal(attempts, 2);
+  assert.equal(digests(f).length, 1);
+  assert.equal(f.telemetry.digestWeek(), DIGEST_WEEK);
+  // A failed archive query retries the same way, without counting a channel post failure.
+  const slow = await fixture(t, { now: DIGEST_DUE });
+  await boot(slow);
+  slow.archive.digest = async () => {
+    throw Object.assign(new Error('fixture'), { name: 'ArchiveQueryTimeout' });
+  };
+  await slow.jobs[2].task();
+  assert.equal(slow.runtime.reports.failures.digest, 0);
+  assert.ok(slow.logs.some((entry) => entry.event === 'weekly_digest_query_failed'));
 });

@@ -121,7 +121,7 @@ export function capitalise(text: string): string {
 }
 
 /** A Discord timestamp that each viewer sees in their own language and time zone. */
-export function timestamp(ms: number, style: 'f' | 'F' | 'R' | 't' | 'd' = 'R'): string {
+export function timestamp(ms: number, style: 'f' | 'F' | 'R' | 't' | 'd' | 'D' = 'R'): string {
   return `<t:${Math.floor(ms / 1000)}:${style}>`;
 }
 

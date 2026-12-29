@@ -4,6 +4,7 @@ import { querySummary, queryComparison, type QueryKind } from './history-query.j
 import { safeError } from './log.js';
 import { queryDashboard } from './dashboard-query.js';
 import { queryAvailability } from './availability.js';
+import { queryDigest, type DigestWindow } from './digest.js';
 
 if (!parentPort) throw new Error('History worker requires a parent port.');
 const port = parentPort;
@@ -17,18 +18,27 @@ if (db.prepare('PRAGMA user_version').get()?.user_version !== 1)
   throw Object.assign(new Error('Unsupported archive schema.'), {
     name: 'UnsupportedTelemetrySchema',
   });
-port.on('message', (request: { id: number; kind: QueryKind; minutes: number; now: number }) => {
+interface Request {
+  id: number;
+  kind: QueryKind;
+  minutes: number;
+  now: number;
+  window?: DigestWindow;
+}
+port.on('message', (request: Request) => {
   try {
     // All aggregate/bucket reads, including both comparison windows, share one WAL snapshot.
     db.exec('BEGIN');
     const result =
-      request.kind === 'availability'
-        ? queryAvailability(db, request.now)
-        : request.kind === 'dashboard'
-          ? queryDashboard(db, request.now)
-          : request.kind === 'summary'
-            ? querySummary(db, request.minutes, request.now)
-            : queryComparison(db, request.minutes, request.now);
+      request.kind === 'digest'
+        ? queryDigest(db, request.window!, request.now)
+        : request.kind === 'availability'
+          ? queryAvailability(db, request.now)
+          : request.kind === 'dashboard'
+            ? queryDashboard(db, request.now)
+            : request.kind === 'summary'
+              ? querySummary(db, request.minutes, request.now)
+              : queryComparison(db, request.minutes, request.now);
     db.exec('COMMIT');
     port.postMessage({ id: request.id, result });
   } catch (error) {

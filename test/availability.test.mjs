@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { TelemetryStore } from '../dist/telemetry.js';
 import { queryAvailability, COVERAGE_GRACE_MS, GAP_THRESHOLD_MS } from '../dist/availability.js';
 import { outagesEmbed, statsEmbed, uptimeEmbed } from '../dist/embeds.js';
+import { VERSION } from '../dist/version.js';
 import { config, snapshot } from './fixtures.mjs';
 
 const MINUTE = 60_000;
@@ -215,4 +216,72 @@ test('startup notices distinguish first start, monitor restart and a boot during
     bootTime: null,
   }).toJSON();
   assert.match(unknown.description, /cause is unknown/);
+});
+
+test('startup notices say whether the previous run stopped cleanly and whether the version changed', () => {
+  const reading = snapshot({ capturedAt: new Date(now) });
+  const notice = (previous, overrides = {}) =>
+    statsEmbed(reading, config(), true, {
+      previousAt: now - MINUTE,
+      firstAt: now,
+      bootTime: now - DAY,
+      previous,
+      ...overrides,
+    }).toJSON();
+  const v = VERSION.replaceAll('.', '\\.');
+  // A clean stop on an older version: an update, most likely a deployment.
+  const updated = notice({ version: '0.0.1', cleanStopAt: now - 41_000 });
+  assert.equal(updated.title, `Updated to v${VERSION}`);
+  assert.match(
+    updated.description,
+    new RegExp(
+      `The monitor restarted\\. Updated from \\*\\*v0\\.0\\.1\\*\\* to \\*\\*v${v}\\*\\*; the previous monitor stopped cleanly less than a minute before this start\\. The current host boot predates`,
+    ),
+  );
+  // A clean stop on the same version: a restart or a redeploy, not a crash.
+  const clean = notice({ version: VERSION, cleanStopAt: now - 3 * MINUTE });
+  assert.equal(clean.title, 'Monitor restarted');
+  assert.match(
+    clean.description,
+    new RegExp(
+      `The previous monitor, also v${v}, stopped cleanly 3\u00a0min before this start: a restart or a redeploy, not a crash\\.`,
+    ),
+  );
+  // No marker after a tracked run: it ended without a clean stop.
+  const unclean = notice({ version: VERSION, cleanStopAt: null });
+  assert.equal(unclean.title, 'Monitor restarted');
+  assert.match(
+    unclean.description,
+    /\*\*The previous monitor did not stop cleanly\*\*: it was stopped forcibly, crashed, ran out of memory or the host lost power\./,
+  );
+  const crashedUpdate = notice(
+    { version: '9.9.9', cleanStopAt: null },
+    { previousAt: now - 3 * 3600_000, bootTime: now - MINUTE },
+  );
+  assert.equal(crashedUpdate.title, `Rolled back to v${VERSION}`);
+  assert.match(
+    crashedUpdate.description,
+    new RegExp(
+      `^Connected to Discord and monitoring \\*\\*optiplex\\*\\*\\. Monitoring resumed about \\*\\*3\u00a0h 0\u00a0min\\*\\* after the last archived reading\\. Rolled back from \\*\\*v9\\.9\\.9\\*\\* to \\*\\*v${v}\\*\\*, but \\*\\*the previous monitor did not stop cleanly\\*\\*: .* The host boot time suggests a reboot since the previous reading\\.`,
+    ),
+  );
+  assert.equal(
+    notice({ version: 'nightly', cleanStopAt: now - MINUTE }).title,
+    `Now running v${VERSION}`,
+  );
+  // Unknown: a run from before version tracking, no context at all, or a stale marker that
+  // readings archived after it contradict (an older image ran after the recorded stop).
+  for (const previous of [
+    { version: null, cleanStopAt: null },
+    null,
+    undefined,
+    { version: '0.0.1', cleanStopAt: now - 2 * 3600_000 },
+  ]) {
+    const unknown = notice(previous);
+    assert.equal(unknown.title, 'Monitor restarted', JSON.stringify(previous));
+    assert.doesNotMatch(unknown.description, /cleanly|Updated|v0\.0\.1/);
+  }
+  // The first start in an archive has nothing to compare with.
+  const first = notice({ version: '0.0.1', cleanStopAt: now - MINUTE }, { previousAt: null });
+  assert.equal(first.title, 'Optimon is online');
 });

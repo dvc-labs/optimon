@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { PublicHistory } from './dashboard-data.js';
 import type { MonitoringAvailability } from './availability.js';
+import type { DigestWindow, WeeklyDigest } from './digest.js';
 import {
   HISTORY_WINDOWS,
   MEMORY_STALL_GRAPH_MAX,
@@ -13,15 +14,18 @@ export interface HistoryComparison {
   current: HistorySummary;
   previous: HistorySummary;
 }
-export type QueryKind = 'summary' | 'compare' | 'dashboard' | 'availability';
+export type QueryKind = 'summary' | 'compare' | 'dashboard' | 'availability' | 'digest';
 export type QueryResult =
-  HistorySummary | HistoryComparison | PublicHistory | MonitoringAvailability;
+  HistorySummary | HistoryComparison | PublicHistory | MonitoringAvailability | WeeklyDigest;
 export interface HistoryReader {
   summary(minutes: number): Promise<HistorySummary>;
   compare(minutes: number): Promise<HistoryComparison>;
   availability(): Promise<MonitoringAvailability>;
+  digest(window: DigestWindow): Promise<WeeklyDigest>;
   close(): Promise<void>;
 }
+/** A summary of any span, such as a calendar week; /history windows add their length. */
+export type SpanSummary = Omit<HistorySummary, 'minutes'>;
 function namedError(name: string): Error {
   return Object.assign(new Error(name), { name });
 }
@@ -44,6 +48,11 @@ export function queryComparison(
 function range(db: DatabaseSync, minutes: number, from: number, to: number): HistorySummary {
   if (!(HISTORY_WINDOWS as readonly number[]).includes(minutes))
     throw namedError('UnsupportedHistoryWindow');
+  return { minutes, ...spanSummary(db, from, to) };
+}
+
+/** Count, bounds and min/mean/max with a 24-bucket graph per metric, for [from, to). */
+export function spanSummary(db: DatabaseSync, from: number, to: number): SpanSummary {
   // One pass of 24 indexed bucket reads; the window aggregate is derived from the same rows.
   const stats = rangeStats(db, from, to, 24);
   const metric = (column: MetricColumn): MetricSummary | null => {
@@ -61,7 +70,6 @@ function range(db: DatabaseSync, minutes: number, from: number, to: number): His
     };
   };
   return {
-    minutes,
     count: stats.count,
     firstAt: stats.firstAt,
     lastAt: stats.lastAt,

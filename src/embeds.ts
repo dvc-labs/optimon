@@ -23,12 +23,24 @@ import type { ExternalHeartbeatStatus } from './heartbeat.js';
 import type { ExportStatus } from './dashboard-publisher.js';
 import type { ConnectionStatus } from './discord-connection.js';
 import type { ChannelAccess } from './reporter.js';
+import { ALERT_KINDS, type AlertKind } from './alert-log.js';
 import {
   GAP_THRESHOLD_MS,
+  type Coverage,
   type StartupContext,
   type AvailabilityWindow,
   type MonitoringAvailability,
 } from './availability.js';
+import {
+  LOAD_CPU_PERCENT,
+  LOAD_MIN_READINGS,
+  isoWeek,
+  nextDigestAt,
+  type AlertCounts,
+  type DigestWeek,
+  type LoadTemperature,
+  type WeeklyDigest,
+} from './digest.js';
 import {
   THERMAL_WARN_C,
   THERMAL_RECOVER_C,
@@ -174,13 +186,17 @@ export function aboutEmbed(config: Config, reports?: ReportStatus): EmbedBuilder
       {
         name: 'Features',
         value:
-          'Live readings · Swap · Uptime · Monitoring gaps · History · Comparisons · Alerts · Server moods\nTry `/help`.',
+          'Live readings · Swap · Uptime · Monitoring gaps · History · Comparisons · Alerts · Weekly digest · Server moods\nTry `/help`.',
       },
       {
         name: 'Scheduled reports',
         value: reports?.pausedUntil
           ? schedule(config, reports.pausedUntil)
           : `${schedule(config, null)} in <#${config.channelId}>`,
+      },
+      {
+        name: 'Weekly digest',
+        value: `Last week against the week before, on Monday mornings. Next: ${when(nextDigestAt(Date.now()))}`,
       },
       { name: 'Source', value: '[dvc-labs/optimon](https://github.com/dvc-labs/optimon)' },
     );
@@ -192,8 +208,47 @@ export function aboutEmbed(config: Config, reports?: ReportStatus): EmbedBuilder
   return embed;
 }
 
+/**
+ * Readings archived this long after a recorded clean stop mean another process wrote to the
+ * archive after it (an older image after a rollback, for example), so the marker is stale.
+ */
+const STALE_STOP_MS = 5 * 60_000;
+type VersionChange = 'updated' | 'rolled back' | 'changed';
+interface PreviousRunView {
+  version: string;
+  change: VersionChange | null;
+  cleanStopAt: number | null;
+}
+/** Whether `to` is newer or older than `from`, comparing x.y.z numerically. */
+function versionChange(from: string, to: string): VersionChange | null {
+  if (from === to) return null;
+  const parse = (version: string) => /^(\d+)\.(\d+)\.(\d+)$/.exec(version)?.slice(1).map(Number);
+  const a = parse(from);
+  const b = parse(to);
+  if (!a || !b) return 'changed';
+  const index = a.findIndex((part, i) => part !== b[i]);
+  if (index < 0) return 'changed';
+  return b[index]! > a[index]! ? 'updated' : 'rolled back';
+}
+/** How the previous run ended, or null when the archive cannot say (or the marker is stale). */
+function previousRun(context: StartupContext): PreviousRunView | null {
+  const previous = context.previous;
+  if (!previous || previous.version === null || context.previousAt === null) return null;
+  if (previous.cleanStopAt !== null && context.previousAt > previous.cleanStopAt + STALE_STOP_MS)
+    return null;
+  return {
+    version: previous.version,
+    change: versionChange(previous.version, VERSION),
+    cleanStopAt: previous.cleanStopAt,
+  };
+}
+
 function startupTitle(context: StartupContext | null): string {
   if (context?.previousAt === null || context?.previousAt === undefined) return 'Optimon is online';
+  const change = previousRun(context)?.change;
+  if (change === 'updated') return `Updated to v${VERSION}`;
+  if (change === 'rolled back') return `Rolled back to v${VERSION}`;
+  if (change === 'changed') return `Now running v${VERSION}`;
   return context.firstAt - context.previousAt > GAP_THRESHOLD_MS
     ? 'Monitoring resumed'
     : 'Monitor restarted';
@@ -473,6 +528,33 @@ export function statsEmbed(
   return embed;
 }
 
+/**
+ * One sentence on how the previous run ended: a clean stop (with a version change if there was
+ * one) or no clean stop at all. A clean stop does not prove a deployment: a manual restart or a
+ * redeploy of the same version also stops cleanly, so only a version change says "updated".
+ */
+function previousRunSentence(context: StartupContext): string | null {
+  const run = previousRun(context);
+  if (!run) return null;
+  const versions = `from **v${run.version}** to **v${VERSION}**`;
+  const change = run.change && `${capitalise(run.change)} ${versions}`;
+  if (run.cleanStopAt === null) {
+    const unclean =
+      'the previous monitor did not stop cleanly**: it was stopped forcibly, crashed, ran out of memory or the host lost power.';
+    return change ? `${change}, but **${unclean}` : `**${capitalise(unclean)}`;
+  }
+  const ms = context.firstAt - run.cleanStopAt;
+  const ago =
+    ms < 0
+      ? 'before this start'
+      : ms < 60_000
+        ? 'less than a minute before this start'
+        : `${formatSpan(ms)} before this start`;
+  return change
+    ? `${change}; the previous monitor stopped cleanly ${ago}.`
+    : `The previous monitor, also v${VERSION}, stopped cleanly ${ago}: a restart or a redeploy, not a crash.`;
+}
+
 function startupDescription(context: StartupContext | null): string {
   if (!context || context.previousAt === null)
     return 'This is the first recorded start in this archive. Host uptime is shown separately.';
@@ -487,7 +569,16 @@ function startupDescription(context: StartupContext | null): string {
     : bootKnown
       ? 'The current host boot predates the previous reading; the monitor restarted on an already-running host.'
       : 'The host boot time was not available, so the cause is unknown.';
-  return `${gap > GAP_THRESHOLD_MS ? `Monitoring resumed about **${formatSpan(gap)}** after the last archived reading. ` : 'The monitor restarted. '}${cause} A gap alone does not prove the host was powered off.`;
+  return [
+    gap > GAP_THRESHOLD_MS
+      ? `Monitoring resumed about **${formatSpan(gap)}** after the last archived reading.`
+      : 'The monitor restarted.',
+    previousRunSentence(context),
+    cause,
+    'A gap alone does not prove the host was powered off.',
+  ]
+    .filter((sentence) => sentence !== null)
+    .join(' ');
 }
 
 /** The storage-recovery note the startup notice carries after a corrupt archive was set aside. */
@@ -535,6 +626,7 @@ export function helpEmbed(config: Config): EmbedBuilder {
         '`/diagnostics` — resources, storage, delivery and Discord session status.',
         '`/audit` — recent command records with users and outcomes.',
         '`/snapshot` — post a host snapshot to the report channel now.',
+        "`/digest` — preview last week's digest privately.",
         '`/pause` / `/resume` — pause or resume scheduled reports.',
       ].join('\n'),
     });
@@ -544,6 +636,7 @@ export function helpEmbed(config: Config): EmbedBuilder {
       'One background reading about every minute; commands share a snapshot cached for up to 15 seconds.',
       'Metric history stays on disk. History queries use a worker and a 60-second result cache.',
       'Each command has a 10-second cooldown per person. Replies to `/help`, `/about` and `/ping` are private.',
+      `A weekly digest compares last week with the week before, on Monday mornings (next ${timestamp(nextDigestAt(Date.now()), 'f')}).`,
       `${keepsRunning(config)} during a report pause. Sampling also continues while Discord is disconnected.`,
     ].join('\n'),
   });
@@ -592,7 +685,7 @@ export function uptimeEmbed(
 }
 
 /** One line per window: percentage, observed time, missing time and the gap count. */
-function coverageSummary(window: AvailabilityWindow): string {
+function coverageSummary(window: Coverage): string {
   if (window.observedFrom === null) return 'None yet: no archived readings.';
   if (window.coveragePercent === null)
     return 'First reading archived; waiting for elapsed monitoring time.';
@@ -1135,6 +1228,159 @@ export function alertText(
     : `Recovered: ${host} root filesystem back at ${used} used, at or below ${formatPercent(DISK_RECOVER_PERCENT)}.`;
 }
 
+const ALERT_NAMES: Record<AlertKind, string> = {
+  thermal: 'CPU temperature',
+  throttle: 'CPU throttling',
+  memory: 'memory',
+  disk: 'disk space',
+};
+/** The cooling line's baseline: BASELINE_WEEKS, which is four, in words. */
+const BASELINE = 'the four weeks before';
+
+/** One metric: this week's graph, average and peak, then the week before and the change. */
+function digestMetric(
+  current: MetricSummary | null,
+  previous: MetricSummary | null,
+  format: (value: number) => string,
+  unit: string,
+): string {
+  const line = (summary: MetricSummary, strong: boolean) => {
+    const mark = strong ? '**' : '';
+    return `average ${mark}${format(summary.mean)}${mark} · peak ${mark}${format(summary.max)}${mark}`;
+  };
+  return [
+    current ? `\`${current.graph}\`` : null,
+    `This week: ${current ? line(current, true) : 'no readings'}`,
+    `Week before: ${previous ? line(previous, false) : 'no readings'}` +
+      (current && previous
+        ? ` · Δ average ${formatDelta(current.mean - previous.mean)}${unit}`
+        : ''),
+  ]
+    .filter((value) => value !== null)
+    .join('\n');
+}
+function digestCoverage(week: DigestWeek): string {
+  if (week.coverage.observedFrom === null) return 'no archived readings';
+  return `${coverageSummary(week.coverage)} · ${plural(week.summary.count, READING)}`;
+}
+function warningText(counts: AlertCounts | null, week: DigestWeek, since: number | null): string {
+  if (!counts)
+    return since === null
+      ? 'not recorded'
+      : `not recorded; the log is complete since ${timestamp(since, 'f')}`;
+  const parts = ALERT_KINDS.filter((kind) => counts[kind]).map(
+    (kind) => `${ALERT_NAMES[kind]} ${formatCount(counts[kind])}`,
+  );
+  const total = ALERT_KINDS.reduce((sum, kind) => sum + counts[kind], 0);
+  const partial =
+    since !== null && since > week.from ? ` (recorded since ${timestamp(since, 'f')})` : '';
+  return `${total ? `${plural(total, 'warning')} · ${parts.join(' · ')}` : 'no warnings'}${partial}`;
+}
+/** "80.0% CPU or more", the load the cooling line compares. */
+const UNDER_LOAD = `${formatPercent(LOAD_CPU_PERCENT)} CPU or more`;
+/**
+ * The hottest sensor while the CPU works hard, this week against the weeks before. A rise at
+ * the same load is the earliest dust or fan warning a box without a readable fan speed gives.
+ */
+function coolingText(current: LoadTemperature, baseline: LoadTemperature): string {
+  const enough = (load: LoadTemperature) =>
+    load.count >= LOAD_MIN_READINGS && load.temperature !== null;
+  if (!enough(current) || !enough(baseline))
+    return (
+      `Not enough load to compare: ${plural(current.count, READING)} at ${UNDER_LOAD} this week and ` +
+      `${plural(baseline.count, READING)} in ${BASELINE}; each needs at least ${formatCount(LOAD_MIN_READINGS)}.`
+    );
+  const cpu = (load: LoadTemperature) =>
+    load.cpu === null ? '' : `, CPU ${formatPercent(load.cpu)} on average`;
+  return [
+    `${LABELS.hottest} at ${UNDER_LOAD}: **${formatTemperature(current.temperature!)}** on average this week ` +
+      `(${plural(current.count, READING)}${cpu(current)}), against ${formatTemperature(baseline.temperature!)} in ${BASELINE} ` +
+      `(${plural(baseline.count, READING)}${cpu(baseline)}): Δ ${formatDelta(current.temperature! - baseline.temperature!)}${NBSP}°C.`,
+    'A rise at a similar load can point to dust or a tiring fan; the room temperature matters too.',
+  ].join('\n');
+}
+
+/** The Monday digest: last week against the week before, from the archive alone. */
+export function digestEmbed(digest: WeeklyDigest, config: Config): EmbedBuilder {
+  const { current, previous, window } = digest;
+  const { year, week } = isoWeek(window.from);
+  const embed = baseEmbed(`Weekly digest · week ${week}, ${year}`, new Date(digest.generatedAt))
+    .setDescription(
+      [
+        `**${config.hostName}** from ${timestamp(window.from, 'D')} to ${timestamp(window.to - 1000, 'D')}, against the week before. ` +
+          'Averages and peaks of periodic readings: a week with low coverage compares less reliably.',
+        '24 equal time buckets per graph, Monday → Sunday; `·` means no reading. ' +
+          `Graph scale: 0–100% or 0–100${NBSP}°C, and 0–${MEMORY_STALL_GRAPH_MAX}% for memory stall.`,
+      ].join('\n'),
+    )
+    .addFields(
+      {
+        name: LABELS.cpu,
+        value: digestMetric(
+          current.summary.cpu,
+          previous.summary.cpu,
+          formatPercent,
+          `${NBSP}percentage points`,
+        ),
+      },
+      {
+        name: LABELS.memory,
+        value: digestMetric(
+          current.summary.memory,
+          previous.summary.memory,
+          formatPercent,
+          `${NBSP}percentage points`,
+        ),
+      },
+      {
+        name: LABELS.hottest,
+        value: digestMetric(
+          current.summary.temperature,
+          previous.summary.temperature,
+          formatTemperature,
+          `${NBSP}°C`,
+        ),
+      },
+      {
+        name: `${LABELS.memoryStall} · some task waiting`,
+        value:
+          current.summary.memoryStall || previous.summary.memoryStall
+            ? digestMetric(
+                current.summary.memoryStall,
+                previous.summary.memoryStall,
+                formatPercent,
+                `${NBSP}percentage points`,
+              )
+            : 'No memory stall readings in either week. Readings from before it was archived have none.',
+      },
+      {
+        name: LABELS.coverage,
+        value: [
+          `This week: ${digestCoverage(current)}`,
+          `Week before: ${digestCoverage(previous)}`,
+        ].join('\n'),
+      },
+      {
+        name: 'Alerts',
+        value: [
+          `This week: ${warningText(current.warnings, current, digest.alertsSince)}`,
+          `Week before: ${warningText(previous.warnings, previous, digest.alertsSince)}`,
+          'Warnings posted in the report channel; recoveries are not counted.',
+        ].join('\n'),
+      },
+      {
+        name: 'Cooling under load',
+        value: coolingText(digest.underLoad.current, digest.underLoad.baseline),
+      },
+    );
+  if (config.dashboardUrl)
+    embed.addFields({
+      name: 'Dashboard',
+      value: `[Live readings and history](${config.dashboardUrl}/)`,
+    });
+  return embed;
+}
+
 // Replies for refused, waiting and failed commands. Grey means "not now", red means "broken".
 
 export type Denial = 'guild' | 'owner' | 'owner-disabled';
@@ -1173,9 +1419,12 @@ export function replacedEmbed(): EmbedBuilder {
   );
 }
 
-export function pausedEmbed(until: number, config: Config): EmbedBuilder {
+export function pausedEmbed(until: number, config: Config, now = Date.now()): EmbedBuilder {
+  // The weekly digest follows the pause like the hourly reports: one due in it is skipped.
+  const digest = nextDigestAt(now);
   return baseEmbed('Scheduled reports paused').setDescription(
-    `Paused until ${when(until)}.\n${keepsRunning(config)}. A bot restart clears the pause.`,
+    `Paused until ${when(until)}.\n${keepsRunning(config)}. A bot restart clears the pause.` +
+      (digest <= until ? ` The weekly digest due ${timestamp(digest, 'f')} is skipped.` : ''),
   );
 }
 

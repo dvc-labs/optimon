@@ -10,6 +10,7 @@ import {
 import { Cooldown, ReportControls, type PostKind } from './controls.js';
 import {
   alertText,
+  digestEmbed,
   diskEmbed,
   failureEmbed,
   memoryEmbed,
@@ -21,7 +22,15 @@ import {
 } from './embeds.js';
 import { formatPercent, formatTemperature } from './format.js';
 import { LABELS } from './glossary.js';
-import type { StartupContext } from './availability.js';
+import type { AlertKind } from './alert-log.js';
+import type { PreviousRun, StartupContext } from './availability.js';
+import {
+  DIGEST_CATCH_UP_MS,
+  digestDueAt,
+  digestWeekKey,
+  digestWindow,
+  weekStart,
+} from './digest.js';
 import type { ConnectionStatus } from './discord-connection.js';
 import { withDeadline } from './deadline.js';
 import { ExternalHeartbeat } from './heartbeat.js';
@@ -51,7 +60,10 @@ import { VERSION } from './version.js';
 export const DELIVERY_TIMEOUT_MS = 50_000;
 /** Shutdown waits this long for in-flight work, then closes storage and Discord regardless. */
 export const SHUTDOWN_GRACE_MS = 5000;
-type AlertKind = 'thermal' | 'disk' | 'memory' | 'throttle';
+/** How often the runtime checks whether the weekly digest is due: it posts within a minute. */
+export const DIGEST_CHECK_MS = 60_000;
+/** After a failed digest query or post, the next attempt waits this long (within its day). */
+export const DIGEST_RETRY_MS = 15 * 60_000;
 
 export interface RuntimeGateway {
   applicationId(): string;
@@ -111,6 +123,11 @@ export class MonitorRuntime {
   private historyExport: Promise<void> | null = null;
   private stopSamples: (() => void) | null = null;
   private stopReports: (() => void) | null = null;
+  private stopDigest: (() => void) | null = null;
+  private readonly previousRun: PreviousRun | null;
+  /** The last digest week posted or skipped, once read from the archive. */
+  private digestDone: string | null | undefined = undefined;
+  private digestRetryAt = 0;
   private channel: ChannelAccess = { checkedAt: null, missing: [], error: null };
 
   constructor(
@@ -126,6 +143,15 @@ export class MonitorRuntime {
     this.deliveryTimeoutMs = options.deliveryTimeoutMs ?? DELIVERY_TIMEOUT_MS;
     this.shutdownGraceMs = options.shutdownGraceMs ?? SHUTDOWN_GRACE_MS;
     this.previousAt = options.telemetry.lastMetricAt(now());
+    // How the previous run ended, read once per start and before the first sample. Reading it
+    // also removes its clean-stop marker, so a later crash of this run cannot pass for clean.
+    let previousRun: PreviousRun | null = null;
+    try {
+      previousRun = options.telemetry.beginRun(VERSION, now());
+    } catch (error) {
+      this.logger('previous_run_read_failed', safeError(error));
+    }
+    this.previousRun = previousRun;
     this.cache = new MetricsCache(async () => {
       const snapshot = await options.collect();
       if (snapshot.unavailable.length)
@@ -153,6 +179,7 @@ export class MonitorRuntime {
         summary: (minutes) => options.archive.summary(minutes),
         compare: (minutes) => options.archive.compare(minutes),
         availability: () => options.archive.availability(),
+        digest: (window) => options.archive.digest(window),
         recentCommands: (limit) => options.telemetry.recentCommands(limit),
       },
       heartbeatStatus: () => this.heartbeat.status(),
@@ -208,6 +235,11 @@ export class MonitorRuntime {
       () => this.postScheduled(),
       this.config.intervalMinutes * 60_000,
       (error) => this.logger('scheduled_report_task_failed', safeError(error)),
+    );
+    this.stopDigest = this.schedule(
+      () => this.checkDigest(),
+      DIGEST_CHECK_MS,
+      (error) => this.logger('weekly_digest_check_failed', safeError(error)),
     );
   }
 
@@ -317,6 +349,7 @@ export class MonitorRuntime {
       previousAt: this.previousAt,
       firstAt: snapshot.capturedAt.getTime(),
       bootTime: snapshot.bootTime,
+      previous: this.previousRun,
     };
     const point = pointFromSnapshot(snapshot);
     try {
@@ -400,6 +433,12 @@ export class MonitorRuntime {
       // Commit only after Discord accepted it; a failed or expired send retries on a later sample.
       this[kind].confirm(event);
       this.logger(`${kind}_notification_sent`, { state: event });
+      // The weekly digest counts the warnings that went out.
+      try {
+        this.options.telemetry.recordAlert(kind, event, this.now());
+      } catch (error) {
+        this.logger('alert_record_failed', { kind, ...safeError(error) });
+      }
     } catch (error) {
       if (this.halt.signal.aborted) return;
       this.postFailed(kind, `${kind}_notification_failed`, error, { state: event });
@@ -477,6 +516,65 @@ export class MonitorRuntime {
     } catch (error) {
       if (this.halt.signal.aborted) return;
       this.postFailed('scheduled', 'stats_report_failed', error);
+    }
+  }
+
+  /**
+   * Posts the weekly digest once it is due (Monday 09:00 local time) and not yet posted, while
+   * Discord is ready. A digest missed while the bot was down or disconnected goes out within a
+   * day of its due time; after that it waits for the next week. The posted week is kept in the
+   * archive, so a restart never posts it twice. Like the hourly reports, a pause skips it.
+   */
+  checkDigest(): Promise<void> {
+    if (this.stopping) return Promise.resolve();
+    return this.track(this.digestInternal());
+  }
+
+  private async digestInternal(): Promise<void> {
+    if (!this.ready || this.monotonic() < this.digestRetryAt) return;
+    const now = this.now();
+    const due = digestDueAt(now);
+    if (now - due >= DIGEST_CATCH_UP_MS) return;
+    const window = digestWindow(weekStart(due));
+    const week = digestWeekKey(window);
+    if (this.digestDone === undefined) this.digestDone = this.options.telemetry.digestWeek();
+    if (this.digestDone === week) return;
+    if (this.reports.isPaused()) {
+      this.markDigest(week);
+      this.logger('weekly_digest_skipped', { week, reason: 'paused' });
+      return;
+    }
+    let embed: EmbedBuilder;
+    try {
+      embed = digestEmbed(await this.options.archive.digest(window), this.config);
+    } catch (error) {
+      if (this.stopping) return;
+      this.digestRetryAt = this.monotonic() + DIGEST_RETRY_MS;
+      this.logger('weekly_digest_query_failed', { week, ...safeError(error) });
+      return;
+    }
+    // A pause that began during the query skips it on the next check.
+    if (!this.ready || this.reports.isPaused()) return;
+    try {
+      await this.deliver(embed);
+    } catch (error) {
+      if (this.halt.signal.aborted) return;
+      this.digestRetryAt = this.monotonic() + DIGEST_RETRY_MS;
+      this.postFailed('digest', 'weekly_digest_failed', error, { week });
+      return;
+    }
+    this.markDigest(week);
+    this.reports.lastReportAt = Date.now();
+    this.logger('weekly_digest_sent', { week });
+  }
+
+  private markDigest(week: string): void {
+    this.digestDone = week;
+    try {
+      this.options.telemetry.recordDigestWeek(week);
+    } catch (error) {
+      // This process still remembers it; only a restart within the day could post it again.
+      this.logger('weekly_digest_record_failed', safeError(error));
     }
   }
 
@@ -581,12 +679,18 @@ export class MonitorRuntime {
     return true;
   }
 
-  stop(): Promise<void> {
+  /**
+   * An orderly stop. `clean` (the default, for SIGTERM and SIGINT) records the clean-stop marker
+   * after the final flush; a stop after a fatal error passes false, so the next start reports
+   * that the run did not end cleanly.
+   */
+  stop({ clean = true }: { clean?: boolean } = {}): Promise<void> {
     if (this.shutdown) return this.shutdown;
     this.stopping = true;
     this.initialized = false;
     this.stopSamples?.();
     this.stopReports?.();
+    this.stopDigest?.();
     this.heartbeat.stop();
     this.shutdown = (async () => {
       // Give in-flight work a short chance to finish, but never let a hung Discord send or a slow
@@ -605,6 +709,13 @@ export class MonitorRuntime {
       } catch (error) {
         this.logger('telemetry_shutdown_flush_failed', safeError(error));
       }
+      // Last write before close: only a run that got this far counts as a clean stop.
+      if (clean)
+        try {
+          this.options.telemetry.recordCleanStop(VERSION, this.now());
+        } catch (error) {
+          this.logger('clean_stop_record_failed', safeError(error));
+        }
       try {
         this.options.telemetry.close();
       } catch (error) {

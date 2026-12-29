@@ -1,4 +1,5 @@
 import { loadConfig } from '../dist/config.js';
+import { digestWindow, weekStart } from '../dist/digest.js';
 
 export const ownerId = '444444444444444444';
 export function config(overrides = {}) {
@@ -116,6 +117,47 @@ export function historySummary(overrides = {}) {
     memory: { ...metric },
     temperature: { ...metric },
     memoryStall: { ...metric },
+    ...overrides,
+  };
+}
+
+/** One week of a weekly digest: a full week of readings, fully covered, without warnings. */
+export function digestWeek(from, to, overrides = {}) {
+  const { minutes: _minutes, ...summary } = historySummary({
+    count: 10080,
+    firstAt: from,
+    lastAt: to - 60_000,
+  });
+  return {
+    from,
+    to,
+    summary,
+    coverage: {
+      from,
+      to,
+      observedFrom: from,
+      observedMs: to - from,
+      coveredMs: to - from,
+      coveragePercent: 100,
+      gapCount: 0,
+      missingMs: 0,
+      recentGaps: [],
+    },
+    warnings: { thermal: 0, throttle: 0, memory: 0, disk: 0 },
+    ...overrides,
+  };
+}
+/** The digest of the week before the snapshot fixture's Saturday, in the local time zone. */
+export function weeklyDigest(overrides = {}) {
+  const window = digestWindow(weekStart(snapshot().capturedAt.getTime()));
+  const load = { count: 0, temperature: null, peak: null, cpu: null };
+  return {
+    generatedAt: window.to + 9 * 3600_000,
+    window,
+    current: digestWeek(window.from, window.to),
+    previous: digestWeek(window.previousFrom, window.from),
+    alertsSince: window.baselineFrom,
+    underLoad: { current: { ...load }, baseline: { ...load } },
     ...overrides,
   };
 }

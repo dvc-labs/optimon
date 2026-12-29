@@ -8,6 +8,7 @@ import {
   cooldownEmbed,
   deniedEmbed,
   diagnosticsEmbed,
+  digestEmbed,
   diskEmbed,
   failureEmbed,
   helpEmbed,
@@ -39,6 +40,7 @@ import {
   THROTTLE_QUIET_MINUTES,
 } from '../dist/monitoring.js';
 import { VERSION } from '../dist/version.js';
+import { nextDigestAt } from '../dist/digest.js';
 import {
   config,
   cpuClock,
@@ -48,6 +50,7 @@ import {
   historySummary,
   telemetryStatus,
   throttle,
+  weeklyDigest,
 } from './fixtures.mjs';
 import { assertDiscordEmbed, field, plain } from './discord-limits.mjs';
 
@@ -61,6 +64,7 @@ const failures = {
   disk: 0,
   memory: 0,
   throttle: 0,
+  digest: 0,
 };
 const GIB = 1024 ** 3;
 /** Memory at a given share of 8 GiB in use. */
@@ -163,6 +167,7 @@ test('every embed has the shared footer, a timestamp and Discord-valid field len
       cfg,
     ),
     diagnostics: diagnosticsEmbed(data, cfg, diagnostics()),
+    digest: digestEmbed(weeklyDigest(), cfg),
     deniedGuild: deniedEmbed('guild'),
     deniedOwner: deniedEmbed('owner'),
     ownerOff: deniedEmbed('owner-disabled'),
@@ -296,6 +301,7 @@ test('every embed stays within Discord limits in its largest form', () => {
     previousAt: at - 400 * DAY,
     firstAt: at,
     bootTime: at - DAY,
+    previous: { version: 'x'.repeat(32), cleanStopAt: null },
   }).addFields(storageRecoveryField());
   const counters = {
     scheduled: 999999,
@@ -305,6 +311,7 @@ test('every embed stays within Discord limits in its largest form', () => {
     disk: 999999,
     memory: 999999,
     throttle: 999999,
+    digest: 999999,
   };
   const embeds = {
     about: aboutEmbed(cfg, { pausedUntil: at + DAY, lastReportAt: at, failures: counters }),
@@ -374,9 +381,11 @@ test('every embed stays within Discord limits in its largest form', () => {
         error: null,
       },
     }),
-    paused: pausedEmbed(at + DAY, cfg),
+    paused: pausedEmbed(nextDigestAt(at) + DAY, cfg, nextDigestAt(at) - 1),
+    digest: digestEmbed(weeklyDigest(), cfg),
   };
   for (const [label, embed] of Object.entries(embeds)) assertDiscordEmbed(embed, label);
+  assert.match(embeds.paused.toJSON().description, /weekly digest due <t:\d+:f> is skipped\.$/);
   const detail = field(embeds.stats.toJSON(), 'CPU detail');
   assert.match(
     detail,
@@ -1093,6 +1102,14 @@ test('about and help follow the configuration: host name, cadence, pause end and
     /load, temperatures, CPU clock and throttling, pressure stall, disk and per-CPU detail/,
   );
   assert.ok(owner.fields.some((item) => item.name === 'Owner only · private replies'));
+  assert.match(
+    field(owner, 'Owner only · private replies'),
+    /`\/digest` — preview last week's digest privately\./,
+  );
+  assert.match(
+    field(owner, 'How monitoring works'),
+    /A weekly digest compares last week with the week before, on Monday mornings \(next <t:\d+:f>\)\./,
+  );
   assert.match(field(owner, 'How monitoring works'), /10-second cooldown per person/);
   assert.match(
     field(owner, 'How monitoring works'),
@@ -1114,7 +1131,12 @@ test('about and help follow the configuration: host name, cadence, pause end and
   assert.match(about.description, /companion for \*\*lab-box\*\*/);
   assert.doesNotMatch(about.description, /optiplex/);
   assert.match(field(about, 'Scheduled reports'), /^Every minute in <#\d+>$/);
-  assert.match(field(about, 'Features'), / · /);
+  assert.match(field(about, 'Features'), / · Weekly digest · /);
+  const next = nextDigestAt(Date.now()) / 1000;
+  assert.equal(
+    field(about, 'Weekly digest'),
+    `Last week against the week before, on Monday mornings. Next: <t:${next}:f> (<t:${next}:R>)`,
+  );
   assert.doesNotMatch(field(about, 'Features'), /•/);
   const paused = aboutEmbed(config(), {
     pausedUntil: at + DAY,
@@ -1422,6 +1444,19 @@ test('pause and resume replies match what keeps running and whether anything was
   assert.match(
     pausedEmbed(until, config({ THERMAL_ALERTS_ENABLED: 'false' })).toJSON().description,
     /\nSampling and memory alerts continue\. A bot restart clears the pause\.$/,
+  );
+  // A pause over Monday 09:00 skips that week's digest, and says so.
+  const monday = nextDigestAt(at);
+  const overDigest = pausedEmbed(monday + 3600_000, config(), monday - 3600_000).toJSON();
+  assert.match(
+    overDigest.description,
+    new RegExp(
+      `A bot restart clears the pause\\. The weekly digest due <t:${monday / 1000}:f> is skipped\\.$`,
+    ),
+  );
+  assert.doesNotMatch(
+    pausedEmbed(monday - 60_000, config(), monday - 3600_000).toJSON().description,
+    /digest/,
   );
   assert.equal(resumedEmbed(config(), true).toJSON().title, 'Scheduled reports resumed');
   assert.match(

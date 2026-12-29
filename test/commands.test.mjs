@@ -18,7 +18,15 @@ import {
 import { STATUS_COLORS } from '../dist/embeds.js';
 import { Cooldown, ReportControls } from '../dist/controls.js';
 import { MetricsCache } from '../dist/monitoring.js';
-import { config, ownerId, snapshot, historySummary, telemetryStatus } from './fixtures.mjs';
+import { lastWeekWindow } from '../dist/digest.js';
+import {
+  config,
+  ownerId,
+  snapshot,
+  historySummary,
+  telemetryStatus,
+  weeklyDigest,
+} from './fixtures.mjs';
 
 function harness(settings = {}) {
   const configuration = config(settings);
@@ -53,6 +61,10 @@ function harness(settings = {}) {
     }),
     summary: async (minutes) => historySummary({ minutes }),
     compare: async () => ({ current: historySummary(), previous: historySummary() }),
+    digest: async (window) => {
+      events.push('digest');
+      return weeklyDigest({ window });
+    },
     recentCommands: () => [],
   };
   context.heartbeatStatus = () => ({ enabled: false, lastSuccessAt: null, failures: 0 });
@@ -98,12 +110,13 @@ test('command registration exposes a bounded set of options and defaults owner c
       'help',
       'diagnostics',
       'snapshot',
+      'digest',
       'pause',
       'resume',
       'audit',
     ],
   );
-  const ownerNames = ['diagnostics', 'snapshot', 'pause', 'resume', 'audit'];
+  const ownerNames = ['diagnostics', 'snapshot', 'digest', 'pause', 'resume', 'audit'];
   for (const definition of definitions) {
     assert.ok(definition.description.length <= 100, definition.name);
     if (ownerNames.includes(definition.name)) {
@@ -201,7 +214,7 @@ test('registration retires only the old slash-command groups and is safe to repe
     },
     delete: async (id, guild) => {
       assert.equal(guild, guildId);
-      assert.equal(created.length, 14, 'register every replacement before retiring the old groups');
+      assert.equal(created.length, 15, 'register every replacement before retiring the old groups');
       deleted.push(id);
       registered.delete(id);
     },
@@ -211,7 +224,7 @@ test('registration retires only the old slash-command groups and is safe to repe
   assert.equal(registered.has('other'), true);
   assert.equal(registered.has('context'), true);
   await registerCommands(manager, guildId);
-  assert.equal(created.length, 28);
+  assert.equal(created.length, 30);
   assert.deepEqual(deleted, ['old-public', 'old-owner']);
 });
 
@@ -289,7 +302,7 @@ test('unchanged commands require only one fetch and preserve unrelated applicati
 
 test('owner authorization fails closed even when the caller has Discord Administrator', async () => {
   for (const settings of [{}, { ADMIN_ID: '' }]) {
-    for (const command of ['diagnostics', 'snapshot', 'pause', 'resume', 'audit']) {
+    for (const command of ['diagnostics', 'snapshot', 'digest', 'pause', 'resume', 'audit']) {
       const { context, interaction, events, sent } = harness(settings);
       const request = interaction(command);
       request.user.id = '555555555555555555';
@@ -386,7 +399,7 @@ test('history and compare read the window option in hours', async () => {
 });
 
 test('every owner reply is private and only the explicit snapshot command posts publicly', async () => {
-  for (const command of ['diagnostics', 'snapshot', 'pause', 'resume', 'audit']) {
+  for (const command of ['diagnostics', 'snapshot', 'digest', 'pause', 'resume', 'audit']) {
     const { context, interaction, sent } = harness();
     const request = interaction(command);
     await handleCommand(request, context);
@@ -409,6 +422,31 @@ test('every owner reply is private and only the explicit snapshot command posts 
       );
     }
   }
+});
+
+test('/digest previews last week privately, with the embed the Monday post uses', async () => {
+  const { context, interaction, events, sent } = harness({
+    DASHBOARD_PUBLIC_URL: 'https://dashboard.test',
+  });
+  const asked = [];
+  const digest = context.archive.digest;
+  context.archive.digest = async (window) => {
+    asked.push(window);
+    return digest(window);
+  };
+  const before = Date.now();
+  const request = interaction('digest');
+  await handleCommand(request, context);
+  assert.deepEqual(events, ['defer', 'digest', 'edit']);
+  assert.equal(request.calls[0][1].flags, MessageFlags.Ephemeral);
+  assert.equal(sent.length, 0, 'a preview never posts in the channel');
+  // The last complete Monday-to-Monday week before now, in the bot's local time.
+  const expected = lastWeekWindow(before);
+  assert.deepEqual(asked, [expected]);
+  assert.ok(expected.to <= before && before - expected.to < 7 * 86400_000);
+  const embed = request.calls[1][1].embeds[0].toJSON();
+  assert.match(embed.title, /^Weekly digest · week \d{1,2}, \d{4}$/);
+  assert.equal(embed.fields.at(-1).value, '[Live readings and history](https://dashboard.test/)');
 });
 
 test('the global manual-post cooldown prevents channel spam without disabling the scheduler', async () => {
