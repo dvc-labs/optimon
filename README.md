@@ -471,8 +471,11 @@ before, from the archive alone, in the read-only query worker:
 - monitoring coverage, gaps and the number of readings for both weeks, so a week with low
   coverage is visible next to the comparison;
 - the alerts that fired: warnings posted in the report channel, by kind. The bot logs
-  each alert it delivers in the archive's metadata (kind, warning or recovery, time), for
-  six weeks and at most 500 entries. Weeks before that log began say "not recorded";
+  each alert it delivers in the archive's metadata (kind, warning or recovery, time), at
+  most 500 entries; each new alert drops entries older than six weeks, so after a quiet
+  stretch older entries stay until the next one. A week before the log began, or before
+  alerts it dropped to stay within 500, says "not recorded", and a week it covers only in
+  part says "recorded since";
 - **cooling under load**: the average temperature of the hottest CPU sensor in readings
   at 80% CPU or more this week, against the four weeks before, with the average CPU of
   those readings. Optimon cannot read the fan speed, so a rise at a similar load is the

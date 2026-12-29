@@ -54,7 +54,7 @@ export interface WeeklyDigest {
   window: DigestWindow;
   current: DigestWeek;
   previous: DigestWeek;
-  /** When the alert log began; warnings before it were not recorded. */
+  /** From when the alert log holds every alert: earlier warnings were not recorded in full. */
   alertsSince: number | null;
   underLoad: { current: LoadTemperature; baseline: LoadTemperature };
 }

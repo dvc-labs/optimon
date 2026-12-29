@@ -420,12 +420,24 @@ export class TelemetryStore {
     });
   }
 
-  /** Adds a delivered alert to the bounded six-week log the weekly digest counts. */
+  /**
+   * Adds a delivered alert to the bounded six-week log the weekly digest counts. When the log
+   * loses alerts, by its 500 bound or because the stored value was damaged, the time from which
+   * it is complete moves later, so the digest marks those weeks as partly or not recorded instead
+   * of counting too few.
+   */
   recordAlert(kind: AlertKind, event: ThermalEvent, at = Date.now()): void {
     if (!isTimestamp(at)) throw namedError('InvalidAlertRecord');
     this.transaction(() => {
-      const log = parseAlertLog(this.metadata(ALERT_LOG_KEY));
-      this.setMetadata(ALERT_LOG_KEY, appendAlert(log, { at, kind, event }));
+      const stored = this.metadata(ALERT_LOG_KEY);
+      const log = parseAlertLog(stored);
+      const { value, completeFrom } = appendAlert(log, { at, kind, event });
+      this.setMetadata(ALERT_LOG_KEY, value);
+      const damaged = stored !== undefined && log.length === 0 && stored !== '[]';
+      const from = damaged ? at : completeFrom;
+      const since = storedTime(this.metadata(ALERT_LOG_SINCE_KEY));
+      if (from !== null && (since === null || from > since))
+        this.setMetadata(ALERT_LOG_SINCE_KEY, String(from));
     });
   }
 
