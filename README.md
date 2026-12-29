@@ -8,7 +8,7 @@
 [![discord.js](https://img.shields.io/github/package-json/dependency-version/dvc-labs/optimon/discord.js?logo=discord&logoColor=white)](https://discord.js.org)
 [![TypeScript](https://img.shields.io/github/package-json/dependency-version/dvc-labs/optimon/dev/typescript?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 
-A Discord companion and public web dashboard for the optiplex home lab. **Version 0.3.2.**
+A Discord companion and public web dashboard for the optiplex home lab. **Version 0.4.0.**
 
 [Terms of Service](docs/TERMS_OF_SERVICE.md) · [Privacy Policy](docs/PRIVACY_POLICY.md)
 
