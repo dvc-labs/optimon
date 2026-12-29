@@ -174,6 +174,9 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   warning level, and the text beside it says what the mark is.
 - The favicon and the new icon use the black background of the dashboard instead of
   dark grey.
+- The Privacy Policy, effective 29 December 2026, names the new readings (CPU clock and
+  throttling, pressure stall, the day-by-day coverage), the weekly digest and its alert
+  log, and the status badge that Shields.io fetches.
 
 ### Removed
 
