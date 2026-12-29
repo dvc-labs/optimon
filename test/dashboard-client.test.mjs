@@ -437,6 +437,69 @@ test('new live details preserve measured zero, unknown per-core values and optio
   assert.equal(ui.element('row-disk').hidden, true);
 });
 
+test('pressure stall keeps a measured zero, shows a dash for what was not reported, and no CPU "all"', async (t) => {
+  const averages = (avg10, avg60, avg300) => ({ avg10, avg60, avg300 });
+  let payload = reading(0, {
+    pressure: {
+      cpu: { some: averages(1.36, 2.38, 2.75), full: null },
+      memory: { some: averages(0, 0.05, 0.01), full: averages(0, 0, 0) },
+      io: null,
+    },
+  });
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload),
+  );
+  const rows = () =>
+    ui.element('pressure-rows').children.map((row) => row.children.map((cell) => cell.textContent));
+  assert.deepEqual(rows(), [
+    ['CPU · some', '1.4%', '2.4%', '2.8%'],
+    ['Memory · some', '0%', '0.1%', '0%'],
+    ['Memory · all', '0%', '0%', '0%'],
+    ['I/O · some', '–', '–', '–'],
+    ['I/O · all', '–', '–', '–'],
+  ]);
+  assert.equal(ui.element('pressure-rows').children[0].children[0].scope, 'row');
+  assert.match(
+    ui.element('pressure-note').textContent,
+    /From 5\.0% on “Memory · all” over 1 minute/,
+  );
+  assert.equal(ui.element('verdict').textContent, 'All quiet.');
+  // An older export without pressure stall: no rows, and the page says why.
+  payload = reading();
+  await ui.poll();
+  assert.deepEqual(rows(), []);
+  assert.match(ui.element('pressure-note').textContent, /^Pressure stall was not reported\./);
+});
+
+test('stalled memory is named in words as well as colour', async (t) => {
+  const averages = (avg10, avg60, avg300) => ({ avg10, avg60, avg300 });
+  const payload = reading(0, {
+    pressure: {
+      cpu: { some: averages(0, 0, 0), full: null },
+      memory: { some: averages(30, 22.5, 9), full: averages(9.84, 7.21, 3.06) },
+      io: { some: averages(0, 0, 0), full: averages(0, 0, 0) },
+    },
+  });
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? history(payload.data.generatedAt) : payload),
+  );
+  assert.equal(ui.element('verdict').textContent, 'Memory is stalling work.');
+  assert.match(
+    ui.element('detail').textContent,
+    /^Every running task waited for memory 7\.2% of the last minute, with 12\.5% of memory in use\./,
+  );
+  assert.equal(ui.element('row-memory').dataset.state, 'hot');
+  assert.equal(
+    ui.element('memory-context').textContent,
+    `12.5% of 8.0${NBSP}GiB, 7.0${NBSP}GiB available · stalling work`,
+  );
+  const stalled = ui.element('pressure-rows').children[2];
+  assert.equal(stalled.dataset.hot, 'true');
+  assert.equal(stalled.children[0].children[0].textContent, ' · above warning');
+  assert.equal(ui.element('pressure-rows').children[1].dataset.hot, 'false');
+  assert.equal(ui.document.title, `31.0${NBSP}°C · Memory is stalling work · optimon`);
+});
+
 test('availability renders observed coverage and dated monitoring gaps as historical data', async (t) => {
   const payload = reading();
   const at = payload.data.generatedAt;
@@ -859,6 +922,12 @@ test('the initial page shows dashes without bars, and the skip link targets some
   assert.match(html, /<main id="main">/);
   // The link names where it goes, not just the logo letters.
   assert.match(html, /class="wordmark"[^>]*aria-label="dvc\., the author’s website"/);
+  // The chart data scrolls inside its box, so a keyboard must be able to reach and scroll it.
+  assert.match(
+    html,
+    /<div class="table-scroll" tabindex="0" role="region" aria-labelledby="table-caption">/,
+  );
+  assert.match(html, /<caption id="table-caption">/);
   assert.match(html, /<h3 id="cpu-detail-title">CPU detail<\/h3>/);
   assert.match(html, /<h3 id="memory-detail-title">Memory detail<\/h3>/);
   assert.match(html, /8&nbsp;GB of DDR4/);
@@ -969,6 +1038,78 @@ test('each reading row draws its last hour: breaks and hatching at gaps, the war
   );
 });
 
+test('memory stall has a reading row with its last hour, a chart metric and a table column', async (t) => {
+  const averages = (avg10, avg60, avg300) => ({ avg10, avg60, avg300 });
+  const payload = reading(0, {
+    pressure: {
+      cpu: { some: averages(1, 1, 1), full: null },
+      memory: { some: averages(0.4, 0.2, 0.1), full: averages(0, 0, 0) },
+      io: { some: averages(0, 0, 0), full: averages(0, 0, 0) },
+    },
+  });
+  const archive = weekArchive(payload.data.generatedAt);
+  // Memory stall was first archived 40 minutes ago: before that is not a gap.
+  archive.memoryStallFirstAt = payload.data.generatedAt - 40 * MINUTE;
+  for (const window of archive.windows) {
+    window.points = Array.from({ length: 60 }, (_, m) => {
+      const at = window.to - 1 - (59 - m) * MINUTE;
+      return { at, cpu: 3, memory: 12, temperature: 31, memoryStall: m >= 20 ? m % 3 : null };
+    });
+    window.memoryStall = { count: 40, min: 0, mean: 1, max: 2 };
+  }
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  assert.equal(ui.element('stall-value').textContent, '0.4');
+  assert.equal(
+    ui.element('stall-context').textContent,
+    'Share of the last 10 s in which a task waited for memory. All tasks at once: 0% of the last minute.',
+  );
+  assert.equal(ui.element('row-stall').dataset.state, 'ok');
+  const hatched = ui
+    .element('spark-memoryStall')
+    .children.filter((c) => c.getAttribute('fill') === 'url(#spark-memoryStall-hatch)');
+  assert.equal(hatched.length, 0, 'the time before memory stall was archived is not hatched');
+  assert.match(
+    ui.element('spark-memoryStall').getAttribute('aria-label'),
+    /^Memory stall, last hour to \d\d:\d\d: average 1\.0%, peak 2\.0%\.$/,
+  );
+  assert.match(ui.element('spark-memoryStall-note').textContent, /scale\s0%–\u206010%$/);
+  ui.click('metric', 'memoryStall');
+  assert.deepEqual(ui.pressed(), ['24h', 'memoryStall']);
+  assert.equal(ui.location.hash, '#24h/memoryStall');
+  assert.match(
+    ui.element('summary').textContent,
+    /^Over the last 24 hours, at least one task waited for memory 1\.0% of the time on average, and 2\.0% at the most\.$/,
+  );
+  assert.match(
+    ui.element('chart-note').textContent,
+    /Memory stall is archived since .+; the time before has no reading and is not a gap\./,
+  );
+  assert.doesNotMatch(ui.element('chart-note').textContent, /Hatched/);
+  const rows = ui.element('table-body').children;
+  assert.equal(rows.length, 60, 'rows with any reading stay');
+  assert.deepEqual(
+    rows
+      .at(-1)
+      .children.slice(1)
+      .map((cell) => cell.textContent),
+    ['3.0%', '12.0%', `31.0${NBSP}°C`, '2.0%'],
+  );
+  assert.equal(rows[0].children[4].textContent, '–', 'before it was archived: a dash, not 0%');
+  // An export with no memory stall at all says so instead of drawing an empty chart as a gap.
+  delete archive.memoryStallFirstAt;
+  for (const window of archive.windows) {
+    delete window.memoryStall;
+    for (const point of window.points) delete point.memoryStall;
+  }
+  archive.generatedAt += 1;
+  payload.data.historyGeneratedAt = archive.generatedAt;
+  await ui.poll();
+  assert.match(ui.element('chart-note').textContent, /Memory stall has no archived readings yet\./);
+  assert.equal(ui.element('table-body').children.at(-1).children[4].textContent, '–');
+});
+
 test('a young archive draws everything recorded so far, and a lone reading as a dot', async (t) => {
   const payload = reading();
   const archive = history(payload.data.generatedAt);
@@ -988,7 +1129,7 @@ test('a young archive draws everything recorded so far, and a lone reading as a 
   assert.match(ui.element('spark-cpu').getAttribute('aria-label'), /^CPU, since \d\d:\d\d: /);
 });
 
-test('the page has no separate trends section; the three rows with history carry a sparkline', async () => {
+test('the page has no separate trends section; the four rows with history carry a sparkline', async () => {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8');
   assert.doesNotMatch(html, /Recent trends|id="trend-|class="trends"/);
   const rows = Object.fromEntries(
@@ -1000,6 +1141,7 @@ test('the page has no separate trends section; the three rows with history carry
     'row-cpu',
     'row-memory',
     'row-temperature',
+    'row-stall',
     'row-load',
     'row-swap',
     'row-disk',
@@ -1008,6 +1150,7 @@ test('the page has no separate trends section; the three rows with history carry
     ['row-cpu', 'cpu', 'CPU'],
     ['row-memory', 'memory', 'Memory'],
     ['row-temperature', 'temperature', 'Temperature'],
+    ['row-stall', 'memoryStall', 'Memory stall'],
   ]) {
     assert.match(
       rows[row],

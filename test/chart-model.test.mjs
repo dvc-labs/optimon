@@ -9,12 +9,15 @@ const {
   HOUR,
   MINUTE,
   GAP_MS,
+  MEMORY_SHORT_PERCENT,
+  MEMORY_STALL_PERCENT,
   METRIC_SPECS,
   SPARK_HEIGHT,
   SPARK_WIDTH,
   availableWindows,
   coverageSentence,
   sampleCountSentence,
+  seriesStart,
   defaultWindow,
   describeAge,
   describeMachine,
@@ -32,6 +35,7 @@ const {
   pageTitle,
   parseViewState,
   plural,
+  pressureRows,
   readingStates,
   runsAndGaps,
   sparkCaption,
@@ -45,7 +49,9 @@ const {
   timeTicks,
   valueScale,
   viewStateHash,
+  visibleGaps,
 } = await import('../web/chart-model.js');
+const { MEMORY_STALL_WARN_PERCENT, MEMORY_WARN_PERCENT } = await import('../dist/monitoring.js');
 const NBSP = '\u00a0';
 const WJ = '\u2060';
 
@@ -82,7 +88,11 @@ test('CPU and memory scales fit the data instead of a flat 0-100 axis', () => {
   assert.equal(valueScale('memory', [12.1, 13.8]).max, 20);
   assert.deepEqual(valueScale('cpu', [96, 99]).ticks, [0, 25, 50, 75, 100]);
   assert.deepEqual(valueScale('cpu', []).ticks, [0, 25, 50, 75, 100]);
-  for (const metric of ['cpu', 'memory']) assert.equal(valueScale(metric, [5]).min, 0);
+  for (const metric of ['cpu', 'memory', 'memoryStall'])
+    assert.equal(valueScale(metric, [5]).min, 0);
+  // Memory stall is mostly near zero: a quiet host reads 0-10%, not a full 0-100 axis.
+  assert.deepEqual(valueScale('memoryStall', [0, 0, 0.4]).ticks, [0, 5, 10]);
+  assert.equal(valueScale('memoryStall', [0, 22]).max, 30);
 });
 
 test('the temperature scale follows the data and only includes the warning line when it is near', () => {
@@ -296,6 +306,56 @@ test('time before the archive began is not a sparkline gap', () => {
   assert.equal(sparkline(window, 'cpu', 80).gaps.length, 1, 'without firstAt it would be a gap');
 });
 
+test('a series that began inside a slice shows no sliver of hatching where it began', () => {
+  const to = Date.UTC(2026, 11, 28, 23, 0);
+  const from = to - 10 * DAY;
+  const slice = (to - from) / 96;
+  const points = Array.from({ length: 96 }, (_, i) => ({
+    at: from + slice * (i + 0.5),
+    memoryStall: i >= 70 ? 0.2 : null,
+  }));
+  const { gaps } = runsAndGaps(points, 'memoryStall', from, to);
+  assert.equal(gaps.length, 1, 'the time before is a leading gap to runsAndGaps');
+  // Archived from an hour into slice 70: what is left before its midpoint is less than a slice.
+  const began = from + slice * 70 + HOUR;
+  assert.deepEqual(visibleGaps(gaps, began, from, to, points.length), []);
+  assert.equal(visibleGaps(gaps, from, from, to, points.length).length, 1);
+  assert.deepEqual(visibleGaps(gaps, null, from, to, points.length), gaps);
+  // A real outage after the start stays a gap.
+  points[80].memoryStall = null;
+  points[81].memoryStall = null;
+  const outage = runsAndGaps(points, 'memoryStall', from, to).gaps;
+  assert.equal(visibleGaps(outage, began, from, to, points.length).length, 1);
+});
+
+test('memory stall starts where it was first archived, and with no reading nothing is missing', () => {
+  const history = { firstAt: 1000, memoryStallFirstAt: 5000 };
+  assert.equal(seriesStart(history, 'cpu'), 1000);
+  assert.equal(seriesStart(history, 'memoryStall'), 5000);
+  assert.equal(seriesStart({ firstAt: 1000, memoryStallFirstAt: null }, 'memoryStall'), Infinity);
+  assert.equal(seriesStart({ firstAt: 1000 }, 'memoryStall'), Infinity, 'an older export');
+  assert.equal(seriesStart(null, 'cpu'), null);
+  const to = Date.UTC(2026, 9, 24, 20, 43, 30);
+  // CPU for the whole hour, memory stall only for the last 20 minutes: it began then.
+  const window = exportedWindow('1h', to, 60);
+  for (const [i, point] of window.points.entries())
+    point.memoryStall = i >= 64 && point.cpu !== null ? 0.5 : null;
+  window.memoryStall = { count: 20, min: 0.5, mean: 0.5, max: 0.5 };
+  const began = window.points[64].at - 20_000;
+  const model = sparkline(
+    window,
+    'memoryStall',
+    80,
+    seriesStart({ firstAt: window.from, memoryStallFirstAt: began }, 'memoryStall'),
+  );
+  assert.equal(model.gaps.length, 0, 'the time before memory stall was archived is not a gap');
+  assert.equal(model.empty, false);
+  assert.equal(sparkline(window, 'memoryStall', 80, window.from).gaps.length, 1);
+  assert.equal(sparkline(window, 'memoryStall', 80, Infinity).gaps.length, 0);
+  assert.equal(METRIC_SPECS.memoryStall.name, 'Memory stall');
+  assert.equal(METRIC_SPECS.memoryStall.format(0.04), '0%');
+});
+
 test('the temperature sparkline draws the warning level once its scale stretches to it', () => {
   const to = Date.UTC(2026, 9, 24, 20, 43, 30);
   const calm = sparkline(exportedWindow('1h', to, 60), 'temperature', 80);
@@ -400,6 +460,10 @@ test('summary and sample-count sentences do not infer uptime from a nominal cade
     summarySentence('temperature', '1h', aggregate, (v) => `${v.toFixed(1)} °C`),
     'Over the last hour, the CPU ran at 2.7 °C on average, peaked at 27.0 °C and never cooled below 1.4 °C.',
   );
+  assert.equal(
+    summarySentence('memoryStall', '7d', { count: 10, min: 0, mean: 0.4, max: 6 }, format),
+    'Over the last 7 days, at least one task waited for memory 0.4% of the time on average, and 6.0% at the most.',
+  );
   assert.match(summarySentence('cpu', '7d', null, format), /no readings/);
   for (const count of [1260, 1404, 1440]) {
     const text = sampleCountSentence(count);
@@ -461,11 +525,72 @@ test('status verdicts do not call missing core readings quiet, and alarms keep p
     describeMachine(hot, 1000).detail,
     /^Core 0 is at 82\.0\s°C, above the 80\.0\s°C warning/,
   );
-  assert.deepEqual(readingStates(hot), { cpu: false, memory: false, temperature: true });
+  assert.deepEqual(readingStates(hot), {
+    cpu: false,
+    memory: false,
+    memoryStall: false,
+    temperature: true,
+  });
   assert.deepEqual(
     readingStates({ ...data, live: { ...data.live, cpuPercent: 80, memory: { percent: 90 } } }),
-    { cpu: true, memory: true, temperature: false },
+    { cpu: true, memory: true, memoryStall: false, temperature: false },
   );
+  // Stalled work: every running task waiting for memory over the last minute, from 5%. It
+  // outranks a full but quiet memory, and the temperature alarm keeps the top spot.
+  const stalled = (avg60, live = data.live) => ({
+    ...data,
+    live: {
+      ...live,
+      pressure: {
+        cpu: null,
+        memory: { some: { avg10: 0, avg60: 0, avg300: 0 }, full: { avg10: 50, avg60, avg300: 0 } },
+        io: null,
+      },
+    },
+  });
+  const short = { ...data.live, memory: { percent: 95 } };
+  assert.equal(describeMachine(stalled(5, short), 1000).verdict, 'Memory is stalling work.');
+  assert.match(
+    describeMachine(stalled(7.21, short), 1000).detail,
+    /^Every running task waited for memory 7\.2% of the last minute, with 95\.0% of memory in use\. Read/,
+  );
+  assert.match(
+    describeMachine(stalled(5, { ...data.live, memory: null }), 1000).detail,
+    /^Every running task waited for memory 5\.0% of the last minute\. Read/,
+  );
+  assert.equal(describeMachine(stalled(4.99, short), 1000).verdict, 'Short on memory.');
+  assert.equal(describeMachine(stalled(4.99), 1000).verdict, 'All quiet.');
+  assert.equal(describeMachine(stalled(50, hot.live), 1000).verdict, 'Running hot.');
+  assert.equal(readingStates(stalled(5)).memoryStall, true);
+  assert.equal(readingStates(stalled(4.99)).memoryStall, false);
+});
+
+test('the dashboard warns at the same memory levels as the Discord memory alert', () => {
+  assert.equal(MEMORY_SHORT_PERCENT, MEMORY_WARN_PERCENT);
+  assert.equal(MEMORY_STALL_PERCENT, MEMORY_STALL_WARN_PERCENT);
+});
+
+test('pressure stall rows show every line the machine reported, and never a CPU "all"', () => {
+  const averages = (avg10, avg60, avg300) => ({ avg10, avg60, avg300 });
+  const data = {
+    live: {
+      pressure: {
+        cpu: { some: averages(1, 2, 3), full: averages(9, 9, 9) },
+        memory: { some: averages(0, 0.5, 0.25), full: averages(9, 5, 1) },
+        io: null,
+      },
+    },
+  };
+  assert.deepEqual(pressureRows(data), [
+    { label: 'CPU · some', values: [1, 2, 3], hot: false },
+    { label: 'Memory · some', values: [0, 0.5, 0.25], hot: false },
+    { label: 'Memory · all', values: [9, 5, 1], hot: true },
+    { label: 'I/O · some', values: [null, null, null], hot: false },
+    { label: 'I/O · all', values: [null, null, null], hot: false },
+  ]);
+  data.live.pressure.memory.full = null;
+  assert.equal(pressureRows(data)[2].hot, false);
+  assert.deepEqual(pressureRows(data)[2].values, [null, null, null]);
 });
 
 test('numbers follow one en-GB convention whatever the browser language', () => {
@@ -551,8 +676,10 @@ test('the URL fragment carries only a known period and metric, and round-trips',
     { key: '365d' },
     { key: 'all' },
   ])
-    for (const metric of ['cpu', 'memory', 'temperature'])
+    for (const metric of ['cpu', 'memory', 'temperature', 'memoryStall'])
       assert.deepEqual(parseViewState(viewStateHash(key, metric)), { window: key, metric });
+  assert.deepEqual(parseViewState('#30d/memoryStall'), { window: '30d', metric: 'memoryStall' });
+  assert.equal(parseViewState('#30d/memorystall'), null);
   assert.equal(viewStateHash('7d', 'temperature'), '#7d/temperature');
   assert.equal(viewStateHash(null, 'memory'), '#memory');
   // A shared period the archive does not cover yet is simply not offered.

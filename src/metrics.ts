@@ -43,6 +43,25 @@ export interface Temperature {
   label: string;
   celsius: number;
 }
+/** Pressure stall averages: the share of time (0-100%) over the last 10, 60 and 300 seconds. */
+export interface PressureAverages {
+  avg10: number;
+  avg60: number;
+  avg300: number;
+}
+/**
+ * One /proc/pressure file. `some`: at least one task waited for the resource. `full`: every
+ * non-idle task waited at once; null when the kernel has no such line or it means nothing.
+ */
+export interface Pressure {
+  some: PressureAverages;
+  full: PressureAverages | null;
+}
+export interface PressureSet {
+  cpu: Pressure | null;
+  memory: Pressure | null;
+  io: Pressure | null;
+}
 export interface Snapshot {
   capturedAt: Date;
   hostUptime: number | null;
@@ -59,6 +78,8 @@ export interface Snapshot {
   cpuDetails: CpuDetails | null;
   memoryBreakdown: MemoryBreakdown | null;
   disk: Memory | null;
+  /** Pressure stall information (PSI); null when none of the three files could be read. */
+  pressure: PressureSet | null;
 }
 
 function cpuTicks(line: string | undefined): CpuTicks {
@@ -239,6 +260,34 @@ export function parseSwap(text: string): Swap {
   return { total, free, used, percent: total === 0 ? 0 : (used / total) * 100 };
 }
 
+const PRESSURE_LINE =
+  /^(some|full) avg10=(\d{1,3}\.\d{2}) avg60=(\d{1,3}\.\d{2}) avg300=(\d{1,3}\.\d{2}) total=(\d+)$/;
+
+/**
+ * A /proc/pressure/{cpu,memory,io} file. Each line is checked whole; the averages must be
+ * percentages and the microsecond total a whole number. The total itself is not kept: it only
+ * counts up since boot. A `some` line is required, `full` is optional (CPU lacks it before Linux
+ * 5.13).
+ */
+export function parsePressure(text: string): Pressure {
+  const lines = new Map<string, PressureAverages>();
+  for (const line of text.trim().split('\n')) {
+    const match = PRESSURE_LINE.exec(line.trim());
+    const values = match ? [match[2], match[3], match[4]].map(Number) : [];
+    if (
+      !match ||
+      lines.has(match[1]!) ||
+      values.some((value) => !(value >= 0 && value <= 100)) ||
+      !Number.isSafeInteger(Number(match[5]))
+    )
+      throw new Error('Invalid pressure stall counters.');
+    lines.set(match[1]!, { avg10: values[0]!, avg60: values[1]!, avg300: values[2]! });
+  }
+  const some = lines.get('some');
+  if (!some) throw new Error('Invalid pressure stall counters.');
+  return { some, full: lines.get('full') ?? null };
+}
+
 export function hottestTemperature(snapshot: Snapshot): number | null {
   return snapshot.temperatures.length
     ? Math.max(...snapshot.temperatures.map((sensor) => sensor.celsius))
@@ -304,33 +353,47 @@ export async function collectSnapshot(
   }
   const memoryText = readFile(join(procPath, 'meminfo'), 'utf8');
   const statText = readFile(join(procPath, 'stat'), 'utf8');
-  const [cpu, memory, swap, hostUptime, load, temperatures, hostState, breakdown, disk] =
-    await Promise.all([
-      read('CPU usage', async () => {
-        const before = parseCpu(await statText);
-        await delay(1000);
-        const after = parseCpu(await readFile(join(procPath, 'stat'), 'utf8'));
-        const percent = cpuUsage(before, after);
-        if (percent === null) throw new Error('CPU counters did not advance.');
-        return { percent, cores: after.cores || null, details: cpuDetails(before, after) };
-      }),
-      read('Memory', async () => parseMemory(await memoryText)),
-      read('Host swap', async () => parseSwap(await memoryText)),
-      read('Host uptime', async () =>
-        parseUptime(await readFile(join(procPath, 'uptime'), 'utf8')),
-      ),
-      read('Load averages', async () =>
-        parseLoad(await readFile(join(procPath, 'loadavg'), 'utf8')),
-      ),
-      read('CPU temperatures', async () => {
-        const values = await readTemperatures(sensorPath);
-        if (!values.length) throw new Error('No readable coretemp sensors.');
-        return values;
-      }),
-      read('Host boot/process counters', async () => parseHostState(await statText)),
-      read('Memory breakdown', async () => parseMemoryBreakdown(await memoryText)),
-      diskPath ? read('Disk space', () => readDisk(diskPath)) : Promise.resolve(null),
-    ]);
+  const pressure = (file: string) => async () =>
+    parsePressure(await readFile(join(procPath, 'pressure', file), 'utf8'));
+  const [
+    cpu,
+    memory,
+    swap,
+    hostUptime,
+    load,
+    temperatures,
+    hostState,
+    breakdown,
+    disk,
+    cpuPressure,
+    memoryPressure,
+    ioPressure,
+  ] = await Promise.all([
+    read('CPU usage', async () => {
+      const before = parseCpu(await statText);
+      await delay(1000);
+      const after = parseCpu(await readFile(join(procPath, 'stat'), 'utf8'));
+      const percent = cpuUsage(before, after);
+      if (percent === null) throw new Error('CPU counters did not advance.');
+      return { percent, cores: after.cores || null, details: cpuDetails(before, after) };
+    }),
+    read('Memory', async () => parseMemory(await memoryText)),
+    read('Host swap', async () => parseSwap(await memoryText)),
+    read('Host uptime', async () => parseUptime(await readFile(join(procPath, 'uptime'), 'utf8'))),
+    read('Load averages', async () => parseLoad(await readFile(join(procPath, 'loadavg'), 'utf8'))),
+    read('CPU temperatures', async () => {
+      const values = await readTemperatures(sensorPath);
+      if (!values.length) throw new Error('No readable coretemp sensors.');
+      return values;
+    }),
+    read('Host boot/process counters', async () => parseHostState(await statText)),
+    read('Memory breakdown', async () => parseMemoryBreakdown(await memoryText)),
+    diskPath ? read('Disk space', () => readDisk(diskPath)) : Promise.resolve(null),
+    // A missing file is unavailable, never replaced by the container's own view.
+    read('CPU pressure', pressure('cpu')),
+    read('Memory pressure', pressure('memory')),
+    read('I/O pressure', pressure('io')),
+  ]);
   return {
     capturedAt: new Date(),
     hostUptime,
@@ -347,5 +410,14 @@ export async function collectSnapshot(
     cpuDetails: cpu?.details ?? null,
     memoryBreakdown: breakdown,
     disk,
+    pressure:
+      cpuPressure || memoryPressure || ioPressure
+        ? {
+            // The kernel reports system-wide CPU "full" as zero: it has no meaning, so drop it.
+            cpu: cpuPressure && { some: cpuPressure.some, full: null },
+            memory: memoryPressure,
+            io: ioPressure,
+          }
+        : null,
   };
 }

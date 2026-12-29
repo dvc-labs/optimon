@@ -1,6 +1,6 @@
 // CI only: run the real entry point with no network and no real credentials.
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -32,6 +32,19 @@ for (let i = 0; i < 100; i++) {
 assert.ok(metrics, 'sampling and public history must start while Discord is unreachable');
 assert.notEqual(metrics.live.cpuPercent, null);
 assert.notEqual(metrics.live.memory, null);
+// Pressure stall comes through the read-only binds when the runner's kernel has it, and is
+// otherwise absent: the empty placeholder files in the image must never pass for a reading.
+if (process.env.PRESSURE_EXPECTED === 'true') {
+  for (const resource of ['cpu', 'memory', 'io'])
+    assert.ok(metrics.live.pressure?.[resource]?.some, `${resource} pressure stall is published`);
+  assert.equal(metrics.live.pressure.cpu.full, null, 'system-wide CPU "all" is never published');
+  assert.ok(metrics.live.pressure.memory.full, 'memory "all" is published');
+  await assert.rejects(
+    writeFile('/host-metrics/proc/pressure/memory', 'some 150000 1000000'),
+    { code: 'EROFS' },
+    'the bind is read-only, so no pressure trigger can be registered',
+  );
+} else assert.equal(metrics.live.pressure, null);
 const db = new DatabaseSync('/tmp/optimon-private/optiplex.sqlite', { readOnly: true });
 assert.ok(db.prepare('SELECT COUNT(*) AS n FROM metrics').get().n > 0);
 assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);

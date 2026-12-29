@@ -10,10 +10,21 @@ import {
   parsePublicHistory,
   type PublicData,
   type PublicHistory,
+  type PublicPressure,
 } from './dashboard-data.js';
-import type { Snapshot } from './metrics.js';
+import type { Pressure, PressureAverages, Snapshot } from './metrics.js';
 import { THERMAL_RECOVER_C, THERMAL_WARN_C } from './monitoring.js';
 import { VERSION } from './version.js';
+
+/** The three averages of each pressure line, by name; nothing else from the collector. */
+function publicPressure(value: Pressure | null): PublicPressure | null {
+  const averages = (line: PressureAverages) => ({
+    avg10: line.avg10,
+    avg60: line.avg60,
+    avg300: line.avg300,
+  });
+  return value && { some: averages(value.some), full: value.full && averages(value.full) };
+}
 
 export interface SnapshotPublisher {
   /** Writes the small live projection. It never waits for the archive. */
@@ -93,6 +104,13 @@ export class DashboardPublisher implements SnapshotPublisher {
           cpuDetails: snapshot.cpuDetails,
           memoryBreakdown: snapshot.memoryBreakdown,
           disk: snapshot.disk,
+          pressure: snapshot.pressure
+            ? {
+                cpu: publicPressure(snapshot.pressure.cpu),
+                memory: publicPressure(snapshot.pressure.memory),
+                io: publicPressure(snapshot.pressure.io),
+              }
+            : null,
           temperatures: snapshot.temperatures
             .filter((t) => TEMPERATURE_LABEL.test(t.label))
             .map((t) => ({ label: t.label, celsius: t.celsius })),

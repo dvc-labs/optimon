@@ -1,7 +1,7 @@
 import {
-  GAP_MS,
   HOUR,
   LOCALE,
+  MEMORY_STALL_PERCENT,
   METRIC_SPECS as METRICS,
   SAMPLE_MS,
   SPARK_HEIGHT,
@@ -22,21 +22,25 @@ import {
   freshness,
   gapBetween,
   hottestReading,
+  memoryStall,
   nearestIndex,
   pageTitle,
   parseViewState,
   percentValue,
   plural,
+  pressureRows,
   readingStates,
   runsAndGaps,
   sampleCountSentence,
   sensorName,
+  seriesStart,
   sparkCaption,
   sparkLabel,
   sparkline,
   sparkPeriod,
   sparkWindow,
   statusChip,
+  visibleGaps,
   summarySentence,
   temperatureBar,
   timeTicks,
@@ -255,8 +259,9 @@ function renderLive() {
   const states = readingStates(data);
   for (const [row, hot] of [
     ['row-cpu', states.cpu],
-    ['row-memory', states.memory],
+    ['row-memory', states.memory || states.memoryStall],
     ['row-temperature', states.temperature],
+    ['row-stall', states.memoryStall],
   ])
     $(row).dataset.state = hot ? 'hot' : 'ok';
   const cpus = now.cores ? plural(now.cores, 'logical CPU') : '';
@@ -268,11 +273,18 @@ function renderLive() {
   const memory = now.memory;
   setSize('memory', memory?.used);
   setBar('memory-bar', memory?.percent);
+  const memoryFlags = [
+    states.memory ? 'short on memory' : null,
+    states.memoryStall ? 'stalling work' : null,
+  ].filter(Boolean);
   setText(
     'memory-context',
     memory
-      ? `${formatPercent(memory.percent)} of ${formatSize(memory.total)}, ${formatSize(memory.available)} available${states.memory ? ' · short on memory' : ''}`
-      : 'Not reported.',
+      ? [
+          `${formatPercent(memory.percent)} of ${formatSize(memory.total)}, ${formatSize(memory.available)} available`,
+          ...memoryFlags,
+        ].join(' · ')
+      : ['Not reported.', ...memoryFlags].join(' · '),
   );
 
   setValue('temp-value', reading ? formatTenths(reading.celsius) : null);
@@ -287,6 +299,24 @@ function renderLive() {
       : states.temperature
         ? `${sensorName(reading.label)}, above the ${level} warning level.`
         : `${sensorName(reading.label)}. Warning level ${level}.`,
+  );
+
+  // The reading the archive keeps: some task waiting for memory, over the last ten seconds.
+  const waiting = now.pressure?.memory?.some.avg10 ?? null;
+  setValue('stall-value', waiting === null ? null : percentValue(waiting));
+  const stall = memoryStall(data);
+  setText(
+    'stall-context',
+    waiting === null
+      ? 'Not reported.'
+      : [
+          'Share of the last 10 s in which a task waited for memory.',
+          stall === null
+            ? null
+            : `All tasks at once: ${formatPercent(stall)} of the last minute${states.memoryStall ? ', stalling work' : ''}.`,
+        ]
+          .filter(Boolean)
+          .join(' '),
   );
 
   const load = now.load;
@@ -368,6 +398,8 @@ function renderLive() {
     memoryRows.append(row);
   }
 
+  renderPressure(data);
+
   const rows = [...now.temperatures].sort(
     (a, b) =>
       Number(b.label.startsWith('Package')) - Number(a.label.startsWith('Package')) ||
@@ -412,6 +444,43 @@ function renderLive() {
     `Host uptime: ${now.hostUptime === null ? 'not reported' : formatSpan(now.hostUptime * 1000)}. Monitor uptime: ${formatSpan(now.botUptime * 1000)}. Readings every minute.`,
   );
   renderArchiveNote();
+}
+
+/** The pressure stall table in the host detail: a dash for what the machine did not report. */
+function renderPressure(data) {
+  const reported = Boolean(data.live.pressure);
+  const stall = memoryStall(data);
+  setText(
+    'pressure-note',
+    !reported
+      ? 'Pressure stall was not reported. It needs Linux pressure stall information (PSI).'
+      : stall === null
+        ? 'The share of time tasks waited for each resource.'
+        : `The share of time tasks waited for each resource. From ${formatPercent(MEMORY_STALL_PERCENT)} on “Memory · all” over 1 minute, memory is stalling work.`,
+  );
+  const body = $('pressure-rows');
+  body.replaceChildren();
+  if (!reported) return;
+  for (const row of pressureRows(data)) {
+    const line = document.createElement('tr');
+    line.dataset.hot = String(row.hot);
+    const name = document.createElement('th');
+    name.scope = 'row';
+    name.textContent = row.label;
+    if (row.hot) {
+      const flag = document.createElement('span');
+      flag.className = 'flag';
+      flag.textContent = ' · above warning';
+      name.append(flag);
+    }
+    line.append(name);
+    for (const value of row.values) {
+      const cell = document.createElement('td');
+      cell.textContent = value === null ? '–' : formatPercent(value);
+      line.append(cell);
+    }
+    body.append(line);
+  }
 }
 
 function renderArchiveNote() {
@@ -474,8 +543,8 @@ function renderSparklines() {
   const recent = sparkWindow(history);
   const period = sparkPeriod(recent, (at) => clock.format(at));
   const warnC = live?.data.thermalWarnC ?? null;
-  for (const metric of ['cpu', 'memory', 'temperature']) {
-    const model = sparkline(recent, metric, warnC, history?.firstAt ?? null);
+  for (const metric of ['cpu', 'memory', 'temperature', 'memoryStall']) {
+    const model = sparkline(recent, metric, warnC, seriesStart(history, metric));
     const chart = $(`spark-${metric}`);
     chart.setAttribute('aria-label', sparkLabel(metric, model, period.spoken));
     setText(`spark-${metric}-note`, sparkCaption(metric, model, period.shown));
@@ -626,15 +695,14 @@ function renderChart() {
     );
   }
 
-  // Stretches with no readings are hatched. Time before the archive began is not an outage.
-  const earliest = history?.firstAt ?? w.from;
-  const visibleGaps = [];
-  for (const gap of gaps) {
-    const from = Math.max(gap.from, earliest);
-    if (gap.to - from <= GAP_MS) continue;
+  // Stretches with no readings are hatched. Time before the archive began, or before memory stall
+  // was recorded, is not an outage.
+  const earliest = seriesStart(history, metric) ?? w.from;
+  const drawnGaps = [];
+  for (const { from, to } of visibleGaps(gaps, earliest, w.from, w.to, w.points.length)) {
     const x0 = Math.max(left, x(from));
-    const x1 = Math.min(right, x(gap.to));
-    visibleGaps.push({ from, to: gap.to, x0, x1 });
+    const x1 = Math.min(right, x(to));
+    drawnGaps.push({ from, to, x0, x1 });
     canvas.append(
       svg('rect', { x: x0, y: top, width: x1 - x0, height: bottom - top, fill: 'url(#gap-hatch)' }),
     );
@@ -695,7 +763,7 @@ function renderChart() {
     bottom,
     drawn,
     xs: drawn.map((p) => p.x),
-    gaps: visibleGaps,
+    gaps: drawnGaps,
     slice: span / Math.max(1, w.points.length),
     cursor,
     marker,
@@ -802,8 +870,15 @@ function renderHistoryText() {
       `The line shows the average of each ${formatSpan(slice)} slice, so a short peak looks lower on it than the highest single reading.`,
     );
   const { gaps } = runsAndGaps(w.points, metric, w.from, w.to);
-  if (gaps.some((g) => g.to - Math.max(g.from, history.firstAt ?? g.from) > GAP_MS))
+  const start = seriesStart(history, metric);
+  if (visibleGaps(gaps, start, w.from, w.to, w.points.length).length)
     notes.push('Hatched stretches have no readings.');
+  if (metric === 'memoryStall' && start === Number.POSITIVE_INFINITY)
+    notes.push('Memory stall has no archived readings yet.');
+  else if (metric === 'memoryStall' && start > w.from)
+    notes.push(
+      `Memory stall is archived since ${shortStamp.format(start)}; the time before has no reading and is not a gap.`,
+    );
   if (live && live.data.generatedAt - history.generatedAt > 600_000)
     notes.push(
       `The history is ${formatSpan(live.data.generatedAt - history.generatedAt)} behind the live readings.`,
@@ -824,14 +899,17 @@ function renderTable() {
     element.textContent = text;
     return element;
   };
+  const keys = ['cpu', 'memory', 'temperature', 'memoryStall'];
+  // An older export has no memory stall at all; that reads as no reading, like a gap.
+  const value = (point, key) => point[key] ?? null;
   for (const point of w.points) {
-    if (point.cpu === null && point.memory === null && point.temperature === null) continue;
+    if (keys.every((key) => value(point, key) === null)) continue;
     const row = document.createElement('tr');
     row.append(
       cell(fmt.format(point.at), true),
-      cell(point.cpu === null ? '–' : METRICS.cpu.format(point.cpu)),
-      cell(point.memory === null ? '–' : METRICS.memory.format(point.memory)),
-      cell(point.temperature === null ? '–' : METRICS.temperature.format(point.temperature)),
+      ...keys.map((key) =>
+        cell(value(point, key) === null ? '–' : METRICS[key].format(value(point, key))),
+      ),
     );
     body.append(row);
   }

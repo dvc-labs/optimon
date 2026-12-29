@@ -171,6 +171,23 @@
               <p class="spark-note" id="spark-temperature-note">Waiting for history.</p>
             </dd>
           </div>
+          <div class="reading" id="row-stall">
+            <dt>Memory stall</dt>
+            <dd class="value" data-empty>
+              <span id="stall-value">–</span><span class="unit unit-tight">%</span>
+            </dd>
+            <dd class="context"><span id="stall-context"></span></dd>
+            <dd class="spark">
+              <svg
+                id="spark-memoryStall"
+                viewBox="0 0 300 40"
+                preserveAspectRatio="none"
+                role="img"
+                aria-label="Memory stall: waiting for history."
+              ></svg>
+              <p class="spark-note" id="spark-memoryStall-note">Waiting for history.</p>
+            </dd>
+          </div>
           <div class="reading" id="row-load">
             <dt>Load</dt>
             <dd class="value" data-empty><span id="load-value">–</span></dd>
@@ -236,6 +253,30 @@
                 are not separate slices to add together.
               </p>
             </section>
+            <section aria-labelledby="pressure-detail-title">
+              <h3 id="pressure-detail-title">Pressure stall</h3>
+              <p class="fine" id="pressure-note">Waiting for readings.</p>
+              <table class="sensors pressure">
+                <caption class="sr-only">
+                  Pressure stall: the share of time tasks waited, averaged over 10 seconds, 1 minute
+                  and 5 minutes
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Waiting for</th>
+                    <th scope="col">10&nbsp;s</th>
+                    <th scope="col">1&nbsp;min</th>
+                    <th scope="col">5&nbsp;min</th>
+                  </tr>
+                </thead>
+                <tbody id="pressure-rows"></tbody>
+              </table>
+              <p class="fine">
+                “Some” is the time at least one task waited; “all” is the time every running task
+                waited at once, when work stands still. The kernel gives no “all” for the CPU as a
+                whole.
+              </p>
+            </section>
           </div>
         </details>
       </section>
@@ -256,11 +297,14 @@
               <button type="button" data-window="365d" aria-pressed="false">1y</button>
               <button type="button" data-window="all" aria-pressed="false">All</button>
             </div>
-            <div class="segmented" role="group" aria-label="Metric">
+            <div class="segmented" role="group" aria-label="Metric" id="metrics">
               <button type="button" data-metric="cpu" aria-pressed="true">CPU</button>
               <button type="button" data-metric="memory" aria-pressed="false">Memory</button>
               <button type="button" data-metric="temperature" aria-pressed="false">
                 Temperature
+              </button>
+              <button type="button" data-metric="memoryStall" aria-pressed="false">
+                Memory stall
               </button>
             </div>
           </div>
@@ -282,7 +326,7 @@
         <p class="fine" id="chart-note"></p>
         <details class="data-table">
           <summary>Show the chart data as a table</summary>
-          <div class="table-scroll">
+          <div class="table-scroll" tabindex="0" role="region" aria-labelledby="table-caption">
             <table>
               <caption id="table-caption">
                 Chart data
@@ -292,7 +336,8 @@
                   <th scope="col">Time</th>
                   <th scope="col">CPU</th>
                   <th scope="col">Memory</th>
-                  <th scope="col">Temperature</th>
+                  <th scope="col">Tempera&shy;ture</th>
+                  <th scope="col">Memory stall</th>
                 </tr>
               </thead>
               <tbody id="table-body"></tbody>

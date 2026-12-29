@@ -12,6 +12,7 @@ import { DashboardPublisher } from '../dist/dashboard-publisher.js';
 import { queryDashboard } from '../dist/dashboard-query.js';
 import {
   parsePublicData,
+  parsePublicHistory,
   PUBLIC_BUCKETS,
   PUBLIC_FILE_LIMIT,
   PUBLIC_HISTORY_MS,
@@ -103,6 +104,20 @@ test('public projection excludes audit IDs, credentials, addresses and unknown n
       { label: 'Core 0', celsius: 31, actorId: secret },
       { label: secret, celsius: 30 },
     ],
+    pressure: {
+      actorId: secret,
+      cpu: {
+        some: { avg10: 1, avg60: 2, avg300: 3, total: 123456789, actorId: secret },
+        // Even if a collector produced one, the system-wide CPU "all" line is never published.
+        full: { avg10: 0, avg60: 0, avg300: 0 },
+      },
+      memory: {
+        some: { avg10: 0, avg60: 0.5, avg300: 0.25 },
+        full: { avg10: 0, avg60: 0, avg300: 0, total: 987654321 },
+        actorId: secret,
+      },
+      io: null,
+    },
   });
   const files = await readdir(f.dataPath);
   assert.deepEqual(files.sort(), ['history.json', 'metrics.json']);
@@ -116,6 +131,8 @@ test('public projection excludes audit IDs, credentials, addresses and unknown n
       'channel-secret',
       'actorId',
       'commands',
+      '123456789',
+      '987654321',
     ])
       assert.ok(!value.includes(marker), `${file} leaked ${marker}`);
     assert.equal((await stat(join(f.dataPath, file))).mode & 0o777, 0o640);
@@ -125,10 +142,36 @@ test('public projection excludes audit IDs, credentials, addresses and unknown n
     'live updates must not rewrite the history payload',
   );
   const raw = JSON.parse(await readFile(join(f.dataPath, 'metrics.json'), 'utf8'));
+  assert.deepEqual(raw.live.pressure, {
+    cpu: { some: { avg10: 1, avg60: 2, avg300: 3 }, full: null },
+    memory: {
+      some: { avg10: 0, avg60: 0.5, avg300: 0.25 },
+      full: { avg10: 0, avg60: 0, avg300: 0 },
+    },
+    io: null,
+  });
   raw.private = 'secret';
   raw.live.secret = 'hidden';
+  raw.live.pressure.memory.full.total = 5;
+  raw.live.pressure.cpu.full = { avg10: 1, avg60: 1, avg300: 1 };
   assert.equal(parsePublicData(raw).private, undefined);
   assert.equal(parsePublicData(raw).live.secret, undefined);
+  assert.deepEqual(parsePublicData(raw).live.pressure.memory.full, {
+    avg10: 0,
+    avg60: 0,
+    avg300: 0,
+  });
+  assert.equal(parsePublicData(raw).live.pressure.cpu.full, null);
+  // An older writer has no pressure stall at all; that is "not reported", not an error.
+  assert.equal(
+    parsePublicData({ ...raw, live: { ...raw.live, pressure: undefined } }).live.pressure,
+    null,
+  );
+  for (const value of [100.01, -0.01, '1', null]) {
+    const bad = structuredClone(raw);
+    bad.live.pressure.io = { some: { avg10: value, avg60: 0, avg300: 0 }, full: null };
+    assert.throws(() => parsePublicData(bad), /InvalidPublicData/, String(value));
+  }
   raw.live.cpuPercent = 101;
   assert.throws(() => parsePublicData(raw));
 });
@@ -180,10 +223,33 @@ test('public archive keeps bounded chart points, missing buckets and all-time da
   const f = await fixture(t);
   f.store.recordMetrics([
     { at: f.now() - 800 * 86400_000, cpu: 80, memory: 70, temperature: 40 },
-    { at: f.now() - 120_000, cpu: 10, memory: 20, temperature: 30 },
-    { at: f.now() - 60_000, cpu: null, memory: 30, temperature: null },
+    { at: f.now() - 120_000, cpu: 10, memory: 20, temperature: 30, memoryStall: 0 },
+    { at: f.now() - 60_000, cpu: null, memory: 30, temperature: null, memoryStall: 4 },
   ]);
   const result = queryDashboard(f.store.db, f.now());
+  // Memory stall began with the second reading; the first is from before it was archived.
+  assert.equal(result.memoryStallFirstAt, f.now() - 120_000);
+  assert.deepEqual(result.windows[0].memoryStall, { count: 2, min: 0, mean: 2, max: 4 });
+  assert.equal(result.windows.at(-1).memoryStall.count, 2);
+  assert.ok(
+    result.windows[0].points.some((p) => p.memoryStall === 0),
+    'a measured zero stays 0',
+  );
+  assert.ok(result.windows.at(-1).points.some((p) => p.memoryStall === null));
+  // A history from an older writer has no memory stall at all: absent reads as none.
+  const older = structuredClone(result);
+  delete older.memoryStallFirstAt;
+  for (const window of older.windows) {
+    delete window.memoryStall;
+    for (const point of window.points) delete point.memoryStall;
+  }
+  const parsed = parsePublicHistory(older);
+  assert.equal(parsed.memoryStallFirstAt, null);
+  assert.ok(parsed.windows.every((w) => w.memoryStall === null));
+  assert.ok(parsed.windows.every((w) => w.points.every((p) => p.memoryStall === null)));
+  const bad = structuredClone(result);
+  bad.windows[0].points[0].memoryStall = 100.5;
+  assert.throws(() => parsePublicHistory(bad), /InvalidPublicData/);
   assert.equal(result.totalSamples, 3);
   assert.equal(result.windows.length, 7);
   assert.equal(result.windows.find((w) => w.key === '365d').count, 2);
@@ -214,6 +280,8 @@ function irregularArchive(end) {
       cpu: reading(0, 100, 0.1),
       memory: reading(0, 100, 0.05),
       temperature: reading(20, 95, 0.2),
+      // Memory stall is archived only for the last 200 days.
+      ...(at > end - 200 * 86400_000 ? { memoryStall: reading(0, 30, 0.1) } : {}),
     });
   return points;
 }
@@ -244,7 +312,7 @@ test('window aggregates come from the bucket reads, match a direct scan and read
   const ranges = [];
   const result = queryDashboard(recordRanges(f.store.db, ranges), f.now());
   const direct = f.store.db.prepare(
-    `SELECT COUNT(*) AS n, ${['cpu', 'memory', 'temperature']
+    `SELECT COUNT(*) AS n, ${['cpu', 'memory', 'temperature', 'memoryStall']
       .map(
         (c) =>
           `COUNT(${c}) AS ${c}Count, MIN(${c}) AS ${c}Min, AVG(${c}) AS ${c}Mean, MAX(${c}) AS ${c}Max`,
@@ -254,7 +322,7 @@ test('window aggregates come from the bucket reads, match a direct scan and read
   for (const window of result.windows) {
     const row = direct.get(window.from, window.to);
     assert.equal(window.count, row.n, window.key);
-    for (const c of ['cpu', 'memory', 'temperature']) {
+    for (const c of ['cpu', 'memory', 'temperature', 'memoryStall']) {
       if (!row[`${c}Count`]) {
         assert.equal(window[c], null);
         continue;
@@ -280,6 +348,10 @@ test('window aggregates come from the bucket reads, match a direct scan and read
     'no second aggregate scan per window',
   );
   assert.equal(ranges.length, result.windows.length * PUBLIC_BUCKETS);
+  assert.ok(
+    JSON.stringify(result).length < PUBLIC_FILE_LIMIT / 2,
+    'four series of 96 slices in seven windows leave the export well within its size limit',
+  );
 });
 
 test('the export keeps exactly the CPU sensor labels the public validator accepts', async (t) => {

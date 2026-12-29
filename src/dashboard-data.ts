@@ -1,5 +1,5 @@
 import type { MonitoringAvailability } from './availability.js';
-import type { CpuDetails, MemoryBreakdown } from './metrics.js';
+import type { CpuDetails, MemoryBreakdown, PressureAverages } from './metrics.js';
 /** The only data contract allowed across the public/private container boundary. */
 export const PUBLIC_SCHEMA = 1;
 export const PUBLIC_FILE_LIMIT = 256 * 1024;
@@ -22,6 +22,8 @@ export interface PublicPoint {
   cpu: number | null;
   memory: number | null;
   temperature: number | null;
+  /** Memory stall (PSI memory "some" avg10), averaged per slice; null before it was archived. */
+  memoryStall: number | null;
 }
 export interface PublicAggregate {
   count: number;
@@ -37,6 +39,7 @@ export interface PublicWindow {
   cpu: PublicAggregate | null;
   memory: PublicAggregate | null;
   temperature: PublicAggregate | null;
+  memoryStall: PublicAggregate | null;
   points: PublicPoint[];
 }
 export interface PublicHistory {
@@ -44,8 +47,20 @@ export interface PublicHistory {
   firstAt: number | null;
   lastAt: number | null;
   totalSamples: number;
+  /** The first archived memory stall reading; the archive before it has none. */
+  memoryStallFirstAt: number | null;
   windows: PublicWindow[];
   availability: MonitoringAvailability | null;
+}
+/** Pressure stall averages only; the microsecond totals since boot stay private. */
+export interface PublicPressure {
+  some: PressureAverages;
+  full: PressureAverages | null;
+}
+export interface PublicPressureSet {
+  cpu: PublicPressure | null;
+  memory: PublicPressure | null;
+  io: PublicPressure | null;
 }
 interface PublicMemory {
   total: number;
@@ -74,6 +89,7 @@ export interface PublicData {
     cpuDetails: CpuDetails | null;
     memoryBreakdown: MemoryBreakdown | null;
     disk: PublicMemory | null;
+    pressure: PublicPressureSet | null;
   };
   history: PublicHistory | null;
 }
@@ -177,6 +193,32 @@ function breakdown(value: unknown): MemoryBreakdown | null {
     pageTables: nullable(v.pageTables),
   };
 }
+function averages(value: unknown): PressureAverages {
+  const v = object(value);
+  return {
+    avg10: numeric(v.avg10, 0, 100),
+    avg60: numeric(v.avg60, 0, 100),
+    avg300: numeric(v.avg300, 0, 100),
+  };
+}
+function pressure(value: unknown, withFull: boolean): PublicPressure | null {
+  if (value === undefined || value === null) return null;
+  const v = object(value);
+  return {
+    some: averages(v.some),
+    full: !withFull || v.full === undefined || v.full === null ? null : averages(v.full),
+  };
+}
+/** Absent from older writers. System-wide CPU "full" has no meaning, so it is never published. */
+function pressureSet(value: unknown): PublicPressureSet | null {
+  if (value === undefined || value === null) return null;
+  const v = object(value);
+  return {
+    cpu: pressure(v.cpu, false),
+    memory: pressure(v.memory, true),
+    io: pressure(v.io, true),
+  };
+}
 /** Reconstruct, never forward arbitrary properties from the writer or a future schema. */
 export function parsePublicHistory(value: unknown): PublicHistory {
   const v = object(value);
@@ -187,6 +229,8 @@ export function parsePublicHistory(value: unknown): PublicHistory {
     firstAt: nullable(v.firstAt),
     lastAt: nullable(v.lastAt),
     totalSamples: numeric(v.totalSamples),
+    // Older writers have no memory stall: absent reads as none recorded.
+    memoryStallFirstAt: nullable(v.memoryStallFirstAt ?? null),
     availability: availability(v.availability),
     windows: v.windows.map((raw, index) => {
       const w = object(raw);
@@ -204,6 +248,7 @@ export function parsePublicHistory(value: unknown): PublicHistory {
         cpu: aggregate(w.cpu, 0, 100),
         memory: aggregate(w.memory, 0, 100),
         temperature: aggregate(w.temperature, -30, 150),
+        memoryStall: aggregate(w.memoryStall ?? null, 0, 100),
         points: w.points.map((rawPoint) => {
           const p = object(rawPoint);
           return {
@@ -211,6 +256,7 @@ export function parsePublicHistory(value: unknown): PublicHistory {
             cpu: nullable(p.cpu, 0, 100),
             memory: nullable(p.memory, 0, 100),
             temperature: nullable(p.temperature, -30, 150),
+            memoryStall: nullable(p.memoryStall ?? null, 0, 100),
           };
         }),
       };
@@ -256,6 +302,7 @@ export function parsePublicData(value: unknown): PublicData {
       cpuDetails: cpuDetails(live.cpuDetails),
       memoryBreakdown: breakdown(live.memoryBreakdown),
       disk: memory(live.disk ?? null),
+      pressure: pressureSet(live.pressure),
     },
     history: v.history === null ? null : parsePublicHistory(v.history),
   };

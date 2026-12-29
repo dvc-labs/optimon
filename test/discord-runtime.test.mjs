@@ -312,6 +312,7 @@ test('report-channel permissions are checked at setup, after a failed post and f
     manual: 0,
     thermal: 0,
     disk: 0,
+    memory: 0,
   });
   missing = [];
   const request = f.interaction('diagnostics');
@@ -373,6 +374,7 @@ test('a failed startup notice counts once, as a startup failure', async (t) => {
     manual: 0,
     thermal: 0,
     disk: 0,
+    memory: 0,
   });
   assert.ok(f.logs.some((entry) => entry.event === 'startup_notification_failed'));
 });

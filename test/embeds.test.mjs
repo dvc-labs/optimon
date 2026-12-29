@@ -12,6 +12,7 @@ import {
   failureEmbed,
   helpEmbed,
   historyEmbed,
+  memoryEmbed,
   notReadyEmbed,
   outagesEmbed,
   pausedEmbed,
@@ -28,14 +29,33 @@ import {
   BRAND_COLOR,
   STATUS_COLORS,
 } from '../dist/embeds.js';
-import { THERMAL_WARN_C, THERMAL_RECOVER_C } from '../dist/monitoring.js';
+import {
+  MEMORY_RECOVER_PERCENT,
+  MEMORY_STALL_WARN_PERCENT,
+  MEMORY_WARN_PERCENT,
+  THERMAL_WARN_C,
+  THERMAL_RECOVER_C,
+} from '../dist/monitoring.js';
 import { VERSION } from '../dist/version.js';
-import { config, ownerId, snapshot, historySummary, telemetryStatus } from './fixtures.mjs';
+import {
+  config,
+  ownerId,
+  pressure,
+  snapshot,
+  historySummary,
+  telemetryStatus,
+} from './fixtures.mjs';
 import { assertDiscordEmbed, field, plain } from './discord-limits.mjs';
 
 const DAY = 86400_000;
 const at = snapshot().capturedAt.getTime();
-const failures = { scheduled: 0, startup: 0, manual: 0, thermal: 0, disk: 0 };
+const failures = { scheduled: 0, startup: 0, manual: 0, thermal: 0, disk: 0, memory: 0 };
+const GIB = 1024 ** 3;
+/** Memory at a given share of 8 GiB in use. */
+function memoryAt(percent) {
+  const used = (percent / 100) * 8 * GIB;
+  return { total: 8 * GIB, used, available: 8 * GIB - used, percent };
+}
 
 function diagnostics(overrides = {}) {
   return {
@@ -106,6 +126,18 @@ test('every embed has the shared footer, a timestamp and Discord-valid field len
       cfg,
     ),
     diskRecovered: diskEmbed('recovered', data, cfg),
+    memoryHot: memoryEmbed('hot', snapshot({ memory: memoryAt(93) }), cfg),
+    memoryRecovered: memoryEmbed('recovered', data, cfg),
+    memoryStalled: memoryEmbed(
+      'hot',
+      snapshot({ pressure: pressure({ memoryFull: [9, 7.2, 3] }) }),
+      cfg,
+    ),
+    memoryUnreported: memoryEmbed(
+      'hot',
+      snapshot({ memory: null, swap: null, memoryBreakdown: null }),
+      cfg,
+    ),
     diagnostics: diagnosticsEmbed(data, cfg, diagnostics()),
     deniedGuild: deniedEmbed('guild'),
     deniedOwner: deniedEmbed('owner'),
@@ -166,6 +198,11 @@ test('every embed stays within Discord limits in its largest form', () => {
     disk: { total: 2 ** 52, used: 2 ** 51, available: 2 ** 51, percent: 50 },
     load: [1234.56, 1234.56, 1234.56],
     temperatures,
+    pressure: pressure({
+      cpu: [100, 100, 100],
+      memory: [100, 100, 100],
+      memoryFull: [100, 100, 100],
+    }),
     unavailable: [
       'CPU usage',
       'Memory',
@@ -176,6 +213,9 @@ test('every embed stays within Discord limits in its largest form', () => {
       'Host boot/process counters',
       'Memory breakdown',
       'Disk space',
+      'CPU pressure',
+      'Memory pressure',
+      'I/O pressure',
     ],
   });
   const gaps = window(30, {
@@ -196,6 +236,7 @@ test('every embed stays within Discord limits in its largest form', () => {
     cpu: { ...metric },
     memory: { ...metric },
     temperature: { ...metric },
+    memoryStall: { ...metric, max: 100 },
   });
   const entries = Array.from({ length: 20 }, (_, index) => ({
     command: 'diagnostics',
@@ -216,6 +257,7 @@ test('every embed stays within Discord limits in its largest form', () => {
     manual: 999999,
     thermal: 999999,
     disk: 999999,
+    memory: 999999,
   };
   const embeds = {
     about: aboutEmbed(cfg, { pausedUntil: at + DAY, lastReportAt: at, failures: counters }),
@@ -230,6 +272,7 @@ test('every embed stays within Discord limits in its largest form', () => {
     startup,
     thermal: thermalEmbed('hot', big, cfg),
     disk: diskEmbed('hot', big, cfg),
+    memory: memoryEmbed('hot', big, cfg),
     diagnostics: diagnosticsEmbed(big, cfg, {
       ...diagnostics(),
       rss: 2 ** 40,
@@ -349,6 +392,32 @@ test('stats lead with short inline readings and name the hottest sensor that set
     /Busy +Temperature\nCPU 0 +3\.0% +Package 78\.0 °C\nCPU 1 +100% +Core 0 +76\.5 °C\nCPU 2 +– +Core 3 +81\.0 °C\n```$/,
   );
   assert.ok(!result.fields.some((item) => item.name === 'Not reported'));
+  // Pressure stall: one-minute averages, "all" only where it means something.
+  assert.equal(
+    plain(field(result, 'Pressure stall · 1-minute average')),
+    [
+      'Share of time tasks waited: some = at least one task, all = every running task at once.',
+      '```',
+      'Waiting      1 min',
+      'CPU some      2.3%',
+      'Memory some   0.1%',
+      'Memory all      0%',
+      'I/O some      0.4%',
+      'I/O all       0.2%',
+      '```',
+    ].join('\n'),
+  );
+  const partial = statsEmbed(
+    snapshot({ pressure: { ...pressure(), io: null }, unavailable: ['I/O pressure'] }),
+    config(),
+  ).toJSON();
+  assert.match(
+    plain(field(partial, 'Pressure stall · 1-minute average')),
+    /I\/O some +–\nI\/O all +–/,
+  );
+  assert.equal(field(partial, 'Not reported'), 'I/O pressure stall');
+  const none = statsEmbed(snapshot({ pressure: null }), config()).toJSON();
+  assert.ok(!none.fields.some((item) => item.name.startsWith('Pressure stall')));
 });
 
 test('readings that round to 0 or 100 and sizes near 1 GiB print what the dashboard prints', () => {
@@ -439,6 +508,59 @@ test('stats colour, server mood, thermal notices and diagnostics share the alert
     plain(thermalEmbed('recovered', below, config()).toJSON().description),
     new RegExp(`${THERMAL_RECOVER_C}\\.0 °C`),
   );
+  // Memory: the same 90% sets the stats colour, the mood, the alert and the diagnostics line.
+  const full = snapshot({ memory: memoryAt(MEMORY_WARN_PERCENT) });
+  const almost = snapshot({ memory: memoryAt(MEMORY_WARN_PERCENT - 0.1) });
+  const stats = statsEmbed(full, config()).toJSON();
+  assert.equal(stats.color, STATUS_COLORS.warn);
+  assert.match(
+    plain(stats.description),
+    /\*\*90\.0% of memory in use\*\*: at or above the 90\.0% warning level\. A channel alert is posted once three readings in a row reach it\./,
+  );
+  assert.equal(statsEmbed(almost, config()).toJSON().color, BRAND_COLOR);
+  assert.doesNotMatch(statsEmbed(almost, config()).toJSON().description, /memory in use/);
+  assert.match(vibeEmbed(full, config()).toJSON().description, /The memory would like a word/);
+  assert.doesNotMatch(vibeEmbed(almost, config()).toJSON().description, /memory/);
+  assert.match(
+    plain(memoryEmbed('hot', full, config()).toJSON().description),
+    new RegExp(`at least \\*\\*${MEMORY_WARN_PERCENT}\\.0%\\*\\* in three background readings`),
+  );
+  assert.match(
+    plain(memoryEmbed('recovered', { ...almost, pressure: null }, config()).toJSON().description),
+    new RegExp(
+      `at or below \\*\\*${MEMORY_RECOVER_PERCENT}\\.0%\\*\\* in three background readings`,
+    ),
+  );
+  assert.match(
+    field(diagnosticsEmbed(full, config(), diagnostics()).toJSON(), 'Reports and alerts'),
+    /Memory alerts: On · 90\.0% used or 5\.0% stall warning \/ 80\.0% and 1\.0% recovery, three readings in a row\n/,
+  );
+  // Memory stall: every running task waiting for memory over the last minute, from 5%.
+  const stalled = snapshot({
+    pressure: pressure({ memoryFull: [0, MEMORY_STALL_WARN_PERCENT, 0] }),
+  });
+  const flowing = snapshot({
+    pressure: pressure({ memoryFull: [60, MEMORY_STALL_WARN_PERCENT - 0.01, 60] }),
+  });
+  const warned = statsEmbed(stalled, config()).toJSON();
+  assert.equal(warned.color, STATUS_COLORS.warn);
+  assert.match(
+    plain(warned.description),
+    /\*\*Every running task waited for memory 5\.0% of the last minute\*\*: at or above the 5\.0% warning level\./,
+  );
+  assert.equal(statsEmbed(flowing, config()).toJSON().color, BRAND_COLOR);
+  assert.match(vibeEmbed(stalled, config()).toJSON().description, /The memory would like a word/);
+  assert.match(
+    plain(memoryEmbed('hot', stalled, config()).toJSON().description),
+    /every running task waited for memory at least \*\*5\.0%\*\* of the last minute, in three background readings/,
+  );
+  assert.match(
+    field(
+      diagnosticsEmbed(snapshot({ pressure: null }), config(), diagnostics()).toJSON(),
+      'Reports and alerts',
+    ),
+    /three readings in a row · stall not reported, so memory use alone decides/,
+  );
 });
 
 test('unreadable collectors are listed with the names Discord shows', () => {
@@ -451,14 +573,27 @@ test('unreadable collectors are listed with the names Discord shows', () => {
       temperatures: [],
       cpuDetails: null,
       runnableTasks: null,
-      unavailable: ['CPU usage', 'Memory', 'Host swap', 'CPU temperatures', 'Memory breakdown'],
+      pressure: null,
+      unavailable: [
+        'CPU usage',
+        'Memory',
+        'Host swap',
+        'CPU temperatures',
+        'Memory breakdown',
+        'CPU pressure',
+        'Memory pressure',
+        'I/O pressure',
+      ],
     }),
     config(),
   ).toJSON();
   for (const name of ['CPU', 'Memory', 'Hottest CPU sensor', 'Load 1/5/15 min'])
     assert.equal(field(result, name), 'Not reported');
   assert.equal(plain(field(result, 'Memory and swap')), 'Memory: Not reported\nSwap: Not reported');
-  assert.equal(field(result, 'Not reported'), 'CPU, Memory, Swap, CPU temperatures, Memory detail');
+  assert.equal(
+    field(result, 'Not reported'),
+    'CPU, Memory, Swap, CPU temperatures, Memory detail, CPU pressure stall, Memory pressure stall, I/O pressure stall',
+  );
   assert.equal(
     field(
       statsEmbed(snapshot({ swap: { total: 0, free: 0, used: 0, percent: 0 } }), config()).toJSON(),
@@ -475,7 +610,7 @@ test('owner diagnostics group status into sections and count each failed channel
     reports: {
       pausedUntil: null,
       lastReportAt: null,
-      failures: { scheduled: 0, startup: 2, manual: 0, thermal: 1, disk: 3 },
+      failures: { scheduled: 0, startup: 2, manual: 0, thermal: 1, disk: 3, memory: 4 },
     },
     historyStorage: telemetryStatus({ metricCount: 24969, firstAt: at - DAY }),
     dashboard: {
@@ -507,14 +642,36 @@ test('owner diagnostics group status into sections and count each failed channel
       'Discord session',
       'Dashboard exports',
       'External heartbeat',
+      'Pressure stall',
       'Readings not reported',
     ],
+  );
+  assert.equal(
+    plain(field(result, 'Pressure stall')),
+    [
+      'Share of time tasks waited: some = at least one task, all = every running task at once. The memory alert watches "Memory all" over 1 minute.',
+      '```',
+      'Waiting      10 s  1 min  5 min',
+      'CPU some     1.5%   2.3%   2.8%',
+      'Memory some  0.1%   0.1%     0%',
+      'Memory all     0%     0%     0%',
+      'I/O some     0.3%   0.4%   0.4%',
+      'I/O all      0.1%   0.2%   0.2%',
+      '```',
+    ].join('\n'),
+  );
+  assert.equal(
+    field(
+      diagnosticsEmbed(snapshot({ pressure: null }), config(), diagnostics()).toJSON(),
+      'Pressure stall',
+    ),
+    'Not reported',
   );
   assert.ok(result.fields.every((item) => !item.inline));
   const reports = plain(field(result, 'Reports and alerts'));
   assert.match(
     reports,
-    /Channel post failures: scheduled 0 · startup 2 · manual 0 · thermal 1 · disk 3/,
+    /Channel post failures: scheduled 0 · startup 2 · manual 0 · thermal 1 · disk 3 · memory 4/,
   );
   assert.match(reports, /Report channel: missing Embed Links/);
   assert.match(reports, /Scheduled reports: Every 60 minutes/);
@@ -555,7 +712,11 @@ test('owner diagnostics group status into sections and count each failed channel
       channel: { checkedAt: at, missing: [], error: 'ReportChannelMismatch' },
     },
   ).toJSON();
-  assert.match(field(off, 'Reports and alerts'), /Thermal alerts: Off\nDisk alerts: Off/);
+  assert.match(
+    field(off, 'Reports and alerts'),
+    /Thermal alerts: Off\nDisk alerts: Off\nMemory alerts: On/,
+    'memory alerts have no setting',
+  );
   assert.match(field(off, 'Reports and alerts'), /Report channel: not found as a text channel/);
 });
 
@@ -685,7 +846,22 @@ test('history uses readings, counts with separators and an honest empty state', 
   const result = historyEmbed(one).toJSON();
   assert.equal(result.title, 'History · last hour');
   assert.match(result.description, /^1 reading in this window\./);
-  assert.match(result.description, /Graph scale: 0–100% or 0–100\u00a0°C \(/);
+  assert.match(
+    result.description,
+    /Graph scale: 0–100% or 0–100\u00a0°C, and 0–10% for memory stall; higher values saturate the graph\.$/,
+  );
+  assert.match(
+    field(result, 'Memory stall · some task waiting'),
+    /^`▁+`\nMin \*\*5\.0%\*\* · average \*\*5\.0%\*\* · peak \*\*5\.0%\*\*\n1 reading$/,
+  );
+  // Readings from before memory stall was archived have none: that is said, never shown as 0.
+  assert.equal(
+    field(
+      historyEmbed(historySummary({ memoryStall: null })).toJSON(),
+      'Memory stall · some task waiting',
+    ),
+    'No memory stall readings in this window. Readings from before it was archived have none.',
+  );
   assert.match(
     field(result, 'CPU'),
     /Min \*\*5\.0%\*\* · average \*\*5\.0%\*\* · peak \*\*5\.0%\*\*\n1 reading$/,
@@ -745,6 +921,18 @@ test('comparisons use days for long windows, explicit signs and a real minus', (
   }).toJSON();
   assert.equal(field(none, 'Previous window'), 'No readings in this window');
   assert.match(field(none, 'CPU'), /Both windows need readings/);
+  current.memoryStall = { ...previous.memoryStall, mean: 0.25 };
+  assert.equal(
+    plain(field(comparisonEmbed({ current, previous }).toJSON(), 'Memory stall')),
+    '5.0% → 0.3% · Δ \u22124.8 percentage points',
+  );
+  assert.match(
+    field(
+      comparisonEmbed({ current, previous: { ...previous, memoryStall: null } }).toJSON(),
+      'Memory stall',
+    ),
+    /Both windows need readings/,
+  );
 });
 
 test('about and help follow the configuration: host name, cadence, pause end and owner block', () => {
@@ -762,12 +950,15 @@ test('about and help follow the configuration: host name, cadence, pause end and
     'help',
   ])
     assert.ok(text.includes(`\`/${command}\``), `/help lists /${command}`);
-  assert.match(field(owner, 'Live readings'), /load, temperatures, disk and per-CPU detail/);
+  assert.match(
+    field(owner, 'Live readings'),
+    /load, temperatures, pressure stall, disk and per-CPU detail/,
+  );
   assert.ok(owner.fields.some((item) => item.name === 'Owner only · private replies'));
   assert.match(field(owner, 'How monitoring works'), /10-second cooldown per person/);
   assert.match(
     field(owner, 'How monitoring works'),
-    /Sampling and thermal alerts continue during a report pause/,
+    /Sampling, thermal alerts and memory alerts continue during a report pause/,
   );
   assert.equal(field(owner, 'Dashboard'), '[Live readings and history](https://dashboard.test/)');
   const publicOnly = helpEmbed(config({ ADMIN_ID: '' })).toJSON();
@@ -778,7 +969,7 @@ test('about and help follow the configuration: host name, cadence, pause end and
   ).toJSON();
   assert.match(
     field(disk, 'How monitoring works'),
-    /Sampling, thermal alerts, disk alerts and the external heartbeat continue during a report pause/,
+    /Sampling, thermal alerts, memory alerts, disk alerts and the external heartbeat continue during a report pause/,
   );
   // Only the config object can hold a one-minute interval; it keeps the singular wording tested.
   const about = aboutEmbed({ ...config({ HOST_NAME: 'lab-box' }), intervalMinutes: 1 }).toJSON();
@@ -874,6 +1065,76 @@ test('alerts start with Warning or Recovered and carry a plain-text line for not
     alertText('disk', 'recovered', full, cfg),
     'Recovered: optiplex root filesystem back at 91.0% used, at or below 85.0%.',
   );
+  const short = snapshot({
+    memory: memoryAt(93.4),
+    swap: { total: 4 * GIB, free: 3 * GIB, used: GIB, percent: 25 },
+  });
+  const memory = memoryEmbed('hot', short, cfg).toJSON();
+  assert.equal(memory.title, 'Warning · Memory');
+  assert.equal(memory.color, STATUS_COLORS.warn);
+  assert.equal(
+    plain(field(memory, 'Memory and swap')),
+    'Memory: 7.5 GiB of 8.0 GiB used (93.4%) · 541 MiB available\nSwap: 1.0 GiB of 4.0 GiB used (25.0%)\nUnreclaimable kernel slab: 80 MiB',
+  );
+  // It says what the percentage means and why it cannot point at a container.
+  assert.match(field(memory, 'Scope'), /MemAvailable/);
+  assert.match(field(memory, 'Scope'), /cannot name the container/);
+  const back = memoryEmbed('recovered', snapshot(), cfg).toJSON();
+  assert.equal(back.title, 'Recovered · Memory');
+  assert.equal(back.color, STATUS_COLORS.ok);
+  assert.equal(
+    plain(
+      field(
+        memoryEmbed(
+          'hot',
+          snapshot({ memory: null, swap: null, memoryBreakdown: null }),
+          cfg,
+        ).toJSON(),
+        'Memory and swap',
+      ),
+    ),
+    'Memory: Not reported\nSwap: Not reported\nUnreclaimable kernel slab: Not reported',
+  );
+  assert.equal(
+    alertText('memory', 'hot', short, cfg),
+    'Warning: optiplex memory 93.4% used, at or above the 90.0% warning level for three readings in a row.',
+  );
+  assert.equal(
+    alertText('memory', 'recovered', snapshot(), cfg),
+    'Recovered: optiplex memory back at 12.5% used and 0% stall, at or below 80.0% and 1.0%.',
+  );
+  assert.equal(
+    alertText('memory', 'recovered', snapshot({ pressure: null }), cfg),
+    'Recovered: optiplex memory back at 12.5% used, at or below 80.0%.',
+  );
+  assert.match(
+    plain(memoryEmbed('recovered', snapshot(), cfg).toJSON().description),
+    /stayed at or below \*\*80\.0%\*\*, and memory stall at or below \*\*1\.0%\*\*, in three background readings in a row\.$/,
+  );
+  const stall = pressure({ memory: [30, 22.5, 9], memoryFull: [9, 7.2, 3] });
+  const stalled = snapshot({ pressure: stall });
+  assert.equal(
+    alertText('memory', 'hot', stalled, cfg),
+    'Warning: optiplex memory stalling every running task 7.2% of the last minute, at or above the 5.0% warning level for three readings in a row.',
+  );
+  assert.equal(
+    alertText('memory', 'hot', snapshot({ memory: memoryAt(93.4), pressure: stall }), cfg),
+    'Warning: optiplex memory 93.4% used and stalling every running task 7.2% of the last minute, at or above the 90.0% and 5.0% warning levels for three readings in a row.',
+  );
+  const both = memoryEmbed('hot', snapshot({ memory: memoryAt(93.4), pressure: stall }), cfg);
+  assert.match(
+    plain(both.toJSON().description),
+    /^Memory use on \*\*optiplex\*\* reached at least \*\*90\.0%\*\*, and every running task waited for memory at least \*\*5\.0%\*\* of the last minute, in three background readings in a row\.$/,
+  );
+  assert.equal(
+    plain(field(both.toJSON(), 'Memory stall')),
+    'All tasks waited 7.2% · some task waited 22.5% of the last minute',
+  );
+  assert.equal(
+    field(memoryEmbed('hot', snapshot({ pressure: null }), cfg).toJSON(), 'Memory stall'),
+    'Not reported',
+  );
+  assert.match(field(both.toJSON(), 'Scope'), /pressure stall information/);
 });
 
 test('a full audit page shows mentions and readable outcomes, never command arguments', () => {
@@ -942,7 +1203,7 @@ test('pause and resume replies match what keeps running and whether anything was
   const paused = pausedEmbed(until, config()).toJSON();
   assert.equal(
     paused.description,
-    `Paused until <t:${until / 1000}:f> (<t:${until / 1000}:R>).\nSampling and thermal alerts continue. A bot restart clears the pause.`,
+    `Paused until <t:${until / 1000}:f> (<t:${until / 1000}:R>).\nSampling, thermal alerts and memory alerts continue. A bot restart clears the pause.`,
   );
   const everything = pausedEmbed(
     until,
@@ -950,11 +1211,11 @@ test('pause and resume replies match what keeps running and whether anything was
   ).toJSON();
   assert.match(
     everything.description,
-    /Sampling, thermal alerts, disk alerts and the external heartbeat continue\./,
+    /Sampling, thermal alerts, memory alerts, disk alerts and the external heartbeat continue\./,
   );
   assert.match(
     pausedEmbed(until, config({ THERMAL_ALERTS_ENABLED: 'false' })).toJSON().description,
-    /\nSampling continues\. A bot restart clears the pause\.$/,
+    /\nSampling and memory alerts continue\. A bot restart clears the pause\.$/,
   );
   assert.equal(resumedEmbed(config(), true).toJSON().title, 'Scheduled reports resumed');
   assert.match(

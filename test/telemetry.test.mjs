@@ -111,8 +111,8 @@ test('a second local connection reads committed WAL data while the writer has an
   }
 });
 
-test('SIGKILL during schema creation or on either side of the import commit leaves migration restartable', async (t) => {
-  for (const phase of ['schema', 'before-import-commit', 'after-import-commit']) {
+test('SIGKILL during schema creation, the memory stall column or on either side of the import commit leaves migration restartable', async (t) => {
+  for (const phase of ['schema', 'column', 'before-import-commit', 'after-import-commit']) {
     const { directory, path } = await fixture(t);
     const legacy = join(directory, 'history.json');
     await writeFile(
@@ -131,8 +131,11 @@ test('SIGKILL during schema creation or on either side of the import commit leav
       const phase = process.argv[3];
       const execute = DatabaseSync.prototype.exec;
       DatabaseSync.prototype.exec = function(sql) {
-        if (phase === 'schema' && sql.includes('CREATE TABLE IF NOT EXISTS metrics')) {
-          execute.call(this, sql.slice(0, sql.lastIndexOf('COMMIT;')));
+        if (
+          (phase === 'schema' && sql.includes('CREATE TABLE IF NOT EXISTS metrics')) ||
+          (phase === 'column' && sql.startsWith('ALTER TABLE metrics ADD COLUMN memoryStall'))
+        ) {
+          execute.call(this, sql);
           process.kill(process.pid, 'SIGKILL');
         }
         if (sql === 'COMMIT' && phase === 'before-import-commit') process.kill(process.pid, 'SIGKILL');
@@ -157,12 +160,93 @@ test('SIGKILL during schema creation or on either side of the import commit leav
     );
     assert.equal(recovered.status().recoveries, 0, 'an interrupted transaction is not corruption');
     assert.equal(recovered.db.prepare('PRAGMA user_version').get().user_version, 1);
+    assert.equal(
+      recovered.db
+        .prepare("SELECT COUNT(*) AS n FROM pragma_table_info('metrics') WHERE name='memoryStall'")
+        .get().n,
+      1,
+      `${phase}: the column is added exactly once`,
+    );
     recovered.close();
     const repeated = await TelemetryStore.open(path, legacy);
     assert.equal(repeated.status().metricCount, 2);
     repeated.close();
     assert.deepEqual(await readFile(`${legacy}.migrated`), original);
   }
+});
+
+// The schema an image from before memory stall creates, and the statements it runs.
+const OLDER_SCHEMA = `BEGIN IMMEDIATE;
+  CREATE TABLE IF NOT EXISTS metrics (
+    at INTEGER PRIMARY KEY CHECK(at >= 0 AND at <= 8640000000000000),
+    cpu REAL CHECK(cpu BETWEEN 0 AND 100), memory REAL CHECK(memory BETWEEN 0 AND 100),
+    temperature REAL CHECK(temperature BETWEEN -30 AND 150)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS commands (
+    id TEXT PRIMARY KEY, command TEXT NOT NULL, actorId TEXT NOT NULL,
+    guildId TEXT NOT NULL, channelId TEXT, startedAt INTEGER NOT NULL,
+    finishedAt INTEGER, outcome TEXT NOT NULL, durationMs INTEGER
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS commands_time ON commands(startedAt DESC);
+  CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+  PRAGMA user_version=1; COMMIT;`;
+const OLDER_INSERT = 'INSERT OR IGNORE INTO metrics(at,cpu,memory,temperature) VALUES(?,?,?,?)';
+
+test('an archive from before memory stall gains the column under user_version 1, and an older image still uses it', async (t) => {
+  const { path } = await fixture(t);
+  const older = new DatabaseSync(path);
+  older.exec(OLDER_SCHEMA);
+  older.prepare(OLDER_INSERT).run(now - 120_000, 10, 20, 30);
+  older.close();
+
+  let store = await TelemetryStore.open(path);
+  const columns = () =>
+    store.db
+      .prepare("SELECT name, type FROM pragma_table_info('metrics')")
+      .all()
+      .map(({ name, type }) => `${name} ${type}`);
+  assert.deepEqual(columns(), [
+    'at INTEGER',
+    'cpu REAL',
+    'memory REAL',
+    'temperature REAL',
+    'memoryStall REAL',
+  ]);
+  assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 1);
+  store.recordMetrics([point(now - 60_000, { memoryStall: 2.345 })]);
+  assert.deepEqual(
+    store.db
+      .prepare('SELECT memoryStall FROM metrics ORDER BY at')
+      .all()
+      .map((row) => row.memoryStall),
+    [null, 2.3],
+    'the reading from before stays unmeasured, not zero',
+  );
+  // STRICT typing and the range check apply to the added column as to the others.
+  assert.throws(() => store.db.prepare('INSERT INTO metrics(at,memoryStall) VALUES(1,101)').run());
+  assert.throws(() => store.db.prepare("INSERT INTO metrics(at,memoryStall) VALUES(2,'x')").run());
+  store.close();
+
+  // A rollback to an image from before: its schema script, inserts and reads keep working.
+  const rolledBack = new DatabaseSync(path);
+  rolledBack.exec(OLDER_SCHEMA);
+  rolledBack.prepare(OLDER_INSERT).run(now, 11, 21, 31);
+  assert.equal(
+    rolledBack.prepare('SELECT COUNT(cpu) AS n FROM metrics WHERE at>=? AND at<?').get(0, now + 1)
+      .n,
+    3,
+  );
+  rolledBack.prepare('SELECT at,cpu,memory,temperature FROM metrics LIMIT 0').all();
+  rolledBack.close();
+
+  store = await TelemetryStore.open(path);
+  t.after(() => store.close());
+  assert.equal(store.status().metricCount, 3);
+  assert.deepEqual(columns().length, 5, 'reopening does not add the column twice');
+  const summary = querySummary(store.db, 60, now);
+  assert.equal(summary.count, 3);
+  assert.equal(summary.memoryStall.count, 1, 'rows written during the rollback have no stall');
+  assert.equal(summary.memoryStall.mean, 2.3);
 });
 
 test('corrupt legacy history is quarantined byte-for-byte and monitoring gets a usable database', async (t) => {

@@ -1,8 +1,10 @@
 // Local visual QA only. No Discord login, production database, secrets or external requests.
 //   npm run build && node scripts/preview.mjs [--port 3000] [--host 0.0.0.0]
-//     [--scenario normal|young|stale|hot]
+//     [--scenario normal|young|stale|hot|stall]
 // normal: ten days of history with two outages. young: forty minutes of history.
 // stale: the last reading is 25 minutes old. hot: the CPU package is above the warning level.
+// stall: memory is nearly full and every running task waits for it: memory is stalling work.
+// Memory stall history covers the last three days, as after an upgrade.
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,8 +28,8 @@ const port = Number(process.env.PORT || values.port || '3000');
 // Loopback by default; pass --host 0.0.0.0 to reach it from a VM, container or phone.
 const host = values.host || '127.0.0.1';
 const scenario = values.scenario || 'normal';
-if (!['normal', 'young', 'stale', 'hot'].includes(scenario)) {
-  console.error('--scenario must be normal, young, stale or hot.');
+if (!['normal', 'young', 'stale', 'hot', 'stall'].includes(scenario)) {
+  console.error('--scenario must be normal, young, stale, hot or stall.');
   process.exit(1);
 }
 
@@ -53,20 +55,35 @@ function reading(at) {
   let cpu = 1.4 + noise() * 1.6 + (noise() < 0.03 ? noise() * 18 : 0);
   if (hour > 3 && hour < 3.4) cpu += 18 + noise() * 8;
   if (hour > 12 && hour < 12.1) cpu += 6;
-  const memory =
+  let memory =
     12.3 + Math.sin(ago * 1.7) * 0.8 + noise() * 0.3 + (hour > 3 && hour < 3.4 ? 1.5 : 0);
+  // In the stall scenario memory filled up over the last half hour, as the live reading says.
+  if (scenario === 'stall' && started - at < 30 * MINUTE) memory = 90.5 + noise() * 1.5;
   const temperature =
     31 + 4 * Math.sin(((hour - 9) / 24) * Math.PI * 2) + cpu * 0.28 + noise() * 0.8;
+  // Memory stall is archived for the last three days only, as after an upgrade: mostly zero, a
+  // little during the nightly backup. In the stall scenario the last half hour is starved.
+  let stall = null;
+  if (ago < 3) {
+    stall = noise() < 0.02 ? noise() * 0.8 : 0;
+    if (hour > 3 && hour < 3.4) stall += 0.6 + noise() * 1.6;
+    if (scenario === 'stall' && started - at < 30 * MINUTE) stall = 14 + noise() * 12;
+  }
   // Now and then the sensor read fails and only the temperature is missing.
-  return [+cpu.toFixed(1), +memory.toFixed(1), noise() < 0.004 ? null : +temperature.toFixed(1)];
+  return [
+    +cpu.toFixed(1),
+    +memory.toFixed(1),
+    noise() < 0.004 ? null : +temperature.toFixed(1),
+    stall === null ? null : +stall.toFixed(1),
+  ];
 }
 
 const archive = new DatabaseSync(':memory:');
 archive.exec(
-  'CREATE TABLE metrics (at INTEGER PRIMARY KEY, cpu REAL, memory REAL, temperature REAL) STRICT',
+  'CREATE TABLE metrics (at INTEGER PRIMARY KEY, cpu REAL, memory REAL, temperature REAL, memoryStall REAL) STRICT',
 );
 const insert = archive.prepare(
-  'INSERT INTO metrics (at, cpu, memory, temperature) VALUES (?, ?, ?, ?)',
+  'INSERT INTO metrics (at, cpu, memory, temperature, memoryStall) VALUES (?, ?, ?, ?, ?)',
 );
 let filledTo = firstMinute - 1;
 function fill(until) {
@@ -85,9 +102,13 @@ async function publishHistory() {
   await writeFile(join(directory, 'history.json'), JSON.stringify(queryDashboard(archive, now)));
 }
 
+/** Pressure stall averages (10 s, 1 min, 5 min) as the kernel prints them: two decimals. */
+const averages = (avg10, avg60, avg300) => ({ avg10, avg60, avg300 });
+
 async function update() {
   const at = scenario === 'stale' ? started - 25 * MINUTE : Date.now();
   const hot = scenario === 'hot';
+  const stall = scenario === 'stall';
   const cores = [29, 31, 30, 28, 29, 27].map((celsius) => (hot ? celsius + 47 : celsius));
   await writeFile(
     join(directory, 'metrics.json'),
@@ -111,8 +132,8 @@ async function update() {
           perCore: cores.map((_, id) => ({ id, percent: hot ? 65 + id : 1 + id })),
         },
         memoryBreakdown: {
-          free: 6800000000,
-          cached: 450000000,
+          free: stall ? 190000000 : 6800000000,
+          cached: stall ? 310000000 : 450000000,
           buffers: 35000000,
           slab: 120000000,
           reclaimableSlab: 30000000,
@@ -121,8 +142,24 @@ async function update() {
           pageTables: 7500000,
         },
         disk: { total: 250000000000, used: 10000000000, available: 228000000000, percent: 4.2 },
-        memory: { total: 8136000000, used: 1002000000, available: 7134000000, percent: 12.3 },
-        swap: { total: 4294967296, used: 0, available: 4294967296, percent: 0 },
+        memory: stall
+          ? { total: 8136000000, used: 7480000000, available: 656000000, percent: 91.9 }
+          : { total: 8136000000, used: 1002000000, available: 7134000000, percent: 12.3 },
+        swap: stall
+          ? { total: 4294967296, used: 1288490189, available: 3006477107, percent: 30 }
+          : { total: 4294967296, used: 0, available: 4294967296, percent: 0 },
+        pressure: {
+          cpu: {
+            some: hot ? averages(18.42, 15.17, 9.63) : averages(0.61, 0.88, 1.12),
+            full: null,
+          },
+          memory: stall
+            ? { some: averages(24.13, 19.62, 8.41), full: averages(9.84, 7.21, 3.06) }
+            : { some: averages(0, 0.02, 0.01), full: averages(0, 0, 0) },
+          io: stall
+            ? { some: averages(12.5, 10.08, 4.4), full: averages(6.02, 4.87, 2.1) }
+            : { some: averages(0.21, 0.4, 0.33), full: averages(0.1, 0.19, 0.17) },
+        },
         load: hot ? [4.12, 3.77, 2.9] : [0.08, 0.11, 0.09],
         temperatures: [
           { label: 'Package id 0', celsius: hot ? 82 : 34 },

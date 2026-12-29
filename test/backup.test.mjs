@@ -60,21 +60,51 @@ test('successful backups retain the current and one previous verified generation
   );
 });
 test('a physically readable but logically corrupt snapshot cannot replace either good backup', async (t) => {
-  const f = await fixture(t);
-  f.add();
-  await backupDatabase(f.path);
-  f.add();
-  await backupDatabase(f.path);
-  const current = await readFile(f.current);
-  const previous = await readFile(f.previous);
-  f.store.db.exec('PRAGMA ignore_check_constraints=ON; INSERT INTO metrics(at,cpu) VALUES(1,999);');
-  await assert.rejects(backupDatabase(f.path), { name: 'CorruptBackupDatabase' });
-  assert.deepEqual(await readFile(f.current), current);
-  assert.deepEqual(await readFile(f.previous), previous);
-  assert.equal(
-    (await readdir(f.directory)).some((name) => name.includes('.tmp')),
-    false,
-  );
+  for (const corrupt of [
+    'INSERT INTO metrics(at,cpu) VALUES(1,999)',
+    'INSERT INTO metrics(at,memoryStall) VALUES(1,100.5)',
+  ]) {
+    const f = await fixture(t);
+    f.add();
+    await backupDatabase(f.path);
+    f.add();
+    await backupDatabase(f.path);
+    const current = await readFile(f.current);
+    const previous = await readFile(f.previous);
+    f.store.db.exec(`PRAGMA ignore_check_constraints=ON; ${corrupt};`);
+    await assert.rejects(backupDatabase(f.path), { name: 'CorruptBackupDatabase' }, corrupt);
+    assert.deepEqual(await readFile(f.current), current);
+    assert.deepEqual(await readFile(f.previous), previous);
+    assert.equal(
+      (await readdir(f.directory)).some((name) => name.includes('.tmp')),
+      false,
+    );
+  }
+});
+test('a backup from before memory stall still verifies, so an older generation can be restored', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'optiplex-backup-older-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const older = join(directory, 'optiplex.backup.sqlite');
+  const db = new DatabaseSync(older);
+  db.exec(`PRAGMA user_version=1;
+    CREATE TABLE metrics (
+      at INTEGER PRIMARY KEY CHECK(at >= 0 AND at <= 8640000000000000),
+      cpu REAL CHECK(cpu BETWEEN 0 AND 100), memory REAL CHECK(memory BETWEEN 0 AND 100),
+      temperature REAL CHECK(temperature BETWEEN -30 AND 150)
+    ) STRICT;
+    CREATE TABLE commands (
+      id TEXT PRIMARY KEY, command TEXT NOT NULL, actorId TEXT NOT NULL,
+      guildId TEXT NOT NULL, channelId TEXT, startedAt INTEGER NOT NULL,
+      finishedAt INTEGER, outcome TEXT NOT NULL, durationMs INTEGER
+    ) STRICT;
+    CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+    INSERT INTO metrics VALUES (1000, 10, 20, 30);`);
+  db.close();
+  verifyBackup(older);
+  const bad = new DatabaseSync(older);
+  bad.exec('PRAGMA ignore_check_constraints=ON; INSERT INTO metrics(at,cpu) VALUES(2000,999);');
+  bad.close();
+  assert.throws(() => verifyBackup(older), { name: 'CorruptBackupDatabase' });
 });
 test('a damaged current backup never rotates over a good previous generation', async (t) => {
   const f = await fixture(t);

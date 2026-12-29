@@ -55,7 +55,7 @@ if (process.env.HISTORY_SMOKE_PHASE === 'save') {
     1,
     'legacy history must be migrated even when older than 24h',
   );
-  store.recordMetrics([{ at: now, cpu: 12.5, memory: 25, temperature: 31 }]);
+  store.recordMetrics([{ at: now, cpu: 12.5, memory: 25, temperature: 31, memoryStall: 1.5 }]);
   store.startCommand({
     id: '444444444444444444',
     command: 'stats',
@@ -74,6 +74,14 @@ if (process.env.HISTORY_SMOKE_PHASE === 'save') {
   );
   assert.equal((await reader.summary(10080)).count, 2);
   assert.equal((await reader.summary(1440)).cpu.mean, 12.5);
+  // Memory stall survives too; the migrated legacy reading has none, which is not a zero.
+  assert.deepEqual(
+    [
+      (await reader.summary(10080)).memoryStall.mean,
+      (await reader.summary(10080)).memoryStall.count,
+    ],
+    [1.5, 1],
+  );
   assert.equal(store.recentCommands()[0].outcome, 'ok');
   assert.equal(store.status().commandCount, 1);
 }
@@ -83,6 +91,8 @@ const snapshotUri = pathToFileURL(snapshot);
 snapshotUri.searchParams.set('immutable', '1');
 const backup = new DatabaseSync(snapshotUri.href, { readOnly: true });
 assert.equal(backup.prepare('SELECT COUNT(*) AS n FROM metrics').get().n, 2);
+assert.equal(backup.prepare('SELECT COUNT(memoryStall) AS n FROM metrics').get().n, 1);
+assert.equal(backup.prepare('PRAGMA user_version').get().user_version, 1);
 assert.equal(backup.prepare('SELECT outcome FROM commands').get().outcome, 'ok');
 backup.close();
 assert.equal(store.status().healthy, true);

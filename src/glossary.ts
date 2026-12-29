@@ -12,6 +12,8 @@ export const LABELS = {
   monitorUptime: 'Monitor uptime',
   disk: 'Root filesystem',
   coverage: 'Monitoring coverage',
+  pressure: 'Pressure stall',
+  memoryStall: 'Memory stall',
 } as const;
 
 /** The user-facing word for one archived or live sample. */
@@ -49,6 +51,9 @@ const COLLECTOR_LABELS: Record<string, string> = {
   'Host boot/process counters': 'Host boot time and runnable tasks',
   'Memory breakdown': 'Memory detail',
   'Disk space': LABELS.disk,
+  'CPU pressure': 'CPU pressure stall',
+  'Memory pressure': 'Memory pressure stall',
+  'I/O pressure': 'I/O pressure stall',
 };
 
 /** Readable names for unreadable collectors; unknown names pass through unchanged. */

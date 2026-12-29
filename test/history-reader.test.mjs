@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ArchiveReader } from '../dist/history-reader.js';
@@ -76,6 +77,26 @@ test('the query worker cannot mark an active command interrupted or modify the w
   f.store.recordMetrics([point(f.now())]);
   assert.equal((await f.reader.compare(60)).current.count, 1);
 });
+test('the read-only worker answers from an archive without the memory stall column', async (t) => {
+  // Only the writer migrates. The worker must never name the column in an archive that lacks it,
+  // such as one an older image created and nothing has opened for writing since.
+  const f = await fixture(t, false);
+  const older = new DatabaseSync(f.path);
+  older.exec(`PRAGMA journal_mode=WAL; PRAGMA user_version=1;
+    CREATE TABLE metrics (at INTEGER PRIMARY KEY, cpu REAL, memory REAL, temperature REAL) STRICT;`);
+  older.prepare('INSERT INTO metrics VALUES (?,?,?,?)').run(f.now(), 10, 20, 30);
+  older.close();
+  const summary = await f.reader.summary(60);
+  assert.equal(summary.count, 1);
+  assert.equal(summary.cpu.mean, 10);
+  assert.equal(summary.memoryStall, null);
+  assert.equal((await f.reader.compare(60)).current.memoryStall, null);
+  const history = await f.reader.dashboard();
+  assert.equal(history.memoryStallFirstAt, null);
+  assert.ok(history.windows.every((w) => w.memoryStall === null));
+  assert.ok(history.windows.every((w) => w.points.every((p) => p.memoryStall === null)));
+});
+
 test('cold year-long comparisons allow main-thread timers to run while SQLite scans the archive', async (t) => {
   const f = await fixture(t);
   // More than a year at one sample/minute; setup is outside the responsiveness check.

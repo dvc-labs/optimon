@@ -17,6 +17,7 @@ import {
   parseMemoryBreakdown,
   diskFromStatfs,
   readDisk,
+  parsePressure,
 } from '../dist/metrics.js';
 
 test('CPU sampling excludes double-counted guest counters and includes iowait in idle', () => {
@@ -79,8 +80,74 @@ test('missing host mounts produce explicit unavailable metrics, never container 
   assert.equal(snapshot.cpuPercent, null);
   assert.equal(snapshot.load, null);
   assert.equal(snapshot.swap, null);
-  assert.equal(snapshot.unavailable.length, 8);
+  assert.equal(snapshot.pressure, null);
+  assert.equal(snapshot.unavailable.length, 11);
+  for (const name of ['CPU pressure', 'Memory pressure', 'I/O pressure'])
+    assert.ok(snapshot.unavailable.includes(name), name);
   assert.ok(snapshot.botUptime >= 0);
+});
+
+const PSI = {
+  cpu: 'some avg10=1.25 avg60=2.50 avg300=2.75 total=3300000000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n',
+  memory:
+    'some avg10=0.00 avg60=0.05 avg300=0.01 total=500000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=480000\n',
+  io: 'some avg10=12.50 avg60=100.00 avg300=0.38 total=170000000\nfull avg10=0.00 avg60=7.21 avg300=0.35 total=160000000\n',
+};
+
+test('pressure stall lines are parsed whole: percentages, an optional full line, no totals kept', () => {
+  assert.deepEqual(parsePressure(PSI.io), {
+    some: { avg10: 12.5, avg60: 100, avg300: 0.38 },
+    full: { avg10: 0, avg60: 7.21, avg300: 0.35 },
+  });
+  // Kernels before 5.13 print no full line for the CPU.
+  assert.deepEqual(parsePressure('some avg10=0.10 avg60=0.20 avg300=0.30 total=12\n'), {
+    some: { avg10: 0.1, avg60: 0.2, avg300: 0.3 },
+    full: null,
+  });
+  for (const bad of [
+    '',
+    'full avg10=0.00 avg60=0.00 avg300=0.00 total=0',
+    'some avg10=100.01 avg60=0.00 avg300=0.00 total=0',
+    'some avg10=-1.00 avg60=0.00 avg300=0.00 total=0',
+    'some avg10=1.00 avg60=0.00 avg300=0.00 total=-5',
+    'some avg10=1 avg60=0.00 avg300=0.00 total=0',
+    'some avg10=1.00 avg60=0.00 total=0',
+    'some avg10=1.00 avg60=0.00 avg300=0.00 total=99999999999999999999',
+    'some avg10=1.00 avg60=0.00 avg300=0.00 total=0 extra=1',
+    'some avg10=1.00 avg60=0.00 avg300=0.00 total=0\nsome avg10=1.00 avg60=0.00 avg300=0.00 total=0',
+    'some avg10=1.00 avg60=0.00 avg300=0.00 total=0\ngarbage',
+  ])
+    assert.throws(() => parsePressure(bad), /Invalid pressure stall/, JSON.stringify(bad));
+});
+
+test('pressure stall comes from the three host files; CPU "full" and missing files are never invented', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'optimon-pressure-'));
+  try {
+    await mkdir(join(root, 'pressure'));
+    await writeFile(join(root, 'pressure', 'cpu'), PSI.cpu);
+    await writeFile(join(root, 'pressure', 'memory'), PSI.memory);
+    const partial = await collectSnapshot(root, join(root, 'no-hwmon'));
+    assert.deepEqual(partial.pressure, {
+      cpu: { some: { avg10: 1.25, avg60: 2.5, avg300: 2.75 }, full: null },
+      memory: {
+        some: { avg10: 0, avg60: 0.05, avg300: 0.01 },
+        full: { avg10: 0, avg60: 0, avg300: 0 },
+      },
+      io: null,
+    });
+    assert.ok(partial.unavailable.includes('I/O pressure'));
+    assert.ok(!partial.unavailable.includes('Memory pressure'));
+    await writeFile(join(root, 'pressure', 'io'), 'not a pressure file\n');
+    const garbled = await collectSnapshot(root, join(root, 'no-hwmon'));
+    assert.equal(garbled.pressure.io, null);
+    assert.ok(garbled.unavailable.includes('I/O pressure'));
+    await writeFile(join(root, 'pressure', 'io'), PSI.io);
+    const full = await collectSnapshot(root, join(root, 'no-hwmon'));
+    assert.equal(full.pressure.io.full.avg60, 7.21);
+    assert.ok(!full.unavailable.some((name) => name.endsWith('pressure')));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('swap reports usage and handles hosts with no configured swap', () => {

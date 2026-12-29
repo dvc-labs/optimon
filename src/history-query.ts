@@ -3,6 +3,7 @@ import type { PublicHistory } from './dashboard-data.js';
 import type { MonitoringAvailability } from './availability.js';
 import {
   HISTORY_WINDOWS,
+  MEMORY_STALL_GRAPH_MAX,
   historyGraph,
   type HistorySummary,
   type MetricSummary,
@@ -53,7 +54,10 @@ function range(db: DatabaseSync, minutes: number, from: number, to: number): His
       min: value.min,
       mean: value.mean,
       max: value.max,
-      graph: historyGraph(stats.buckets.map((bucket) => bucketMean(bucket[column]))),
+      graph: historyGraph(
+        stats.buckets.map((bucket) => bucketMean(bucket[column])),
+        column === 'memoryStall' ? MEMORY_STALL_GRAPH_MAX : 100,
+      ),
     };
   };
   return {
@@ -64,5 +68,6 @@ function range(db: DatabaseSync, minutes: number, from: number, to: number): His
     cpu: metric('cpu'),
     memory: metric('memory'),
     temperature: metric('temperature'),
+    memoryStall: metric('memoryStall'),
   };
 }

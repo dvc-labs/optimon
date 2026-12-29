@@ -1,7 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export const METRIC_COLUMNS = ['cpu', 'memory', 'temperature'] as const;
+export const METRIC_COLUMNS = ['cpu', 'memory', 'temperature', 'memoryStall'] as const;
 export type MetricColumn = (typeof METRIC_COLUMNS)[number];
+/** Columns added after the first schema: an archive an older image created may lack them. */
+const ADDED_COLUMNS: readonly MetricColumn[] = ['memoryStall'];
+
+/** Whether a table has a column, from PRAGMA table_info; it reads the schema, not the rows. */
+export function hasColumn(db: DatabaseSync, table: 'metrics', column: string): boolean {
+  return (
+    db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`).get(column) !== undefined
+  );
+}
 
 export interface ColumnTotals {
   count: number;
@@ -18,6 +27,7 @@ export interface RangeBucket {
   cpu: ColumnTotals;
   memory: ColumnTotals;
   temperature: ColumnTotals;
+  memoryStall: ColumnTotals;
 }
 export interface RangeAggregate {
   count: number;
@@ -33,12 +43,21 @@ export interface RangeStats {
   cpu: RangeAggregate | null;
   memory: RangeAggregate | null;
   temperature: RangeAggregate | null;
+  memoryStall: RangeAggregate | null;
 }
 
-const BUCKET_SQL = `SELECT COUNT(*) AS n, MIN(at) AS firstAt, MAX(at) AS lastAt, ${METRIC_COLUMNS.map(
-  (c) =>
-    `COUNT(${c}) AS ${c}Count, TOTAL(${c}) AS ${c}Sum, MIN(${c}) AS ${c}Min, MAX(${c}) AS ${c}Max`,
-).join(',')} FROM metrics WHERE at>=? AND at<?`;
+/**
+ * One bucket's count, bounds and per-column totals. A column the archive does not have yet reads
+ * as no readings, so the read-only worker never names a column an older schema lacks.
+ */
+function bucketSql(db: DatabaseSync): string {
+  const columns = METRIC_COLUMNS.map((c) =>
+    !ADDED_COLUMNS.includes(c) || hasColumn(db, 'metrics', c)
+      ? `COUNT(${c}) AS ${c}Count, TOTAL(${c}) AS ${c}Sum, MIN(${c}) AS ${c}Min, MAX(${c}) AS ${c}Max`
+      : `0 AS ${c}Count, 0 AS ${c}Sum, NULL AS ${c}Min, NULL AS ${c}Max`,
+  );
+  return `SELECT COUNT(*) AS n, MIN(at) AS firstAt, MAX(at) AS lastAt, ${columns.join(',')} FROM metrics WHERE at>=? AND at<?`;
+}
 
 function nullableNumber(value: unknown): number | null {
   return value === null || value === undefined ? null : Number(value);
@@ -56,7 +75,7 @@ export function bucketMean(totals: ColumnTotals): number | null {
  * mean is the sum of the bucket sums over the sum of their counts.
  */
 export function rangeStats(db: DatabaseSync, from: number, to: number, count: number): RangeStats {
-  const query = db.prepare(BUCKET_SQL);
+  const query = db.prepare(bucketSql(db));
   const buckets = Array.from({ length: count }, (_, index): RangeBucket => {
     const start = Math.ceil(from + ((to - from) * index) / count);
     const end = Math.ceil(from + ((to - from) * (index + 1)) / count);
@@ -76,6 +95,7 @@ export function rangeStats(db: DatabaseSync, from: number, to: number, count: nu
       cpu: totals('cpu'),
       memory: totals('memory'),
       temperature: totals('temperature'),
+      memoryStall: totals('memoryStall'),
     };
   });
   const aggregate = (c: MetricColumn): RangeAggregate | null => {
@@ -105,5 +125,6 @@ export function rangeStats(db: DatabaseSync, from: number, to: number, count: nu
     cpu: aggregate('cpu'),
     memory: aggregate('memory'),
     temperature: aggregate('temperature'),
+    memoryStall: aggregate('memoryStall'),
   };
 }

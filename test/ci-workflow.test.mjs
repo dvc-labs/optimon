@@ -236,6 +236,45 @@ test('Dependabot groups every ecosystem and waits out a cooldown', () => {
       assert.deepEqual(group['update-types'].sort(), ['minor', 'patch']);
 });
 
+test('the startup check mounts every host /proc file of both Compose files read-only, as the image expects', async () => {
+  const procBinds = async (name) =>
+    parse(await read(name))
+      .services.optiplex.volumes.filter((volume) => String(volume.source).startsWith('/proc/'))
+      .map((volume) => {
+        assert.equal(volume.type, 'bind');
+        assert.equal(volume.read_only, true, `${name}: ${volume.source} must be read-only`);
+        assert.equal(volume.bind?.create_host_path, false, `${name}: ${volume.source}`);
+        assert.equal(volume.target, `/host-metrics${volume.source}`);
+        return volume.source;
+      });
+  const compose = await procBinds('compose.yaml');
+  assert.deepEqual(await procBinds('compose.disk.yaml'), compose);
+  for (const file of ['cpu', 'memory', 'io'])
+    assert.ok(compose.includes(`/proc/pressure/${file}`), `pressure stall: ${file}`);
+  const { run } = stepNamed(
+    verify,
+    'Verify real monitor startup without Discord or internet connectivity',
+  );
+  const loop = /for resource in ([\w ]+); do/.exec(run)[1].split(' ');
+  const mounted = [...run.matchAll(/source=([^,\s"]+),target=([^,\s"]+),readonly/g)].flatMap(
+    ([, source, target]) => {
+      assert.equal(target, `/host-metrics${source}`);
+      return source.includes('$resource')
+        ? loop.map((name) => source.replace('$resource', name))
+        : [source];
+    },
+  );
+  assert.deepEqual(mounted.sort(), [...compose].sort());
+  assert.match(run, /--read-only --cap-drop ALL/);
+  // A read-only root filesystem needs each mount point to exist in the image already.
+  const dockerfile = await read('Dockerfile');
+  for (const source of compose)
+    assert.ok(
+      dockerfile.includes(`/host-metrics${source}`),
+      `Dockerfile placeholder for ${source}`,
+    );
+});
+
 test('the dashboard container fixture uses the package version, not a stale literal', () => {
   const step = stepNamed(
     verify,
