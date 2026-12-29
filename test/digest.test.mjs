@@ -246,7 +246,19 @@ test('a quiet week says there was not enough load, and an empty archive says so 
   const since = Math.floor((window.from + DAY) / 1000);
   assert.equal(
     field(recent, 'Alerts').split('\n').slice(0, 2).join('\n'),
-    `This week: no warnings (recorded since <t:${since}:f>)\nWeek before: not recorded; the log began <t:${since}:f>`,
+    `This week: no warnings (recorded since <t:${since}:f>)\nWeek before: not recorded; the log is complete since <t:${since}:f>`,
+  );
+  // A burst past the 500-entry bound drops warnings: the counts are partial, never silently short.
+  for (let i = 0; i <= 500; i++) store.recordAlert('thermal', 'hot', window.from + 2 * DAY + i);
+  const burst = queryDigest(store.db, window, window.to);
+  assert.equal(burst.alertsSince, window.from + 2 * DAY + 1);
+  assert.equal(burst.current.warnings.thermal, 500);
+  assert.equal(burst.previous.warnings, null);
+  const burstSince = Math.floor((window.from + 2 * DAY + 1) / 1000);
+  assert.ok(
+    field(digestEmbed(burst, config()).toJSON(), 'Alerts')
+      .split('\n')[0]
+      .endsWith(`(recorded since <t:${burstSince}:f>)`),
   );
 });
 

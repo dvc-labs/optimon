@@ -491,13 +491,19 @@ test('the alert log keeps six weeks of posted alerts, at most 500, and survives 
     [now - day, 'memory', 'hot'],
     [now, 'memory', 'recovered'],
   ]);
+  const since = () =>
+    store.db.prepare("SELECT value FROM metadata WHERE key='alert_log_since'").get()?.value;
+  assert.equal(since(), undefined, 'dropping by age leaves the log complete for every digest week');
   for (let i = 1; i <= 510; i++) store.recordAlert('throttle', 'hot', now + i);
   const log = read();
   assert.equal(log.length, 500);
   assert.deepEqual(log.at(-1), [now + 510, 'throttle', 'hot']);
+  // The 500 bound dropped now - day, now and now + 1 to now + 10: complete only after those.
+  assert.equal(since(), String(now + 11));
   store.db.prepare("UPDATE metadata SET value='{not json' WHERE key='alert_log'").run();
   store.recordAlert('disk', 'hot', now + 1000);
   assert.deepEqual(read(), [[now + 1000, 'disk', 'hot']]);
+  assert.equal(since(), String(now + 1000), 'a damaged log is complete only from the next alert');
   assert.throws(() => store.recordAlert('disk', 'hot', Number.NaN), { name: 'InvalidAlertRecord' });
   // The digest week survives a restart, so the same week is never posted twice.
   assert.equal(store.digestWeek(), null);

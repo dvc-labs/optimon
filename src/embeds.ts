@@ -1265,7 +1265,9 @@ function digestCoverage(week: DigestWeek): string {
 }
 function warningText(counts: AlertCounts | null, week: DigestWeek, since: number | null): string {
   if (!counts)
-    return since === null ? 'not recorded' : `not recorded; the log began ${timestamp(since, 'f')}`;
+    return since === null
+      ? 'not recorded'
+      : `not recorded; the log is complete since ${timestamp(since, 'f')}`;
   const parts = ALERT_KINDS.filter((kind) => counts[kind]).map(
     (kind) => `${ALERT_NAMES[kind]} ${formatCount(counts[kind])}`,
   );
