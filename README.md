@@ -556,7 +556,9 @@ and `HEAD` are accepted. Nothing new is published: it is the state and the hotte
 temperature from `/api/live`. To show it elsewhere, use
 `https://img.shields.io/endpoint?url=<dashboard origin>/api/badge`. If Cloudflare
 challenges the Shields fetcher, let `/api/badge` through in the same WAF skip rule as
-`/api/live`.
+`/api/live`. With the failover Worker in front of the dashboard, deploy the Worker again
+and rebuild the VPS fallback after upgrading: the Worker only passes paths it knows
+([FALLBACK.md](FALLBACK.md#maintenance-and-rollback)).
 
 ## Development
 
