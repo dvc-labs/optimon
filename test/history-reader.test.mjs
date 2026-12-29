@@ -13,6 +13,7 @@ import {
   QUERY_TIMEOUT_MS,
 } from '../dist/history.js';
 import { TelemetryStore } from '../dist/telemetry.js';
+import { digestWindow, lastWeekWindow } from '../dist/digest.js';
 
 async function fixture(t, create = true) {
   const directory = await mkdtemp(join(tmpdir(), 'optiplex-query-'));
@@ -95,6 +96,38 @@ test('the read-only worker answers from an archive without the memory stall colu
   assert.equal(history.memoryStallFirstAt, null);
   assert.ok(history.windows.every((w) => w.memoryStall === null));
   assert.ok(history.windows.every((w) => w.points.every((p) => p.memoryStall === null)));
+  const digest = await f.reader.digest(lastWeekWindow(f.now()));
+  assert.equal(digest.current.summary.memoryStall, null);
+  assert.equal(digest.alertsSince, null, 'no metadata table: no alert log, not an error');
+});
+
+test('the weekly digest runs in the read-only worker, keeps one cache entry and refuses other windows', async (t) => {
+  const f = await fixture(t);
+  const window = lastWeekWindow(f.now());
+  f.store.recordMetrics([point(window.from + 60_000), point(window.previousFrom + 60_000, 30)]);
+  f.store.beginRun('0.0.1', window.previousFrom);
+  f.store.recordAlert('memory', 'hot', window.from + 3600_000);
+  const [a, b] = await Promise.all([f.reader.digest(window), f.reader.digest(window)]);
+  assert.equal(a.current.summary.count, 1);
+  assert.equal(a.previous.summary.cpu.mean, 30);
+  assert.deepEqual(a.current.warnings, { thermal: 0, throttle: 0, memory: 1, disk: 0 });
+  a.current.summary.count = 99;
+  assert.equal(b.current.summary.count, 1, 'callers get their own copy');
+  assert.equal(f.reader.pending.size, 0);
+  await f.reader.digest(digestWindow(window.from));
+  assert.equal(
+    [...f.reader.cache.keys()].filter((key) => key.startsWith('digest:')).length,
+    1,
+    'an earlier week replaces the cached one',
+  );
+  await assert.rejects(f.reader.digest({ ...window, from: window.to }), {
+    name: 'UnsupportedHistoryWindow',
+  });
+  await assert.rejects(f.reader.request('digest', 0), { name: 'UnsupportedHistoryWindow' });
+  await assert.rejects(f.reader.request('summary', 60, window), {
+    name: 'UnsupportedHistoryWindow',
+  });
+  assert.equal(f.store.db.prepare('PRAGMA user_version').get().user_version, 1);
 });
 
 test('cold year-long comparisons allow main-thread timers to run while SQLite scans the archive', async (t) => {

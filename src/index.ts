@@ -110,7 +110,8 @@ async function shutdown(code: number): Promise<void> {
   log('shutdown', { code });
   const deadline = setTimeout(() => process.exit(code), 15_000);
   try {
-    const stopped = runtime.stop();
+    // Only a stop on a signal is clean; one after a fatal error leaves no clean-stop marker.
+    const stopped = runtime.stop({ clean: code === 0 });
     heartbeat();
     await stopped;
   } catch (error) {

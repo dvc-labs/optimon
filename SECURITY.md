@@ -57,6 +57,10 @@ readings, selected explicitly by the public-data contract. The pressure stall to
 boot and the per-core throttle counters are not kept or published.
 Derived monitoring gaps contain only sample timestamps and durations. Discord
 identities, command audit rows, mount paths and connection diagnostics stay private.
+The private archive also keeps the bot version, the time of the last clean stop and a log
+of delivered alerts (kind, warning or recovery, and time; six weeks, at most 500 entries).
+They feed the startup notice and the weekly digest in the report channel and are never
+published. Neither needs a new host read or mount.
 
 The private `optiplex` Compose service runs as a non-root user with all Linux capabilities dropped,
 no-new-privileges, a read-only root filesystem, bounded CPU/memory/process counts,

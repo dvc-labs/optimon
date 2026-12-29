@@ -84,6 +84,24 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   events, the hottest sensor and the clock, and says to check the airflow, as Optimon cannot
   read the fan speed. `THERMAL_ALERTS_ENABLED` covers them, and `/diagnostics` shows their
   state and counts failed throttle posts.
+- The startup notice says how the previous monitor ended. An orderly shutdown writes a
+  clean-stop marker with the version into the archive, and the next start reads and removes
+  it: a clean stop on another version gives "Updated to v…" (or "Rolled back to v…"), one on
+  the same version reads as a restart or a redeploy, and no marker after a tracked run says
+  the previous monitor did not stop cleanly (stopped forcibly, crashed, out of memory or a
+  power loss). A stop after a fatal error writes no marker. The marker and the version are
+  rows in the existing `metadata` table: no schema change, and nothing new is published.
+- A weekly digest in the report channel every Monday at 09:00 in the bot's time zone: last
+  week against the week before, with each metric's graph, average and peak, monitoring
+  coverage and gaps, the warnings that fired by kind, and the hottest CPU temperature in
+  readings at 80% CPU or more against the four weeks before, an early sign of dust or a
+  tiring fan. It runs in the read-only query worker, is posted once per week even across
+  restarts, goes out within a day when the bot was down at 09:00, retries a failed post
+  after 15 minutes and is skipped by a `/pause` that covers 09:00. The bot now logs each
+  delivered alert (kind, warning or recovery, time) for six weeks in the archive's metadata
+  for it. It needs no setting. The owner command `/digest` previews last week's digest
+  privately, `/about` and `/help` give the next one, and `/diagnostics` counts failed
+  digest posts.
 
 ### Changed
 

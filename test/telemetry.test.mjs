@@ -417,6 +417,99 @@ test('committed metrics and command starts survive SIGKILL without a shutdown ho
   assert.equal(audit.finishedAt, null, 'a killed command must not look successfully completed');
 });
 
+test('a SIGKILL leaves no clean-stop marker, and a clean stop is reported once, at the next start', async (t) => {
+  const { path } = await fixture(t);
+  const child = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+    import { TelemetryStore } from './dist/telemetry.js';
+    const store = await TelemetryStore.open(process.argv[1]);
+    store.beginRun('0.0.1');
+    store.recordMetrics(JSON.parse(process.argv[2]));
+    process.kill(process.pid, 'SIGKILL');
+  `,
+      path,
+      JSON.stringify([point()]),
+    ],
+    { cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 5000 },
+  );
+  assert.equal(child.signal, 'SIGKILL', child.stderr);
+  let store = await TelemetryStore.open(path);
+  assert.deepEqual(store.beginRun('0.0.2', now), { version: '0.0.1', cleanStopAt: null });
+  store.recordCleanStop('0.0.2', now + 1000);
+  store.close();
+  store = await TelemetryStore.open(path);
+  t.after(() => store.close());
+  assert.deepEqual(store.beginRun('0.0.2', now + 2000), {
+    version: '0.0.2',
+    cleanStopAt: now + 1000,
+  });
+  assert.deepEqual(
+    store.beginRun('0.0.3', now + 3000),
+    { version: '0.0.2', cleanStopAt: null },
+    'the marker is consumed: a crash after this start cannot pass for a clean stop',
+  );
+  const keys = store.db
+    .prepare('SELECT key FROM metadata ORDER BY key')
+    .all()
+    .map((row) => row.key);
+  assert.ok(!keys.includes('clean_stop_at') && !keys.includes('clean_stop_version'));
+  assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 1);
+  // The alert log began at the first tracked start, in the killed process, and keeps that time.
+  const since = Number(
+    store.db.prepare("SELECT value FROM metadata WHERE key='alert_log_since'").get().value,
+  );
+  assert.ok(
+    since > now && ![now + 2000, now + 3000].includes(since),
+    'set by the first run, not by a later one',
+  );
+  // Damaged metadata reads as unknown, never as a clean stop or a strange version.
+  store.db
+    .prepare(
+      "INSERT INTO metadata(key,value) VALUES('clean_stop_at','soon'),('clean_stop_version','**bold**') ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    )
+    .run();
+  store.db.prepare("UPDATE metadata SET value='<@&1>' WHERE key='last_version'").run();
+  assert.deepEqual(store.beginRun('0.0.3'), { version: null, cleanStopAt: null });
+  assert.throws(() => store.beginRun('bad version'), { name: 'InvalidVersion' });
+  assert.throws(() => store.recordCleanStop('0.0.3', -1), { name: 'InvalidCleanStop' });
+});
+
+test('the alert log keeps six weeks of posted alerts, at most 500, and survives damage', async (t) => {
+  const { path } = await fixture(t);
+  let store = await TelemetryStore.open(path);
+  const day = 86400_000;
+  const read = () =>
+    JSON.parse(store.db.prepare("SELECT value FROM metadata WHERE key='alert_log'").get().value);
+  store.recordAlert('thermal', 'hot', now - 50 * day);
+  store.recordAlert('memory', 'hot', now - day);
+  store.recordAlert('memory', 'recovered', now);
+  assert.deepEqual(read(), [
+    [now - day, 'memory', 'hot'],
+    [now, 'memory', 'recovered'],
+  ]);
+  for (let i = 1; i <= 510; i++) store.recordAlert('throttle', 'hot', now + i);
+  const log = read();
+  assert.equal(log.length, 500);
+  assert.deepEqual(log.at(-1), [now + 510, 'throttle', 'hot']);
+  store.db.prepare("UPDATE metadata SET value='{not json' WHERE key='alert_log'").run();
+  store.recordAlert('disk', 'hot', now + 1000);
+  assert.deepEqual(read(), [[now + 1000, 'disk', 'hot']]);
+  assert.throws(() => store.recordAlert('disk', 'hot', Number.NaN), { name: 'InvalidAlertRecord' });
+  // The digest week survives a restart, so the same week is never posted twice.
+  assert.equal(store.digestWeek(), null);
+  store.recordDigestWeek('2026-12-21');
+  assert.throws(() => store.recordDigestWeek('last week'), { name: 'InvalidDigestWeek' });
+  store.close();
+  store = await TelemetryStore.open(path);
+  t.after(() => store.close());
+  assert.equal(store.digestWeek(), '2026-12-21');
+  assert.equal(store.status().metricCount, 0, 'the metadata never adds metric rows');
+});
+
 test('audit outcomes, timestamps and durations persist without arguments or credentials', async (t) => {
   const { path } = await fixture(t);
   let store = await TelemetryStore.open(path);

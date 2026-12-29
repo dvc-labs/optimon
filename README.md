@@ -11,7 +11,10 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 
 [Terms of Service](docs/TERMS_OF_SERVICE.md) · [Privacy Policy](docs/PRIVACY_POLICY.md)
 
-- One contextual startup embed, then host snapshots every **60 minutes**.
+- One contextual startup embed, then host snapshots every **60 minutes**. The startup embed
+  says whether the bot was updated, restarted cleanly or stopped without a clean stop.
+- A **weekly digest** every Monday morning: last week against the week before, with coverage,
+  the alerts that fired and the CPU temperature under load.
 - Live CPU (including per-core, I/O wait and steal), CPU clock and **thermal throttling**, RAM breakdown, **swap**, uptime, load, Intel CPU temperatures and CPU, memory and I/O **pressure stall**.
 - **All CPU/RAM/temperature and memory stall sample history retained on disk**, comparisons, Discord latency checks and a playful server mood.
 - A live Discord activity showing temperature, CPU and RAM use.
@@ -49,7 +52,8 @@ All replies are private.
 | --- | --- |
 | `/diagnostics` | Bot resources, storage, delivery and Discord session status. |
 | `/snapshot` | Post a host snapshot to the report channel now. At most once a minute. |
-| `/pause minutes:60` | Pause scheduled reports; sampling and alerts continue. 5–1440 minutes, default `60`; a restart clears the pause. |
+| `/digest` | Preview the weekly digest for last week. The same embed the Monday post uses, as a private reply. |
+| `/pause minutes:60` | Pause scheduled reports; sampling and alerts continue. 5–1440 minutes, default `60`; a restart clears the pause. A weekly digest due during the pause is skipped. |
 | `/resume` | Resume scheduled reports at their usual cadence. |
 | `/audit limit:10` | Recent command records with users and outcomes. Up to 20 records. |
 
@@ -246,9 +250,30 @@ raw sample counts without treating one sample as one minute of uptime.
 
 Startup compares the last archived timestamp with the first new sample and the
 current `/proc/stat` boot time. It can suggest a reboot during that interval or a
-monitor restart on an already-running host; it cannot prove a deployment or exact
-power-off duration. `/proc/stat` provides **current boot time**, not a historical
-boot count. Historical gaps cannot retrospectively be assigned a cause.
+monitor restart on an already-running host; it cannot prove an exact power-off
+duration. `/proc/stat` provides **current boot time**, not a historical boot count.
+Historical gaps cannot retrospectively be assigned a cause.
+
+The startup notice also says how the previous monitor ended. On an orderly shutdown
+(`SIGTERM` or `SIGINT`, as Docker, Compose and Coolify send) the bot writes a clean-stop
+marker with its version into the archive, after the final flush and as the last write
+before it closes. The next start reads and removes it, and records its own version:
+
+- a clean stop on an older or newer version gives **Updated to v…** (or **Rolled back to
+  v…**), from the old version to the new one: most likely a deployment;
+- a clean stop on the same version is a restart or a redeploy without a version change,
+  such as a dependency update;
+- no marker after a run that recorded its version means that run **did not stop cleanly**:
+  it was stopped forcibly (for example after the 20-second stop grace period), crashed,
+  ran out of memory or the host lost power. A stop after a fatal error writes no marker
+  either.
+
+A clean stop does not prove a deployment, only a version change does. The first start
+after upgrading from a version without this marker, and a start whose archive holds
+readings from after the recorded stop (an older image ran in between), say nothing about
+the previous stop. After an offline restore from a backup, the restored archive holds no
+marker, so the next start reports no clean stop. This is Discord only; the public export
+is unchanged.
 
 The dashboard labels availability with its history-export time (normally within
 five minutes). These summaries are historical, and cannot keep observing a host
@@ -416,6 +441,33 @@ allow anyone to @mention it, or the bot needs **Mention @everyone, @here and All
 the report channel; `/diagnostics` says when neither is true. The server's @everyone role
 is refused.
 
+### Weekly digest
+
+Every Monday at **09:00** in the bot's time zone (`TZ`, `Europe/Brussels` in
+`compose.yaml`, so the time holds across daylight saving changes), the bot posts a digest
+in the report channel. It compares the last calendar week, Monday to Sunday, with the week
+before, from the archive alone, in the read-only query worker:
+
+- CPU, memory, hottest CPU sensor and memory stall: this week's graph, average and peak,
+  the week before and the change in the average;
+- monitoring coverage, gaps and the number of readings for both weeks, so a week with low
+  coverage is visible next to the comparison;
+- the alerts that fired: warnings posted in the report channel, by kind. The bot logs
+  each alert it delivers in the archive's metadata (kind, warning or recovery, time), for
+  six weeks and at most 500 entries. Weeks before that log began say "not recorded";
+- **cooling under load**: the average temperature of the hottest CPU sensor in readings
+  at 80% CPU or more this week, against the four weeks before, with the average CPU of
+  those readings. Optimon cannot read the fan speed, so a rise at a similar load is the
+  earliest sign of dust or a tiring fan; the room temperature matters too. With fewer
+  than 10 such readings in either period it says there was not enough load to compare.
+
+The posted week is kept in the archive, so a restart never posts it twice. A digest missed
+while the bot was down or Discord was unreachable goes out within a day of 09:00; after
+that it waits for the next Monday. A failed post or query retries after 15 minutes and is
+counted under `digest` in `/diagnostics`. Like the hourly reports, a `/pause` that covers
+09:00 skips that week's digest. The owner can preview last week's digest privately with
+`/digest`. The digest needs no setting and adds nothing to the public dashboard.
+
 ## Persistent history
 
 The **local Docker volume** `history-data` stores `/app/data/optiplex.sqlite`. The archive
@@ -424,6 +476,9 @@ sample. Memory stall is an added column that may be empty: the bot adds it on st
 inside the same transaction as the rest of the schema, and the schema version
 (`user_version`) stays 1, so a rollback to an older image keeps the archive usable.
 Backups made before the column existed still verify and restore.
+The existing `metadata` table also keeps the bot version, the clean-stop marker, the week
+of the last digest and the alert log described above, as plain key/value rows: no new
+table, column or schema version, so an older image still opens the archive and ignores them.
 SQLite WAL mode, full synchronous commits and a **250 ms busy timeout** support
 concurrent readers without rewriting the whole archive every minute. Do not put
 this database on NFS, SMB or another network filesystem. Run one bot instance per volume.

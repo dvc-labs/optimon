@@ -7,6 +7,7 @@ export const POST_KINDS = [
   'disk',
   'memory',
   'throttle',
+  'digest',
 ] as const;
 export type PostKind = (typeof POST_KINDS)[number];
 export type PostFailures = Record<PostKind, number>;
@@ -29,6 +30,7 @@ export class ReportControls {
     disk: 0,
     memory: 0,
     throttle: 0,
+    digest: 0,
   };
 
   recordFailure(kind: PostKind): void {

@@ -10,8 +10,18 @@ import {
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  ALERT_LOG_KEY,
+  ALERT_LOG_SINCE_KEY,
+  appendAlert,
+  isTimestamp,
+  parseAlertLog,
+  type AlertKind,
+} from './alert-log.js';
+import type { PreviousRun } from './availability.js';
 import { HISTORY_LIMIT, isHistoryPoint, roundMetric, type HistoryPoint } from './history.js';
 import { readLegacyHistory } from './legacy-history.js';
+import type { ThermalEvent } from './monitoring.js';
 import { hasColumn } from './range-query.js';
 
 export type CommandOutcome = 'ok' | 'denied' | 'cooldown' | 'failed' | 'interrupted';
@@ -38,6 +48,17 @@ export interface TelemetryStatus {
   droppedSamples: number;
 }
 type RecoveryLogger = (event: string) => void;
+
+/** A version as package.json writes it; anything else in the metadata is ignored. */
+const VERSION_PATTERN = /^[0-9A-Za-z.+-]{1,32}$/;
+function storedVersion(value: unknown): string | null {
+  return typeof value === 'string' && VERSION_PATTERN.test(value) ? value : null;
+}
+function storedTime(value: unknown): number | null {
+  if (typeof value !== 'string' || !/^\d{1,16}$/.test(value)) return null;
+  const at = Number(value);
+  return isTimestamp(at) ? at : null;
+}
 
 function namedError(name: string): Error {
   return Object.assign(new Error(name), { name });
@@ -347,6 +368,76 @@ export class TelemetryStore {
     return this.db
       .prepare('SELECT * FROM commands ORDER BY startedAt DESC,id DESC LIMIT ?')
       .all(limit) as unknown as CommandAudit[];
+  }
+
+  private metadata(key: string): string | undefined {
+    const value = this.db.prepare('SELECT value FROM metadata WHERE key=?').get(key)?.value;
+    return typeof value === 'string' ? value : undefined;
+  }
+
+  private setMetadata(key: string, value: string): void {
+    this.db
+      .prepare(
+        'INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+      )
+      .run(key, value);
+  }
+
+  /**
+   * Called once per start, before the first sample. Returns how the previous run ended and
+   * consumes its clean-stop marker, so the marker is read only once. Records this run's version,
+   * and when the alert log began if it had not yet. Keys in the existing metadata table: no new
+   * table, column or user_version, so an older image still opens the archive.
+   */
+  beginRun(version: string, now = Date.now()): PreviousRun {
+    if (!VERSION_PATTERN.test(version)) throw namedError('InvalidVersion');
+    let previous: PreviousRun = { version: null, cleanStopAt: null };
+    this.transaction(() => {
+      const cleanStopAt = storedTime(this.metadata('clean_stop_at'));
+      previous = {
+        version:
+          storedVersion(this.metadata('clean_stop_version')) ??
+          storedVersion(this.metadata('last_version')),
+        cleanStopAt,
+      };
+      this.db
+        .prepare("DELETE FROM metadata WHERE key IN ('clean_stop_at','clean_stop_version')")
+        .run();
+      this.setMetadata('last_version', version);
+      this.db
+        .prepare('INSERT OR IGNORE INTO metadata(key,value) VALUES(?,?)')
+        .run(ALERT_LOG_SINCE_KEY, String(now));
+    });
+    return previous;
+  }
+
+  /** The clean-stop marker: written last on an orderly shutdown, after the final flush. */
+  recordCleanStop(version: string, at = Date.now()): void {
+    if (!VERSION_PATTERN.test(version) || !isTimestamp(at)) throw namedError('InvalidCleanStop');
+    this.transaction(() => {
+      this.setMetadata('clean_stop_at', String(at));
+      this.setMetadata('clean_stop_version', version);
+    });
+  }
+
+  /** Adds a delivered alert to the bounded six-week log the weekly digest counts. */
+  recordAlert(kind: AlertKind, event: ThermalEvent, at = Date.now()): void {
+    if (!isTimestamp(at)) throw namedError('InvalidAlertRecord');
+    this.transaction(() => {
+      const log = parseAlertLog(this.metadata(ALERT_LOG_KEY));
+      this.setMetadata(ALERT_LOG_KEY, appendAlert(log, { at, kind, event }));
+    });
+  }
+
+  /** The week (its local Monday, YYYY-MM-DD) of the last weekly digest posted or skipped. */
+  digestWeek(): string | null {
+    const week = this.metadata('digest_last_week');
+    return week !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(week) ? week : null;
+  }
+
+  recordDigestWeek(week: string): void {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(week)) throw namedError('InvalidDigestWeek');
+    this.setMetadata('digest_last_week', week);
   }
 
   status(): TelemetryStatus {

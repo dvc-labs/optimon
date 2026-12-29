@@ -62,6 +62,12 @@ if (process.env.THROTTLE_EXPECTED === 'true') {
 const db = new DatabaseSync('/tmp/optimon-private/optiplex.sqlite', { readOnly: true });
 assert.ok(db.prepare('SELECT COUNT(*) AS n FROM metrics').get().n > 0);
 assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
+// The running monitor recorded its version and holds no clean-stop marker until it stops.
+const { version } = JSON.parse(await readFile('/app/package.json', 'utf8'));
+const metadata = (key) =>
+  db.prepare('SELECT value FROM metadata WHERE key=?').get(key)?.value ?? null;
+assert.equal(metadata('last_version'), version);
+assert.equal(metadata('clean_stop_at'), null);
 db.close();
 console.log(
   'Real offline startup persisted a host sample, published live/history exports and reported sampling health.',
