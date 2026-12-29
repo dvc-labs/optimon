@@ -67,7 +67,8 @@ user data for advertising. The operator may disclose data when legally required.
 - **Backups** may contain older audit records until the relevant backup expires, is replaced or is
   deleted. Backup retention is managed separately from live audit expiry.
 - **Host metric history** has no automatic expiry. The log of posted alerts that the weekly digest
-  summarizes keeps at most six weeks and 500 entries. Dashboard infrastructure logs follow the
+  summarizes holds at most 500 entries; each new alert removes entries older than six weeks, so
+  older entries can remain while no new alert is posted. Dashboard infrastructure logs follow the
   relevant service's rotation or retention settings. Contact correspondence is kept as long as
   needed to resolve the request and meet applicable legal obligations.
 
