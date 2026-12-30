@@ -459,8 +459,9 @@ dashed line where its scale reaches it. Like the memory warning it has no settin
 
 ### CPU alerts
 
-Five background samples in a row at **95%** CPU or above trigger a CPU warning, about five
-minutes at full load; two at **80%** or below recover it. Five, because builds and tests on
+Five background samples in a row at **95%** CPU or above trigger a CPU warning: at least four
+minutes at full load, as the samples are about a minute apart. Two at **80%** or below
+recover it. Five, because builds and tests on
 the host run at full load for a few minutes, and only a longer stretch is worth a notice.
 The notice shows CPU use and the load averages. On the dashboard the CPU chart draws the
 95% level as a dashed line, like the temperature's warning level, and the verdict says "At

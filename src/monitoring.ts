@@ -96,8 +96,9 @@ abstract class SustainedWatch {
 }
 
 /**
- * The CPU at its limit for a while: warn at 95% in five readings in a row, about five minutes, so
- * a short build or test at full load passes without a notice; recover at 80% in two.
+ * The CPU at its limit for a while: warn at 95% in five readings in a row, at least four minutes
+ * as the readings are about a minute apart, so a short build or test at full load passes without
+ * a notice; recover at 80% in two.
  */
 export const CPU_WARN_PERCENT = 95;
 export const CPU_RECOVER_PERCENT = 80;
@@ -145,7 +146,8 @@ export const MEMORY_SAMPLES = 3;
 /**
  * Critically short on memory, by what is left rather than a share: under 256 MiB available in
  * two readings in a row is critical, whatever the machine's size; above 512 MiB in two is
- * recovered. It comes on top of the 90% warning, which warns earlier.
+ * recovered. It is separate from the 90% warning, which needs three readings: after a sharp drop
+ * this one can come first.
  */
 export const MEMORY_CRITICAL_BYTES = 256 * 1024 ** 2;
 export const MEMORY_CRITICAL_RECOVER_BYTES = 512 * 1024 ** 2;

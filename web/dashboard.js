@@ -930,23 +930,19 @@ function renderChart() {
   const total = live?.data.live.memory?.total;
   if (metric === 'memory' && critical != null && total > critical)
     levels.push([100 * (1 - critical / total), `Critical: ${formatSize(critical)} available`]);
+  const warn = live?.data.thermalWarnC;
+  if (metric === 'temperature' && warn != null)
+    levels.push([warn, `Warning level ${formatTemperature(warn)}`]);
+  // The dashed lines go under the series; their labels are added after it, so the series never
+  // paints over a label and its halo.
+  const levelLabels = [];
   for (const [level, label] of levels) {
     if (level > scale.max || level < scale.min) continue;
     canvas.append(
       svg('line', { x1: left, x2: right, y1: y(level), y2: y(level), class: 'warn-line' }),
-      svg('text', { x: right, y: y(level) - 6, 'text-anchor': 'end', class: 'warn-label' }, label),
     );
-  }
-
-  const warn = live?.data.thermalWarnC;
-  if (metric === 'temperature' && warn != null && warn <= scale.max && warn >= scale.min) {
-    canvas.append(
-      svg('line', { x1: left, x2: right, y1: y(warn), y2: y(warn), class: 'warn-line' }),
-      svg(
-        'text',
-        { x: right, y: y(warn) - 6, 'text-anchor': 'end', class: 'warn-label' },
-        `Warning level ${formatTemperature(warn)}`,
-      ),
+    levelLabels.push(
+      svg('text', { x: right, y: y(level) - 6, 'text-anchor': 'end', class: 'warn-label' }, label),
     );
   }
 
@@ -960,6 +956,8 @@ function renderChart() {
       .join('');
     canvas.append(svg('path', { d, class: 'series' }));
   }
+
+  canvas.append(...levelLabels);
 
   const cursor = svg('line', { y1: top, y2: bottom, class: 'cursor' });
   const marker = svg('circle', { r: 4.5, class: 'marker' });

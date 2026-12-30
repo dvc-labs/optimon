@@ -1648,6 +1648,11 @@ test('the CPU chart shows the 95% warning level and the memory chart the critica
       .children.filter((c) => c.getAttribute('class') === 'warn-label')
       .map((c) => c.textContent);
   assert.deepEqual(labels(), ['Warning level 95.0%']);
+  const classes = ui.element('chart-svg').children.map((c) => c.getAttribute('class'));
+  assert.ok(
+    classes.indexOf('warn-label') > classes.lastIndexOf('series'),
+    'the label is drawn after the series, so the series never covers it',
+  );
   ui.click('metric', 'memory');
   // 256 MiB of 8 GiB is 3.125% available, so the line sits at 96.9% in use.
   assert.deepEqual(labels(), ['Critical: 256\u00a0MiB available']);

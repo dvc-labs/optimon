@@ -24,7 +24,8 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
 - The history chart on the dashboard marks the jobs of the chosen period: a band behind the
   line and a bar above it, whose tooltip names the job, how it went and its memory peak. A
   reading during a job says so, the text under the chart names the jobs, and a "Show the
-  jobs of this period" table lists every one with its start, end, outcome and peak. The
+  jobs of this period" table lists each job the export holds (finished jobs of at least a
+  minute, the newest 200 of the last year) with its start, end, outcome and peak. The
   public export carries only each job's label, times, status and peak, never its id or
   exit code ([#62]).
 - CPU alerts: five readings in a row at 95% or more warn in the report channel, two at 80%

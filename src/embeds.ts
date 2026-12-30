@@ -186,11 +186,12 @@ function continuing(config: Config): string[] {
   return [
     config.thermalAlerts ? 'thermal alerts' : null,
     'memory alerts',
+    'CPU alerts',
     config.diskAlerts && config.diskPath ? 'disk alerts' : null,
     config.heartbeatUrl ? 'the external heartbeat' : null,
   ].filter((value) => value !== null);
 }
-/** "Sampling, thermal alerts and memory alerts continue". Memory alerts always run. */
+/** "Sampling, thermal alerts, memory alerts and CPU alerts continue". Memory and CPU alerts always run. */
 function keepsRunning(config: Config): string {
   return `${list.format(['Sampling', ...continuing(config)])} continue`;
 }
@@ -971,6 +972,8 @@ export function diagnosticsEmbed(
           `Thermal alerts: ${config.thermalAlerts ? `On · ${formatTemperature(THERMAL_WARN_C)} warning / ${formatTemperature(THERMAL_RECOVER_C)} recovery` : STATES.off}`,
           `Disk alerts: ${!config.diskAlerts ? STATES.off : !config.diskPath ? 'Inactive (no disk mount)' : `On · ${formatPercent(DISK_WARN_PERCENT)} warning / ${formatPercent(DISK_RECOVER_PERCENT)} recovery`}`,
           `Throttle alerts: ${!config.thermalAlerts ? STATES.off : !snapshot.throttle ? 'Inactive (throttle counters not reported)' : `On · the first new throttle event warns; ${plural(THROTTLE_QUIET_MINUTES, 'minute')} without one recovers`}`,
+          `CPU alerts: On · ${formatPercent(CPU_WARN_PERCENT)} warning in ${inARow(CPU_WARN_SAMPLES)} / ${formatPercent(CPU_RECOVER_PERCENT)} recovery in ${inARow(CPU_RECOVER_SAMPLES)}`,
+          `Critical memory: On · under ${formatSize(MEMORY_CRITICAL_BYTES)} available / above ${formatSize(MEMORY_CRITICAL_RECOVER_BYTES)} recovery, ${inARow(MEMORY_CRITICAL_SAMPLES)}`,
           `Memory alerts: On · ${formatPercent(MEMORY_WARN_PERCENT)} used or ${formatPercent(MEMORY_STALL_WARN_PERCENT)} stall warning / ${formatPercent(MEMORY_RECOVER_PERCENT)} and ${formatPercent(MEMORY_STALL_RECOVER_PERCENT)} recovery, ${MEMORY_STREAK}${snapshot.pressure?.memory?.full ? '' : ' · stall not reported, so memory use alone decides'}`,
           `Alert mentions: ${config.alertRoleId ? `<@&${config.alertRoleId}> on warnings` : STATES.off}`,
         ].join('\n'),
@@ -1202,7 +1205,7 @@ export function cpuEmbed(event: ThermalEvent, snapshot: Snapshot, config: Config
   )
     .setDescription(
       event === 'hot'
-        ? `CPU use on **${config.hostName}** stayed at or above **${formatPercent(CPU_WARN_PERCENT)}** in ${inARow(CPU_WARN_SAMPLES, 'background')}, about five minutes.`
+        ? `CPU use on **${config.hostName}** stayed at or above **${formatPercent(CPU_WARN_PERCENT)}** in ${inARow(CPU_WARN_SAMPLES, 'background')}.`
         : `CPU use on **${config.hostName}** stayed at or below **${formatPercent(CPU_RECOVER_PERCENT)}** in ${inARow(CPU_RECOVER_SAMPLES, 'background')}.`,
     )
     .addFields(
@@ -1214,8 +1217,7 @@ export function cpuEmbed(event: ThermalEvent, snapshot: Snapshot, config: Config
       },
       {
         name: 'Scope',
-        value:
-          "The busy share of all CPUs, from the host's /proc/stat. A build or test at full load for less than five minutes gets no notice.",
+        value: `The busy share of all CPUs, from the host's /proc/stat. Readings are about a minute apart, so a build or test at full load gets a notice only after ${inARow(CPU_WARN_SAMPLES)}, at least four minutes.`,
       },
       { name: 'About this alert', value: alertNote(config) },
     );
@@ -1254,8 +1256,8 @@ export function memoryCriticalEmbed(
       {
         name: 'Scope',
         value:
-          'Available is MemAvailable: free memory plus the cache the kernel can reclaim. This comes on top of the warning at ' +
-          `${formatPercent(MEMORY_WARN_PERCENT)} in use, which warns earlier.`,
+          'Available is MemAvailable: free memory plus the cache the kernel can reclaim. This alert is separate from the warning at ' +
+          `${formatPercent(MEMORY_WARN_PERCENT)} in use: it needs fewer readings, so after a sharp drop it can come first.`,
       },
       { name: 'About this alert', value: alertNote(config) },
     );
