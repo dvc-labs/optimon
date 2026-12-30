@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { open, readdir } from 'node:fs/promises';
+import { lstat, open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isTimestamp } from './alert-log.js';
 
@@ -21,8 +21,11 @@ import { isTimestamp } from './alert-log.js';
 export const JOB_RECORD_SCHEMA = 1;
 /** The newest records by modification time that one scan reads; older ones are already stored. */
 export const JOB_SCAN_LIMIT = 100;
-/** Directory entries looked at per scan, so a directory that was never cleaned stays cheap. */
-export const JOB_ENTRY_LIMIT = 1000;
+/**
+ * Every record's modification time is read on each scan, so the newest are never missed. Above
+ * this many records the scan is still correct but slower, and the bot says so once in its log.
+ */
+export const JOB_DIRECTORY_WARN = 5000;
 /** A record is a few hundred bytes; anything larger is not one. */
 export const JOB_FILE_BYTES = 4096;
 export const JOB_LABEL_LIMIT = 60;
@@ -118,59 +121,65 @@ export interface JobScan {
   records: JobRecord[];
   /** Files that looked like records but were refused: too large, not regular, or invalid. */
   refused: number;
+  /** Files named like a record in the directory, of which the newest were read. */
+  total: number;
+}
+
+/** One file's text, or null when it is not a regular file within the size limit. */
+async function readRecordFile(path: string): Promise<string | null> {
+  let handle;
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > JOB_FILE_BYTES) return null;
+    const buffer = Buffer.alloc(JOB_FILE_BYTES + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return bytesRead > JOB_FILE_BYTES ? null : buffer.toString('utf8', 0, bytesRead);
+  } finally {
+    await handle.close();
+  }
 }
 
 /**
  * Reads the newest records of a directory. A missing directory means no records (the feature is
- * not set up on this host). Each file is opened without following links and read only up to its
- * size limit, so a link or a large file cannot make the monitor read something else.
+ * not set up on this host). The modification time of every record is read first, so the newest
+ * are chosen across the whole directory, whatever order it lists them in. Only those are opened,
+ * without following links and only up to the size limit, so a link or a large file cannot make
+ * the monitor read something else.
  */
 export async function readJobRecords(directory: string): Promise<JobScan> {
-  let names: string[];
+  let entries;
   try {
-    names = (await readdir(directory, { withFileTypes: true }))
-      .slice(0, JOB_ENTRY_LIMIT)
-      .filter((entry) => entry.isFile() && JOB_FILE.test(entry.name))
-      .map((entry) => entry.name);
+    entries = await readdir(directory, { withFileTypes: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { records: [], refused: 0 };
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      return { records: [], refused: 0, total: 0 };
     throw error;
   }
-  const files: { name: string; text: string | null; modified: number }[] = [];
-  for (const name of names) {
-    let handle;
+  const files: { name: string; modified: number }[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !JOB_FILE.test(entry.name)) continue;
     try {
-      handle = await open(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW);
+      const info = await lstat(join(directory, entry.name));
+      if (info.isFile()) files.push({ name: entry.name, modified: info.mtimeMs });
     } catch {
-      files.push({ name, text: null, modified: 0 });
-      continue;
-    }
-    try {
-      const info = await handle.stat();
-      if (!info.isFile() || info.size > JOB_FILE_BYTES) {
-        files.push({ name, text: null, modified: info.mtimeMs });
-        continue;
-      }
-      const buffer = Buffer.alloc(JOB_FILE_BYTES + 1);
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      files.push({
-        name,
-        text: bytesRead > JOB_FILE_BYTES ? null : buffer.toString('utf8', 0, bytesRead),
-        modified: info.mtimeMs,
-      });
-    } finally {
-      await handle.close();
+      // Removed between the listing and now: the next scan no longer sees it.
     }
   }
   files.sort((a, b) => b.modified - a.modified || (a.name < b.name ? -1 : 1));
   const records: JobRecord[] = [];
   let refused = 0;
   for (const file of files.slice(0, JOB_SCAN_LIMIT)) {
-    const record = file.text === null ? null : parseJobRecord(file.text);
+    const text = await readRecordFile(join(directory, file.name));
+    const record = text === null ? null : parseJobRecord(text);
     if (record && `${record.id}.json` === file.name) records.push(record);
     else refused++;
   }
-  return { records, refused };
+  return { records, refused, total: files.length };
 }
 
 /** Finished jobs at least this long get a Discord notice; shorter ones only stay in the history. */

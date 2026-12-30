@@ -121,7 +121,11 @@ test('a notice is due for long jobs that just ended and for recent interruptions
 
 test('a scan reads the newest records and refuses links, large files and names that do not match', async (t) => {
   const dir = await directory(t);
-  assert.deepEqual(await readJobRecords(join(dir, 'missing')), { records: [], refused: 0 });
+  assert.deepEqual(await readJobRecords(join(dir, 'missing')), {
+    records: [],
+    refused: 0,
+    total: 0,
+  });
   await writeFile(join(dir, 'build-1.json'), text(finished()));
   await writeFile(join(dir, 'build-2.json'), text(record({ id: 'build-2' })));
   await writeFile(join(dir, 'wrong-name.json'), text(record({ id: 'build-3' })));
@@ -139,22 +143,33 @@ test('a scan reads the newest records and refuses links, large files and names t
   assert.equal(scan.refused, 3);
 });
 
-test('a scan reads at most the newest records by modification time', async (t) => {
+test('a scan reads the newest records across the whole directory, whatever order it lists them in', async (t) => {
   const dir = await directory(t);
-  const count = JOB_SCAN_LIMIT + 5;
+  // Well over any listing cut-off: the newest must be found wherever readdir puts them.
+  const count = 1200;
+  const id = (i) => `job-${String(i).padStart(4, '0')}`;
   for (let i = 0; i < count; i++) {
-    const id = `job-${String(i).padStart(3, '0')}`;
-    const path = join(dir, `${id}.json`);
-    await writeFile(path, text(record({ id, startedAt: start + i })));
+    const path = join(dir, `${id(i)}.json`);
+    await writeFile(path, text(record({ id: id(i), startedAt: start + i })));
     const seconds = (start + i * 1000) / 1000;
     await utimes(path, seconds, seconds);
   }
-  const scan = await readJobRecords(dir);
+  let scan = await readJobRecords(dir);
+  assert.equal(scan.total, count);
   assert.equal(scan.records.length, JOB_SCAN_LIMIT);
   assert.equal(scan.refused, 0);
-  const ids = new Set(scan.records.map((entry) => entry.id));
-  for (let i = 0; i < 5; i++)
-    assert.ok(!ids.has(`job-${String(i).padStart(3, '0')}`), `the oldest ${i}`);
+  assert.deepEqual(
+    scan.records.map((entry) => entry.id).sort(),
+    Array.from({ length: JOB_SCAN_LIMIT }, (_, i) => id(count - JOB_SCAN_LIMIT + i)),
+  );
+  // An old record that changes is the newest again and is read on the next scan.
+  const touched = join(dir, `${id(3)}.json`);
+  await writeFile(touched, text(finished({ id: id(3), startedAt: start + 3 })));
+  const later = (start + count * 1000) / 1000;
+  await utimes(touched, later, later);
+  scan = await readJobRecords(dir);
+  assert.equal(scan.records[0].id, id(3));
+  assert.equal(scan.records[0].exitCode, 0);
 });
 
 test('stored jobs change only when their record does, never go back to running, and survive a restart', async (t) => {

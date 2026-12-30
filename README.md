@@ -520,7 +520,9 @@ writes there. The dashboard container does not see it.
   `schema`, a name that is not its `id`, or more than 4 KiB is ignored and counted once in
   the log (`job_records_refused`). Links are never followed.
 - **Storage.** Every minute the bot reads the 100 newest records by modification time and
-  stores them in the archive. A record that did not change writes nothing. Records have no
+  stores them in the archive. It looks at the time of every record to choose them, so a
+  directory that is never cleaned up only makes the scan slower; above 5,000 records it logs
+  `job_directory_large` once. A record that did not change writes nothing. Records have no
   automatic expiry, like the metric history; the tool that writes the directory may clean
   it up. A finished job never goes back to running.
 - **Interrupted jobs.** A job without an end that started before the host last booted is

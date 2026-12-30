@@ -37,7 +37,7 @@ import { withDeadline } from './deadline.js';
 import { ExternalHeartbeat } from './heartbeat.js';
 import { pointFromSnapshot } from './history.js';
 import type { HistoryReader } from './history-query.js';
-import { jobNoticeDue, jobStatus, readJobRecords } from './jobs.js';
+import { JOB_DIRECTORY_WARN, jobNoticeDue, jobStatus, readJobRecords } from './jobs.js';
 import { log, safeError } from './log.js';
 import { hottestTemperature, type Snapshot } from './metrics.js';
 import {
@@ -127,6 +127,8 @@ export class MonitorRuntime {
   private jobScan: Promise<void> | null = null;
   /** Refused job files of the last scan, so a bad file is logged once, not every minute. */
   private jobsRefused = 0;
+  /** Whether the job directory was last seen above its size warning, to log that once. */
+  private jobsLarge = false;
   private stopSamples: (() => void) | null = null;
   private stopReports: (() => void) | null = null;
   private stopDigest: (() => void) | null = null;
@@ -416,6 +418,10 @@ export class MonitorRuntime {
     if (scan.refused !== this.jobsRefused) {
       this.jobsRefused = scan.refused;
       if (scan.refused) this.logger('job_records_refused', { files: scan.refused });
+    }
+    if (scan.total > JOB_DIRECTORY_WARN !== this.jobsLarge) {
+      this.jobsLarge = scan.total > JOB_DIRECTORY_WARN;
+      if (this.jobsLarge) this.logger('job_directory_large', { files: scan.total });
     }
     const telemetry = this.options.telemetry;
     const changed = telemetry.recordJobs(
