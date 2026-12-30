@@ -2,6 +2,9 @@ import { constants } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isTimestamp } from './alert-log.js';
+import { isJobLabel, JOB_LABEL_LIMIT, JOB_STATUSES, type JobStatus } from './job-label.js';
+
+export { isJobLabel, JOB_LABEL_LIMIT, JOB_STATUSES, type JobStatus };
 
 /**
  * Job records: long-running work on the host (a build, a test run, a data pipeline) that local
@@ -28,17 +31,11 @@ export const JOB_SCAN_LIMIT = 100;
 export const JOB_DIRECTORY_WARN = 5000;
 /** A record is a few hundred bytes; anything larger is not one. */
 export const JOB_FILE_BYTES = 4096;
-export const JOB_LABEL_LIMIT = 60;
 export const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const JOB_FILE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,63})\.json$/;
-/** Letters, digits, spaces and a few separators: safe as Discord text and as dashboard text. */
-const JOB_LABEL = /^[\p{L}\p{N}][\p{L}\p{N} .,:·_()/+-]*$/u;
 /** Peak memory is a host reading; 1 PiB is far beyond any machine this monitors. */
 const PEAK_LIMIT = 2 ** 50;
 const KEYS = ['schema', 'id', 'label', 'startedAt', 'endedAt', 'exitCode', 'peakMemoryBytes'];
-
-export type JobStatus = 'running' | 'succeeded' | 'failed' | 'interrupted';
-export const JOB_STATUSES: readonly JobStatus[] = ['running', 'succeeded', 'failed', 'interrupted'];
 
 export interface JobRecord {
   id: string;
@@ -50,17 +47,6 @@ export interface JobRecord {
 }
 export interface Job extends JobRecord {
   status: JobStatus;
-}
-
-/** Whether a value is a label a record may carry; the public export validates with it too. */
-export function isJobLabel(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length <= JOB_LABEL_LIMIT &&
-    value === value.trim() &&
-    !/ {2}/.test(value) &&
-    JOB_LABEL.test(value)
-  );
 }
 
 /** A record as the writer stores it, or null when anything about it is wrong. */

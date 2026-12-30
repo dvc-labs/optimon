@@ -925,7 +925,8 @@ export function jobLines(job, now) {
   return [job.label, `${capitalFirst(jobOutcome(job, now))}${peak}`];
 }
 
-function capitalFirst(text) {
+/** "failed after 2 min" becomes "Failed after 2 min". */
+export function capitalFirst(text) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
@@ -939,5 +940,5 @@ export function jobsSentence(spans, now) {
       ? named[0]
       : `${named.slice(0, -1).join(', ')}${more ? ', ' : ' and '}${named.at(-1)}`;
   const tail = more ? ` and ${plural(more, 'earlier one')}` : '';
-  return `${plural(spans.length, 'job')} ran on the host in this period: ${list}${tail}. The bands on the chart mark when.`;
+  return `${plural(spans.length, 'job')} ran on the host in this period: ${list}${tail}. The bands on the chart mark when, and the list of jobs below the chart gives each one.`;
 }

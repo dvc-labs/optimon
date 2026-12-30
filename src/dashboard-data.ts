@@ -1,5 +1,5 @@
 import type { DailyCoverage, MonitoringAvailability } from './availability.js';
-import { isJobLabel, JOB_STATUSES, type JobStatus } from './jobs.js';
+import { isJobLabel, JOB_STATUSES, type JobStatus } from './job-label.js';
 import type {
   CpuClock,
   CpuDetails,

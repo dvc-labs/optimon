@@ -29,8 +29,10 @@ import {
   formatTenths,
   freshness,
   gapBetween,
+  capitalFirst,
   hottestReading,
   jobAt,
+  jobOutcome,
   jobLines,
   jobSpans,
   jobsSentence,
@@ -895,8 +897,11 @@ function renderChart() {
   // An interrupted job has no known end and gets a thin mark where it started.
   const drawnJobs = [];
   for (const job of jobSpans(history.jobs, w.from, w.to, history.generatedAt)) {
-    const x0 = Math.max(left, x(job.from));
-    const x1 = Math.min(right, Math.max(x0 + 2, x(job.to)));
+    // At least 2 px wide; at the right edge the mark grows to the left instead of shrinking.
+    const start = Math.max(left, x(job.from));
+    const width = Math.max(2, Math.min(right, x(job.to)) - start);
+    const x1 = Math.min(right, start + width);
+    const x0 = x1 - width;
     drawnJobs.push({ ...job, x0, x1 });
     const kind = `job-${job.status}`;
     canvas.append(
@@ -1169,6 +1174,42 @@ function syncControls() {
     button.setAttribute('aria-pressed', String(button.dataset.metric === metric));
 }
 
+/** Every job of the period, also those the sentence leaves out, for keyboards and screen readers. */
+function renderJobs() {
+  const w = currentWindow();
+  const jobs = w ? jobSpans(history.jobs, w.from, w.to, history.generatedAt) : [];
+  const body = $('jobs-body');
+  body.replaceChildren();
+  $('jobs-details').hidden = jobs.length === 0;
+  if (!jobs.length) return;
+  const fmt = w.to - w.from > 36 * HOUR ? shortStamp : clock;
+  const cell = (text, header = false) => {
+    const element = document.createElement(header ? 'th' : 'td');
+    if (header) element.scope = 'row';
+    element.textContent = text;
+    return element;
+  };
+  for (const job of jobs) {
+    const ended =
+      job.endedAt !== null
+        ? fmt.format(job.endedAt)
+        : job.status === 'running'
+          ? 'Still running'
+          : 'Not recorded';
+    const row = document.createElement('tr');
+    row.append(
+      cell(job.label, true),
+      cell(fmt.format(job.startedAt)),
+      cell(ended),
+      cell(capitalFirst(jobOutcome(job, history.generatedAt))),
+      cell(job.peakMemoryBytes === null ? '–' : formatSize(job.peakMemoryBytes)),
+    );
+    body.append(row);
+  }
+  const phrase = WINDOWS.find((x) => x.key === w.key)?.phrase ?? '';
+  setText('jobs-caption', `${plural(jobs.length, 'job')} over ${phrase}, oldest first.`);
+}
+
 function renderHistory() {
   renderArchiveNote();
   renderAvailability();
@@ -1178,6 +1219,7 @@ function renderHistory() {
   renderChart();
   renderHistoryText();
   renderTable();
+  renderJobs();
 }
 
 for (const button of document.querySelectorAll('[data-window]'))

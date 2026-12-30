@@ -1065,11 +1065,11 @@ test('jobs are clipped to the window: running until now, interrupted only where 
   assert.equal(jobsSentence([], at), '');
   assert.equal(
     jobsSentence(spans.slice(1, 2), at),
-    '1 job ran on the host in this period: Map build: tiles (11\u00a0min). The bands on the chart mark when.',
+    '1 job ran on the host in this period: Map build: tiles (11\u00a0min). The bands on the chart mark when, and the list of jobs below the chart gives each one.',
   );
   assert.equal(
     jobsSentence(spans, at),
-    '4 jobs ran on the host in this period: Map build: tiles (10\u00a0min), Map build: tiles (11\u00a0min), Report export (failed after 2\u00a0min) and Test run (running for 7\u00a0min). The bands on the chart mark when.',
+    '4 jobs ran on the host in this period: Map build: tiles (10\u00a0min), Map build: tiles (11\u00a0min), Report export (failed after 2\u00a0min) and Test run (running for 7\u00a0min). The bands on the chart mark when, and the list of jobs below the chart gives each one.',
   );
   const many = jobSpans(
     Array.from({ length: 6 }, (_, i) =>

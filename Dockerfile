@@ -35,7 +35,7 @@ FROM node:26.15.1-trixie-slim AS dashboard
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build /app/package.json ./package.json
-COPY --from=build /app/dist/dashboard.js /app/dist/dashboard-config.js /app/dist/dashboard-server.js /app/dist/dashboard-assets.js /app/dist/dashboard-data.js /app/dist/dashboard-healthcheck.js /app/dist/badge.js /app/dist/format.js ./dist/
+COPY --from=build /app/dist/dashboard.js /app/dist/dashboard-config.js /app/dist/dashboard-server.js /app/dist/dashboard-assets.js /app/dist/dashboard-data.js /app/dist/job-label.js /app/dist/dashboard-healthcheck.js /app/dist/badge.js /app/dist/format.js ./dist/
 COPY web ./web
 # The dashboard only reads public-data, but it must stay owned by node: Docker seeds a new, empty
 # shared volume from whichever container mounts it first, and the bot writes there.

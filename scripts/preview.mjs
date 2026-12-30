@@ -141,7 +141,8 @@ if (scenario !== 'young') {
   const cut = started - 5.6 * DAY;
   job.run('cut', 'Map build: tiles', cut, null, null, null, 'interrupted');
 }
-job.run('now', 'Test run', started - 7 * MINUTE, null, null, null, 'running');
+// The running job has a long name (57 of the 60 characters allowed), so the tooltip must wrap.
+job.run('now', 'Load test: all six cores and 5 GiB of memory (18 minutes)', started - 7 * MINUTE, null, null, null, 'running');
 
 let filledTo = firstMinute - 1;
 function fill(until) {
