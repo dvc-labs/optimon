@@ -1225,3 +1225,128 @@ test('a failed digest counts as a digest failure and retries after fifteen minut
   assert.equal(slow.runtime.reports.failures.digest, 0);
   assert.ok(slow.logs.some((entry) => entry.event === 'weekly_digest_query_failed'));
 });
+
+async function jobDirectory(t) {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const directory = await mkdtemp(join(tmpdir(), 'optimon-runtime-jobs-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+async function writeJob(directory, record) {
+  const { writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  await writeFile(
+    join(directory, `${record.id}.json`),
+    JSON.stringify({
+      schema: 1,
+      label: 'Example build',
+      endedAt: null,
+      exitCode: null,
+      peakMemoryBytes: null,
+      ...record,
+    }),
+  );
+}
+async function waitFor(check, what) {
+  for (let i = 0; i < 400; i++) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+const jobTitles = (f) => f.sent.map((embed) => embed.title).filter((title) => /^Job /.test(title));
+
+test('a long job that ends gets one notice; short and long-past jobs only enter the history', async (t) => {
+  const directory = await jobDirectory(t);
+  const f = await fixture(t, { config: { JOBS_PATH: directory } });
+  const now = f.now();
+  await writeJob(directory, {
+    id: 'long',
+    label: 'Map build: tiles',
+    startedAt: now - 12 * 60_000,
+    endedAt: now - 60_000,
+    exitCode: 0,
+    peakMemoryBytes: 4 * 1024 ** 3,
+  });
+  await writeJob(directory, { id: 'short', startedAt: now - 30_000, endedAt: now, exitCode: 0 });
+  await writeJob(directory, {
+    id: 'past',
+    startedAt: now - 4 * 3600_000,
+    endedAt: now - 3 * 3600_000,
+    exitCode: 0,
+  });
+  await boot(f);
+  await waitFor(() => f.telemetry.recentJobs().length === 3, 'the first scan');
+  // The first scan may finish before or after Discord is ready; either way the notice goes out once.
+  f.advance();
+  await f.jobs[0].task();
+  await waitFor(() => jobTitles(f).length === 1, 'the notice');
+  assert.deepEqual(jobTitles(f), ['Job finished · Map build: tiles']);
+  f.advance();
+  await f.jobs[0].task();
+  await waitFor(() => f.telemetry.jobsAwaitingNotice().length === 0, 'every job decided');
+  assert.equal(jobTitles(f).length, 1, 'a notice goes out once');
+  assert.ok(f.logs.some((entry) => entry.event === 'job_notice_sent' && entry.job === 'long'));
+  assert.equal(f.logs.filter((entry) => entry.event === 'job_records_failed').length, 0);
+});
+
+test('a job that a boot interrupted gets a notice, and a missing directory is quiet', async (t) => {
+  const directory = await jobDirectory(t);
+  // The fixture's host booted at 11:00 UTC on 23 October; this job started at 10:00 and never ended.
+  const f = await fixture(t, {
+    now: Date.UTC(2026, 9, 23, 12, 0, 0),
+    config: { JOBS_PATH: directory },
+  });
+  await writeJob(directory, {
+    id: 'cut',
+    label: 'Test run',
+    startedAt: Date.UTC(2026, 9, 23, 10, 0, 0),
+  });
+  await boot(f);
+  f.advance();
+  await f.jobs[0].task();
+  await waitFor(() => jobTitles(f).length === 1, 'the notice');
+  assert.deepEqual(jobTitles(f), ['Job interrupted · Test run']);
+  assert.equal(f.telemetry.recentJobs()[0].status, 'interrupted');
+
+  const quiet = await fixture(t, { config: { JOBS_PATH: `${directory}/missing` } });
+  await boot(quiet);
+  quiet.advance();
+  await quiet.jobs[0].task();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(quiet.logs.filter((entry) => /^job_/.test(entry.event)).length, 0);
+});
+
+test('job notices are skipped during a report pause, and a failed post is counted and retried', async (t) => {
+  const directory = await jobDirectory(t);
+  const f = await fixture(t, { config: { JOBS_PATH: directory } });
+  const now = f.now();
+  const long = (id) => ({ id, startedAt: now - 10 * 60_000, endedAt: now, exitCode: 1 });
+  await boot(f);
+  f.runtime.reports.pause(60, now);
+  await writeJob(directory, long('paused'));
+  f.advance();
+  await f.jobs[0].task();
+  await waitFor(() => f.logs.some((entry) => entry.event === 'job_notice_skipped'), 'the skip');
+  assert.equal(jobTitles(f).length, 0);
+  f.runtime.reports.resume();
+
+  const send = f.reporter.send;
+  let failing = true;
+  f.reporter.send = async (embed, options) => {
+    if (failing && /^Job /.test(embed.toJSON().title)) throw new Error('Discord unavailable');
+    return send(embed, options);
+  };
+  await writeJob(directory, long('retried'));
+  f.advance();
+  await f.jobs[0].task();
+  await waitFor(() => f.runtime.reports.failures.job === 1, 'the counted failure');
+  failing = false;
+  f.advance();
+  await f.jobs[0].task();
+  await waitFor(() => jobTitles(f).length === 1, 'the retried notice');
+  assert.deepEqual(jobTitles(f), ['Job failed · Example build']);
+  assert.equal(f.runtime.reports.failures.job, 1);
+});

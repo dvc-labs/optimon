@@ -13,6 +13,7 @@ import {
   digestEmbed,
   diskEmbed,
   failureEmbed,
+  jobEmbed,
   memoryEmbed,
   notReadyEmbed,
   statsEmbed,
@@ -36,6 +37,7 @@ import { withDeadline } from './deadline.js';
 import { ExternalHeartbeat } from './heartbeat.js';
 import { pointFromSnapshot } from './history.js';
 import type { HistoryReader } from './history-query.js';
+import { jobNoticeDue, jobStatus, readJobRecords } from './jobs.js';
 import { log, safeError } from './log.js';
 import { hottestTemperature, type Snapshot } from './metrics.js';
 import {
@@ -121,6 +123,10 @@ export class MonitorRuntime {
   private readonly halt = new AbortController();
   private readonly alerts = new Map<AlertKind, Promise<void>>();
   private historyExport: Promise<void> | null = null;
+  /** The running scan of the job directory; a sample never starts a second one. */
+  private jobScan: Promise<void> | null = null;
+  /** Refused job files of the last scan, so a bad file is logged once, not every minute. */
+  private jobsRefused = 0;
   private stopSamples: (() => void) | null = null;
   private stopReports: (() => void) | null = null;
   private stopDigest: (() => void) | null = null;
@@ -375,6 +381,7 @@ export class MonitorRuntime {
         this.logger('audit_retention_failed', safeError(error));
       }
     }
+    this.scanJobs(snapshot);
     this.updateActivity(snapshot);
     if (this.config.thermalAlerts) {
       this.alert('thermal', this.thermal.observe(snapshot), snapshot);
@@ -387,6 +394,68 @@ export class MonitorRuntime {
     await this.pingHeartbeat(snapshot);
     await live;
     this.lastSampleAt = snapshot.capturedAt.getTime();
+  }
+
+  /**
+   * Reads the job directory in the background, at most one scan at a time, so a slow or large
+   * directory never delays a sample. Storage failures are logged and retried on the next sample.
+   */
+  private scanJobs(snapshot: Snapshot): void {
+    const directory = this.config.jobsPath;
+    if (directory === null || this.jobScan || this.stopping) return;
+    this.jobScan = this.track(this.scanJobsInternal(directory, snapshot.bootTime))
+      .catch((error: unknown) => this.logger('job_records_failed', safeError(error)))
+      .finally(() => {
+        this.jobScan = null;
+      });
+  }
+
+  private async scanJobsInternal(directory: string, bootTime: number | null): Promise<void> {
+    const scan = await readJobRecords(directory);
+    if (this.stopping) return;
+    if (scan.refused !== this.jobsRefused) {
+      this.jobsRefused = scan.refused;
+      if (scan.refused) this.logger('job_records_refused', { files: scan.refused });
+    }
+    const telemetry = this.options.telemetry;
+    const changed = telemetry.recordJobs(
+      scan.records.map((record) => ({ ...record, status: jobStatus(record, bootTime) })),
+    );
+    const interrupted = bootTime === null ? 0 : telemetry.interruptJobsBefore(bootTime);
+    if (changed || interrupted) this.logger('job_records_stored', { changed, interrupted });
+    await this.noticeJobs();
+  }
+
+  /**
+   * Posts a notice for each job that left 'running', once: a long job that ended, or one a boot
+   * interrupted. A job that is not worth a notice, or that ended while reports were paused, is
+   * marked so it is never considered again. A failed post is retried on a later scan, as long as
+   * the job is still within its notice window.
+   */
+  private async noticeJobs(): Promise<void> {
+    const telemetry = this.options.telemetry;
+    for (const job of telemetry.jobsAwaitingNotice()) {
+      if (this.stopping) return;
+      if (!jobNoticeDue(job, this.now())) {
+        telemetry.markJobNotice(job.id, 0);
+        continue;
+      }
+      if (this.reports.isPaused()) {
+        telemetry.markJobNotice(job.id, 0);
+        this.logger('job_notice_skipped', { job: job.id, reason: 'paused' });
+        continue;
+      }
+      if (!this.ready) return;
+      try {
+        await this.deliver(jobEmbed(job, this.config));
+      } catch (error) {
+        if (this.halt.signal.aborted) return;
+        this.postFailed('job', 'job_notice_failed', error, { job: job.id });
+        return;
+      }
+      telemetry.markJobNotice(job.id, this.now());
+      this.logger('job_notice_sent', { job: job.id, status: job.status });
+    }
   }
 
   private deliver(embed: EmbedBuilder, alert?: AlertMessage): Promise<void> {

@@ -38,6 +38,7 @@ services:
       DISK_ALERTS_ENABLED: ${DISK_ALERTS_ENABLED:-true}
       HOST_DISK_PATH: /host-metrics/disk
       HEARTBEAT_URL: ${HEARTBEAT_URL:-}
+      JOBS_PATH: /host-jobs
       NODE_OPTIONS: --max-old-space-size=128
       TZ: Europe/Brussels
     # SQLite WAL and legacy history share the existing local writable volume.
@@ -114,6 +115,15 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # Job records that local tools write (README, Job records). Unlike the host readings above, a
+      # missing directory may be created empty: an empty directory only means "no jobs", it can
+      # never stand in for a reading, and a host without the directory still deploys.
+      - type: bind
+        source: ${JOBS_HOST_PATH:-/var/lib/optimon-jobs}
+        target: /host-jobs
+        read_only: true
+        bind:
+          create_host_path: true
     logging:
       driver: json-file
       options:

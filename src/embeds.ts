@@ -1,4 +1,4 @@
-import { EmbedBuilder } from 'discord.js';
+import { EmbedBuilder, escapeMarkdown } from 'discord.js';
 import type { Config } from './config.js';
 import type {
   Pressure,
@@ -23,6 +23,7 @@ import type { ExternalHeartbeatStatus } from './heartbeat.js';
 import type { ExportStatus } from './dashboard-publisher.js';
 import type { ConnectionStatus } from './discord-connection.js';
 import type { ChannelAccess } from './reporter.js';
+import { JOB_NOTICE_MIN_MS, type Job } from './jobs.js';
 import { ALERT_KINDS, type AlertKind } from './alert-log.js';
 import {
   GAP_THRESHOLD_MS,
@@ -1223,6 +1224,50 @@ export function throttleEmbed(
 }
 
 /** The plain-text line that goes with an alert, for push notifications, search and previews. */
+/**
+ * A job that left 'running': it finished, failed or was ended by a restart. The label comes from
+ * a local job record; it is limited to plain characters there and escaped here as well.
+ */
+export function jobEmbed(job: Job, config: Config): EmbedBuilder {
+  const label = escapeMarkdown(job.label);
+  const host = `**${config.hostName}**`;
+  const took = job.endedAt === null ? null : formatDuration(job.endedAt - job.startedAt);
+  const [title, color, sentence] =
+    job.status === 'succeeded'
+      ? ['Job finished', STATUS_COLORS.ok, `**${label}** finished on ${host} after **${took}**.`]
+      : job.status === 'failed'
+        ? [
+            'Job failed',
+            STATUS_COLORS.error,
+            `**${label}** ended on ${host} with exit code **${job.exitCode}** after **${took}**.`,
+          ]
+        : [
+            'Job interrupted',
+            STATUS_COLORS.warn,
+            `**${label}** was still running when ${host} restarted. It does not resume by itself.`,
+          ];
+  const fields = [
+    { name: 'Started', value: when(job.startedAt), inline: true },
+    {
+      name: 'Ended',
+      value: job.endedAt === null ? 'Not recorded' : when(job.endedAt),
+      inline: true,
+    },
+    {
+      name: 'Peak memory',
+      value: job.peakMemoryBytes === null ? STATES.notReported : formatSize(job.peakMemoryBytes),
+      inline: true,
+    },
+    {
+      name: 'About this notice',
+      value: `From a job record that a local tool wrote; Optimon only reads it. Jobs of at least ${formatSpan(JOB_NOTICE_MIN_MS)} get a notice when they end, and every job that a restart interrupted.`,
+    },
+  ];
+  return baseEmbed(`${title} · ${label}`, new Date(job.endedAt ?? Date.now()), color)
+    .setDescription(sentence)
+    .addFields(fields);
+}
+
 export function alertText(
   kind: 'thermal' | 'disk' | 'memory' | 'throttle',
   event: ThermalEvent,

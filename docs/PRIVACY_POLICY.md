@@ -1,6 +1,6 @@
 # Optimon Privacy Policy
 
-**Effective 29 December 2026**
+**Effective 30 December 2026**
 
 Dave Van Cauwenberghe (dvc.labs, Belgium) is the controller for personal data processed by the
 official Optimon Discord bot and public optiplex dashboard. This policy covers those services.
@@ -27,6 +27,10 @@ Independent operators of the open-source code are responsible for their own depl
   how much of each day the server was monitored, and a status badge with the current state and the
   hottest temperature. The public dashboard and the badge do not receive Discord user IDs or command
   audit records.
+- **Job records.** When the operator enables them, local tools on the monitored server tell
+  Optimon about long-running jobs: a name the tool chooses, start and end times, the exit code and
+  the peak memory. Optimon stores them with the host history and posts a notice in Discord when a
+  long job ends or a restart interrupts one. They are not published on the public dashboard.
 - **Dashboard visits.** The dashboard application does not set cookies or run tracking or analytics
   scripts. Cloudflare processes request metadata, such as IP address and request information, to
   deliver and protect the site. A reverse proxy may also keep ordinary access logs.
@@ -66,7 +70,7 @@ user data for advertising. The operator may disclose data when legally required.
   legal obligations and valid deletion requests.
 - **Backups** may contain older audit records until the relevant backup expires, is replaced or is
   deleted. Backup retention is managed separately from live audit expiry.
-- **Host metric history** has no automatic expiry. The log of posted alerts that the weekly digest
+- **Host metric history** and **job records** have no automatic expiry. The log of posted alerts that the weekly digest
   summarizes holds at most 500 entries; each new alert removes entries older than six weeks, so
   older entries can remain while no new alert is posted. Dashboard infrastructure logs follow the
   relevant service's rotation or retention settings. Contact correspondence is kept as long as

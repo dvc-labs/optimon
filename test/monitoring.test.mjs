@@ -267,6 +267,7 @@ test('report pauses are temporary, bounded and independent of report counters', 
       memory: 0,
       throttle: 0,
       digest: 0,
+      job: 0,
     },
   });
   status.failures.scheduled = 99;
@@ -283,6 +284,7 @@ test('report pauses are temporary, bounded and independent of report counters', 
       memory: 0,
       throttle: 0,
       digest: 0,
+      job: 0,
     },
   });
 });

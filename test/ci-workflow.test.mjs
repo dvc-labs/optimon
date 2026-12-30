@@ -676,3 +676,31 @@ test('the deploy check accepts the real /api/live answer of a freshly started bo
   assert.equal(stale.status, 1);
   assert.match(stale.log, /started before the deploy request/);
 });
+
+test('both Compose files mount the job records read-only, may create the directory empty, and point the bot at it', async () => {
+  for (const name of ['compose.yaml', 'compose.disk.yaml']) {
+    const service = parse(await read(name)).services.optiplex;
+    const jobs = service.volumes.filter((volume) => volume.target === '/host-jobs');
+    assert.equal(jobs.length, 1, `${name}: one job mount`);
+    const [bind] = jobs;
+    assert.equal(bind.type, 'bind');
+    assert.equal(bind.source, '${JOBS_HOST_PATH:-/var/lib/optimon-jobs}');
+    assert.equal(bind.read_only, true, `${name}: the monitor never writes job records`);
+    // An empty directory only means "no jobs"; unlike a host reading it can never mislead, so a
+    // host without the directory still deploys.
+    assert.equal(bind.bind?.create_host_path, true, name);
+    assert.equal(service.environment.JOBS_PATH, '/host-jobs', name);
+    assert.equal(
+      parse(await read(name)).services.dashboard.volumes.some(
+        (volume) => volume.target === '/host-jobs',
+      ),
+      false,
+      `${name}: the public dashboard container does not see job records`,
+    );
+  }
+  assert.match(
+    await read('Dockerfile'),
+    /mkdir -p \/host-jobs/,
+    'mount point in the read-only image',
+  );
+});
