@@ -530,10 +530,12 @@ writes there. The dashboard container does not see it.
   also when its record is gone.
 - **Notices.** When a job of at least 5 minutes finishes, or a restart interrupted a job,
   the bot posts a notice in the report channel with the result, the duration and the peak
-  memory. A job that ended more than 2 hours before the bot saw it, or that started more
-  than a day before its interruption was seen, gets no late notice. Each job is considered
-  once, also across restarts. Like the digest, a `/pause` skips them; a failed post retries
-  on the next reading and is counted under `job` in `/diagnostics`.
+  memory. Whether a job gets one is decided by when the bot first saw it end: a job that had
+  ended more than 2 hours before that, or that started more than a day before its
+  interruption was seen, gets no late notice. Each job is considered once, also across
+  restarts. Like the digest, a `/pause` skips them. A failed post is counted under `job` in
+  `/diagnostics` and retried on later readings, for up to a day after the end was seen; a
+  notice that went out but could not be recorded is recorded later, never posted twice.
 - **Setup.** Without the directory nothing happens: Compose creates it empty, because an
   empty directory only means there are no jobs. Create it beforehand so the writing tool
   owns it, for example `sudo install -d -o <user> -m 0755 /var/lib/optimon-jobs`.

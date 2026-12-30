@@ -143,6 +143,19 @@ test('a scan reads the newest records and refuses links, large files and names t
   assert.equal(scan.refused, 3);
 });
 
+test('a FIFO named like a record is never opened, so it cannot hold the scan', async (t) => {
+  const { spawnSync } = await import('node:child_process');
+  const dir = await directory(t);
+  await writeFile(join(dir, 'build-1.json'), text(finished()));
+  assert.equal(spawnSync('mkfifo', [join(dir, 'pipe.json')]).status, 0);
+  const scan = await readJobRecords(dir);
+  assert.deepEqual(
+    scan.records.map((entry) => entry.id),
+    ['build-1'],
+  );
+  assert.equal(scan.total, 1, 'only regular files count');
+});
+
 test('a scan reads the newest records across the whole directory, whatever order it lists them in', async (t) => {
   const dir = await directory(t);
   // Well over any listing cut-off: the newest must be found wherever readdir puts them.
@@ -176,14 +189,28 @@ test('stored jobs change only when their record does, never go back to running, 
   const dir = await directory(t);
   const path = join(dir, 'optiplex.sqlite');
   let store = await TelemetryStore.open(path);
+  const seen = start + 12 * 60_000;
   const running = { ...parseJobRecord(text(record())), status: 'running' };
-  assert.equal(store.recordJobs([running]), 1);
-  assert.equal(store.recordJobs([running]), 0, 'an unchanged record writes nothing');
+  assert.equal(store.recordJobs([running], start), 1);
+  assert.equal(
+    store.recordJobs([running], start + 60_000),
+    0,
+    'an unchanged record writes nothing',
+  );
   const done = { ...parseJobRecord(text(finished())), status: 'succeeded' };
-  assert.equal(store.recordJobs([done]), 1);
-  assert.equal(store.recordJobs([{ ...running }]), 0, 'a finished job does not go back to running');
+  assert.equal(store.recordJobs([done], seen), 1);
+  assert.equal(store.recordJobs([done], seen + 60_000), 0);
+  assert.equal(
+    store.recordJobs([{ ...running }], seen + 120_000),
+    0,
+    'a finished job does not go back to running',
+  );
   assert.deepEqual(store.recentJobs(), [done]);
-  assert.deepEqual(store.jobsAwaitingNotice(), [done]);
+  assert.deepEqual(
+    store.jobsAwaitingNotice(),
+    [{ ...done, endSeenAt: seen }],
+    'the first scan that saw the end',
+  );
   store.markJobNotice('build-1', start + 12 * 60_000);
   assert.deepEqual(store.jobsAwaitingNotice(), []);
   store.close();
@@ -212,7 +239,8 @@ test('a boot interrupts jobs that were still running before it, also once their 
       status: 'running',
     },
   ]);
-  assert.equal(store.interruptJobsBefore(start + 60_000), 1);
+  assert.equal(store.interruptJobsBefore(start + 60_000, start + 90_000), 1);
+  assert.equal(store.jobsAwaitingNotice()[0].endSeenAt, start + 90_000);
   assert.deepEqual(
     store.recentJobs().map((job) => [job.id, job.status]),
     [
@@ -220,7 +248,7 @@ test('a boot interrupts jobs that were still running before it, also once their 
       ['before', 'interrupted'],
     ],
   );
-  assert.equal(store.interruptJobsBefore(start + 60_000), 0);
+  assert.equal(store.interruptJobsBefore(start + 60_000, start + 150_000), 0);
 });
 
 test('an older image opens a database with the jobs table, and this one adds it to an older database', async (t) => {

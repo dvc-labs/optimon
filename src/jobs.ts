@@ -129,7 +129,8 @@ export interface JobScan {
 async function readRecordFile(path: string): Promise<string | null> {
   let handle;
   try {
-    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // O_NONBLOCK: a FIFO swapped in after the lstat must not hold the open; isFile() refuses it.
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return null;
   }
@@ -184,15 +185,25 @@ export async function readJobRecords(directory: string): Promise<JobScan> {
 
 /** Finished jobs at least this long get a Discord notice; shorter ones only stay in the history. */
 export const JOB_NOTICE_MIN_MS = 5 * 60_000;
-/** A job that ended longer ago than this, while the bot was away, gets no late notice. */
+/** A job that had ended longer than this before the bot saw it end gets no late notice. */
 export const JOB_NOTICE_WINDOW_MS = 2 * 3600_000;
-/** An interrupted job is noticed if it started within this window before the bot saw it. */
+/** An interrupted job is noticed if it started within this window before the bot saw it end. */
 export const JOB_INTERRUPTED_WINDOW_MS = 24 * 3600_000;
+/** A notice that could not be posted is retried this long after the bot saw the job end. */
+export const JOB_NOTICE_RETRY_MS = 24 * 3600_000;
 
-/** Whether a job that left 'running' deserves a notice now; it is decided once per job. */
-export function jobNoticeDue(job: Job, now: number): boolean {
+/** A job that left 'running', with when the bot first saw that. */
+export interface JobEnd extends Job {
+  endSeenAt: number;
+}
+
+/**
+ * Whether a job deserves a notice, judged at the moment the bot first saw it end, so a retry
+ * after a failed post keeps the answer the first look gave.
+ */
+export function jobNoticeDue(job: Job, seenAt: number): boolean {
   if (job.status === 'running') return false;
-  if (job.status === 'interrupted') return now - job.startedAt <= JOB_INTERRUPTED_WINDOW_MS;
+  if (job.status === 'interrupted') return seenAt - job.startedAt <= JOB_INTERRUPTED_WINDOW_MS;
   const ended = job.endedAt!;
-  return ended - job.startedAt >= JOB_NOTICE_MIN_MS && now - ended <= JOB_NOTICE_WINDOW_MS;
+  return ended - job.startedAt >= JOB_NOTICE_MIN_MS && seenAt - ended <= JOB_NOTICE_WINDOW_MS;
 }

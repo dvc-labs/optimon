@@ -1305,6 +1305,7 @@ test('a job that a boot interrupted gets a notice, and a missing directory is qu
     startedAt: Date.UTC(2026, 9, 23, 10, 0, 0),
   });
   await boot(f);
+  await waitFor(() => f.telemetry.recentJobs().length === 1, 'the first scan');
   f.advance();
   await f.jobs[0].task();
   await waitFor(() => jobTitles(f).length === 1, 'the notice');
@@ -1349,4 +1350,90 @@ test('job notices are skipped during a report pause, and a failed post is counte
   await waitFor(() => jobTitles(f).length === 1, 'the retried notice');
   assert.deepEqual(jobTitles(f), ['Job failed · Example build']);
   assert.equal(f.runtime.reports.failures.job, 1);
+});
+
+test('a notice decided on when the end was first seen survives a failed post past the 2-hour mark', async (t) => {
+  const directory = await jobDirectory(t);
+  const f = await fixture(t, { config: { JOBS_PATH: directory } });
+  const now = f.now();
+  // Seen 119.5 minutes after it ended: within the window at first sight, past it a minute later.
+  await writeJob(directory, {
+    id: 'edge',
+    startedAt: now - 130 * 60_000,
+    endedAt: now - 119.5 * 60_000,
+    exitCode: 0,
+  });
+  const send = f.reporter.send;
+  let failing = true;
+  f.reporter.send = async (embed, options) => {
+    if (failing && /^Job /.test(embed.toJSON().title)) throw new Error('Discord unavailable');
+    return send(embed, options);
+  };
+  await boot(f);
+  await waitFor(() => f.telemetry.recentJobs().length === 1, 'the first scan');
+  f.advance();
+  await f.jobs[0].task();
+  await waitFor(() => f.runtime.reports.failures.job >= 1, 'the failed post');
+  failing = false;
+  f.advance();
+  await f.jobs[0].task();
+  await waitFor(() => jobTitles(f).length === 1, 'the retried notice');
+  assert.deepEqual(jobTitles(f), ['Job finished · Example build']);
+});
+
+test('a notice whose marker could not be stored is recorded later and never posted twice', async (t) => {
+  const directory = await jobDirectory(t);
+  const f = await fixture(t, { config: { JOBS_PATH: directory } });
+  const now = f.now();
+  await writeJob(directory, {
+    id: 'once',
+    startedAt: now - 10 * 60_000,
+    endedAt: now,
+    exitCode: 0,
+  });
+  const mark = f.telemetry.markJobNotice.bind(f.telemetry);
+  let failures = 0;
+  f.telemetry.markJobNotice = (id, at) => {
+    if (at > 0 && failures++ < 2)
+      throw Object.assign(new Error('disk full'), { name: 'SQLITE_FULL' });
+    return mark(id, at);
+  };
+  await boot(f);
+  for (let i = 0; i < 4; i++) {
+    f.advance();
+    await f.jobs[0].task();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await waitFor(() => f.telemetry.jobsAwaitingNotice().length === 0, 'the marker stored');
+  assert.equal(jobTitles(f).length, 1, 'one notice, though its marker failed twice');
+  assert.ok(f.logs.some((entry) => entry.event === 'job_notice_record_failed'));
+});
+
+test('a notice that still fails a day after the end was seen is given up', async (t) => {
+  const directory = await jobDirectory(t);
+  const f = await fixture(t, { config: { JOBS_PATH: directory } });
+  const now = f.now();
+  await writeJob(directory, {
+    id: 'late',
+    startedAt: now - 10 * 60_000,
+    endedAt: now,
+    exitCode: 0,
+  });
+  f.reporter.send = async (embed) => {
+    if (/^Job /.test(embed.toJSON().title)) throw new Error('Discord unavailable');
+  };
+  await boot(f);
+  await waitFor(() => f.telemetry.recentJobs().length === 1, 'the first scan');
+  f.advance();
+  await f.jobs[0].task();
+  await waitFor(() => f.runtime.reports.failures.job >= 1, 'the failed post');
+  f.step(24 * 3600_000 + 60_000);
+  f.advance();
+  await f.jobs[0].task();
+  await waitFor(
+    () =>
+      f.logs.some((entry) => entry.event === 'job_notice_skipped' && entry.reason === 'expired'),
+    'the expiry',
+  );
+  assert.equal(f.telemetry.jobsAwaitingNotice().length, 0);
 });

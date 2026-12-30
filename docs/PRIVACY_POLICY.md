@@ -28,8 +28,8 @@ Independent operators of the open-source code are responsible for their own depl
   hottest temperature. The public dashboard and the badge do not receive Discord user IDs or command
   audit records.
 - **Job records.** When the operator enables them, local tools on the monitored server tell
-  Optimon about long-running jobs: a name the tool chooses, start and end times, the exit code and
-  the peak memory. Optimon stores them with the host history and posts a notice in Discord when a
+  Optimon about long-running jobs: an identifier and a name, both chosen by the tool (they may
+  contain, for example, a user name), start and end times, the exit code and the peak memory. Optimon stores them with the host history and posts a notice in Discord when a
   long job ends or a restart interrupts one. They are not published on the public dashboard.
 - **Dashboard visits.** The dashboard application does not set cookies or run tracking or analytics
   scripts. Cloudflare processes request metadata, such as IP address and request information, to

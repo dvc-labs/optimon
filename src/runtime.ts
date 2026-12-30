@@ -37,7 +37,13 @@ import { withDeadline } from './deadline.js';
 import { ExternalHeartbeat } from './heartbeat.js';
 import { pointFromSnapshot } from './history.js';
 import type { HistoryReader } from './history-query.js';
-import { JOB_DIRECTORY_WARN, jobNoticeDue, jobStatus, readJobRecords } from './jobs.js';
+import {
+  JOB_DIRECTORY_WARN,
+  JOB_NOTICE_RETRY_MS,
+  jobNoticeDue,
+  jobStatus,
+  readJobRecords,
+} from './jobs.js';
 import { log, safeError } from './log.js';
 import { hottestTemperature, type Snapshot } from './metrics.js';
 import {
@@ -129,6 +135,11 @@ export class MonitorRuntime {
   private jobsRefused = 0;
   /** Whether the job directory was last seen above its size warning, to log that once. */
   private jobsLarge = false;
+  /**
+   * Notices Discord accepted whose marker could not be stored yet, with when they were posted.
+   * The next scan stores only the marker, so a storage failure never posts a notice twice.
+   */
+  private readonly jobNoticesPosted = new Map<string, number>();
   private stopSamples: (() => void) | null = null;
   private stopReports: (() => void) | null = null;
   private stopDigest: (() => void) | null = null;
@@ -426,28 +437,47 @@ export class MonitorRuntime {
     const telemetry = this.options.telemetry;
     const changed = telemetry.recordJobs(
       scan.records.map((record) => ({ ...record, status: jobStatus(record, bootTime) })),
+      this.now(),
     );
-    const interrupted = bootTime === null ? 0 : telemetry.interruptJobsBefore(bootTime);
+    const interrupted = bootTime === null ? 0 : telemetry.interruptJobsBefore(bootTime, this.now());
     if (changed || interrupted) this.logger('job_records_stored', { changed, interrupted });
     await this.noticeJobs();
   }
 
+  /** Stores a notice's marker; on failure the id waits in jobNoticesPosted for the next scan. */
+  private recordJobNotice(id: string, at: number): void {
+    try {
+      this.options.telemetry.markJobNotice(id, at);
+      this.jobNoticesPosted.delete(id);
+    } catch (error) {
+      this.jobNoticesPosted.set(id, at);
+      this.logger('job_notice_record_failed', { job: id, ...safeError(error) });
+    }
+  }
+
   /**
    * Posts a notice for each job that left 'running', once: a long job that ended, or one a boot
-   * interrupted. A job that is not worth a notice, or that ended while reports were paused, is
-   * marked so it is never considered again. A failed post is retried on a later scan, as long as
-   * the job is still within its notice window.
+   * interrupted. Whether a job deserves one is judged by when the bot first saw it end, so a
+   * retry keeps that answer. A job not worth a notice, or one that ended while reports were
+   * paused, is marked so it is never considered again. A failed post is retried on later scans
+   * for up to a day after the end was seen.
    */
   private async noticeJobs(): Promise<void> {
-    const telemetry = this.options.telemetry;
-    for (const job of telemetry.jobsAwaitingNotice()) {
+    for (const [id, at] of [...this.jobNoticesPosted]) this.recordJobNotice(id, at);
+    for (const job of this.options.telemetry.jobsAwaitingNotice()) {
       if (this.stopping) return;
-      if (!jobNoticeDue(job, this.now())) {
-        telemetry.markJobNotice(job.id, 0);
+      if (this.jobNoticesPosted.has(job.id)) continue;
+      if (!jobNoticeDue(job, job.endSeenAt)) {
+        this.recordJobNotice(job.id, 0);
+        continue;
+      }
+      if (this.now() - job.endSeenAt > JOB_NOTICE_RETRY_MS) {
+        this.recordJobNotice(job.id, 0);
+        this.logger('job_notice_skipped', { job: job.id, reason: 'expired' });
         continue;
       }
       if (this.reports.isPaused()) {
-        telemetry.markJobNotice(job.id, 0);
+        this.recordJobNotice(job.id, 0);
         this.logger('job_notice_skipped', { job: job.id, reason: 'paused' });
         continue;
       }
@@ -459,8 +489,8 @@ export class MonitorRuntime {
         this.postFailed('job', 'job_notice_failed', error, { job: job.id });
         return;
       }
-      telemetry.markJobNotice(job.id, this.now());
       this.logger('job_notice_sent', { job: job.id, status: job.status });
+      this.recordJobNotice(job.id, this.now());
     }
   }
 
