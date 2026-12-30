@@ -10,6 +10,16 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
 
 ## [Unreleased]
 
+### Added
+
+- Job records: long-running work on the host, such as a build or a test run, can describe
+  each run in a small JSON file in a read-only directory (`JOBS_HOST_PATH`, by default
+  `/var/lib/optimon-jobs`). The archive keeps them next to the metrics. A job of at least
+  5 minutes that ends, or one a restart interrupted, gets one notice in the report channel,
+  unless the bot saw it end long after the fact or reports were paused (see the README).
+  Failed notices count under `job` in `/diagnostics` and are retried for up to a day. Job
+  records are not on the public dashboard yet ([#61]).
+
 ## [0.4.0] - 2026-12-29
 
 ### Added
@@ -372,3 +382,4 @@ they have no tags of their own.
 [#57]: https://github.com/dvc-labs/optimon/pull/57
 [#58]: https://github.com/dvc-labs/optimon/pull/58
 [#59]: https://github.com/dvc-labs/optimon/pull/59
+[#61]: https://github.com/dvc-labs/optimon/pull/61

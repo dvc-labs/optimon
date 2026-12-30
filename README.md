@@ -88,8 +88,9 @@ all three public IDs are required explicitly; the Compose file has no personal I
 | `DASHBOARD_TLS_HOST_PATH` | Host directory with the dashboard's origin certificate, private key and CA (`origin.pem`, `origin.key`, `origin-ca.pem`), mounted read-only; defaults to `/etc/optiplex-dashboard/tls`. Keep it outside the repository. |
 | `CORETEMP_HOST_PATH` | Host `hwmon` directory of the Intel `coretemp` sensor, mounted read-only; defaults to `/sys/devices/platform/coretemp.0/hwmon`. |
 | `DISK_HOST_PATH` | Only for `compose.disk.yaml`: the empty host directory on the root filesystem used for disk capacity; defaults to `/var/lib/optimon-disk`. See [disk alerts](#optional-root-filesystem-space-and-disk-alerts). |
+| `JOBS_HOST_PATH` | Host directory of [job records](#job-records), mounted read-only; defaults to `/var/lib/optimon-jobs`. |
 
-Compose reads `DASHBOARD_PUBLIC_URL` and the three host paths while building as well as
+Compose reads `DASHBOARD_PUBLIC_URL` and the four host paths while building as well as
 while starting the services, so in Coolify enable both **Available at Buildtime** and
 **Available at Runtime** for each of them that you set.
 
@@ -488,6 +489,60 @@ that it waits for the next Monday. A failed post or query retries after 15 minut
 counted under `digest` in `/diagnostics`. Like the hourly reports, a `/pause` that covers
 09:00 skips that week's digest. The owner can preview last week's digest privately with
 `/digest`. The digest needs no setting and adds nothing to the public dashboard.
+
+### Job records
+
+Long-running work on the host, such as a build, a test run or a data pipeline, can tell
+Optimon when it starts and ends, so the history can say what caused a peak. A local tool
+writes one small JSON file per run into a host directory, `/var/lib/optimon-jobs` by
+default (`JOBS_HOST_PATH`). The bot container mounts it read-only at `/host-jobs` and never
+writes there. The dashboard container does not see it.
+
+```json
+{
+  "schema": 1,
+  "id": "build-20261229-063800",
+  "label": "Map build: tiles",
+  "startedAt": 1767000000000,
+  "endedAt": null,
+  "exitCode": null,
+  "peakMemoryBytes": null
+}
+```
+
+- **Writing a record.** Create the file when the job starts and replace it when the job
+  ends, with `endedAt`, `exitCode` and, if the tool measured it, `peakMemoryBytes`: write a
+  temporary file in the same directory, then rename it over the record. Times are Unix
+  milliseconds. The file is named after its `id`, `<id>.json`: up to 64 letters, digits,
+  dots, underscores and hyphens, starting with a letter or digit.
+- **What is refused.** The `label` appears in Discord: up to 60 letters, digits, spaces and
+  `. , : · _ ( ) / + -`, starting with a letter or digit. A record with another key or
+  `schema`, a name that is not its `id`, or more than 4 KiB is ignored and counted once in
+  the log (`job_records_refused`). Links are never followed.
+- **Storage.** Every minute the bot reads the 100 newest records by modification time and
+  stores them in the archive. It looks at the time of every record to choose them, so a
+  directory that is never cleaned up only makes the scan slower; above 5,000 records it logs
+  `job_directory_large` once. A record that did not change writes nothing. Records have no
+  automatic expiry, like the metric history; the tool that writes the directory may clean
+  it up. A finished job never goes back to running.
+- **Interrupted jobs.** A job without an end that started before the host last booted is
+  marked interrupted: the restart ended it, and it does not resume by itself. This holds
+  also when its record is gone.
+- **Notices.** When a job of at least 5 minutes finishes, or a restart interrupted a job,
+  the bot posts a notice in the report channel with the result, the duration and the peak
+  memory. Whether a job gets one is decided by when the bot first saw it end: a job that had
+  ended more than 2 hours before that, or that started more than a day before its
+  interruption was seen, gets no late notice. Each job is considered once, also across
+  restarts. Like the digest, a `/pause` skips them. A failed post is counted under `job` in
+  `/diagnostics` and retried on later readings, for up to a day after the end was seen. A
+  notice that went out but could not be recorded is recorded on a later reading and not
+  posted again while the bot keeps running; a restart before that record is stored can
+  post it once more.
+- **Setup.** Without the directory nothing happens: Compose creates it empty, because an
+  empty directory only means there are no jobs. Create it beforehand so the writing tool
+  owns it, for example `sudo install -d -o <user> -m 0755 /var/lib/optimon-jobs`.
+
+Job records are not part of the public dashboard export.
 
 ## Persistent history
 

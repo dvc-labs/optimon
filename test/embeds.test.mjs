@@ -65,6 +65,7 @@ const failures = {
   memory: 0,
   throttle: 0,
   digest: 0,
+  job: 0,
 };
 const GIB = 1024 ** 3;
 /** Memory at a given share of 8 GiB in use. */

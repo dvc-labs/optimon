@@ -23,6 +23,8 @@ RUN mkdir -p /host-metrics/proc/pressure /host-metrics/hwmon /host-metrics/cpu \
     && chown node:node /app/data \
     && chmod 0700 /app/data
 RUN mkdir -p /app/public-data && chown node:node /app/public-data && chmod 0750 /app/public-data
+# The mount point of the read-only job records; empty unless the host provides them.
+RUN mkdir -p /host-jobs
 USER node
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
   CMD ["node", "dist/healthcheck.js"]

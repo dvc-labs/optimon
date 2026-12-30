@@ -30,6 +30,8 @@ export interface Config {
   publicDataPath: string | null;
   diskPath: string | null;
   diskAlerts: boolean;
+  /** The read-only directory of job records (jobs.ts); null when the feature is off. */
+  jobsPath: string | null;
   dashboardUrl: string | null;
 }
 
@@ -125,6 +127,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(
       'PUBLIC_DATA_PATH must be an absolute directory separate from private storage.',
     );
+  const jobsPath = env.JOBS_PATH?.trim() || null;
+  if (
+    jobsPath &&
+    (!isAbsolute(jobsPath) ||
+      resolve(jobsPath) === '/' ||
+      [dirname(databaseFile), dirname(historyFile), publicDataPath]
+        .filter((directory): directory is string => directory !== null)
+        .some((directory) => contains(directory, jobsPath) || contains(jobsPath, directory)))
+  )
+    throw new Error(
+      'JOBS_PATH must be an absolute directory of its own, separate from storage and the public export.',
+    );
   if (heartbeatUrl) {
     try {
       const url = new URL(heartbeatUrl);
@@ -153,6 +167,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     publicDataPath,
     diskPath,
     diskAlerts: diskAlerts === 'true',
+    jobsPath,
     dashboardUrl: dashboardUrl ? new URL(dashboardUrl).origin : null,
   };
 }

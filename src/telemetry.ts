@@ -20,6 +20,7 @@ import {
 } from './alert-log.js';
 import type { PreviousRun } from './availability.js';
 import { HISTORY_LIMIT, isHistoryPoint, roundMetric, type HistoryPoint } from './history.js';
+import { JOB_ID, JOB_STATUSES, type Job, type JobEnd } from './jobs.js';
 import { readLegacyHistory } from './legacy-history.js';
 import type { ThermalEvent } from './monitoring.js';
 import { hasColumn } from './range-query.js';
@@ -58,6 +59,20 @@ function storedTime(value: unknown): number | null {
   if (typeof value !== 'string' || !/^\d{1,16}$/.test(value)) return null;
   const at = Number(value);
   return isTimestamp(at) ? at : null;
+}
+
+/** A stored job row as a plain object, with its integer columns as numbers. */
+function toJob(row: Record<string, unknown>): Job {
+  const number = (value: unknown): number | null => (value === null ? null : Number(value));
+  return {
+    id: String(row.id),
+    label: String(row.label),
+    startedAt: Number(row.startedAt),
+    endedAt: number(row.endedAt),
+    exitCode: number(row.exitCode),
+    peakMemoryBytes: number(row.peakMemoryBytes),
+    status: row.status as Job['status'],
+  };
 }
 
 function namedError(name: string): Error {
@@ -132,6 +147,22 @@ export class TelemetryStore {
         ) STRICT;
         CREATE INDEX IF NOT EXISTS commands_time ON commands(startedAt DESC);
         CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;`);
+        // Job records came later, as an added table rather than a new user_version: an older
+        // image opens this database, never reads the table and leaves it alone, so a rollback
+        // keeps working. endSeenAt is when the bot first saw the job leave 'running'; notifiedAt
+        // is when its Discord notice went out, and 0 means none was due.
+        this.db.exec(`CREATE TABLE IF NOT EXISTS jobs (
+          id TEXT PRIMARY KEY CHECK(length(id) BETWEEN 1 AND 64),
+          label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 60),
+          startedAt INTEGER NOT NULL CHECK(startedAt BETWEEN 0 AND 8640000000000000),
+          endedAt INTEGER CHECK(endedAt IS NULL OR endedAt BETWEEN startedAt AND 8640000000000000),
+          exitCode INTEGER CHECK(exitCode IS NULL OR exitCode BETWEEN 0 AND 255),
+          peakMemoryBytes INTEGER CHECK(peakMemoryBytes IS NULL OR peakMemoryBytes >= 0),
+          status TEXT NOT NULL CHECK(status IN ('running','succeeded','failed','interrupted')),
+          endSeenAt INTEGER CHECK(endSeenAt IS NULL OR endSeenAt >= 0),
+          notifiedAt INTEGER CHECK(notifiedAt IS NULL OR notifiedAt >= 0)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS jobs_time ON jobs(startedAt DESC);`);
         // Memory stall came later, as an added nullable column rather than a new user_version:
         // an older image still opens, reads and writes this database (its inserts leave the column
         // NULL), so a rollback keeps working. Existing rows stay NULL; they were never measured.
@@ -368,6 +399,96 @@ export class TelemetryStore {
     return this.db
       .prepare('SELECT * FROM commands ORDER BY startedAt DESC,id DESC LIMIT ?')
       .all(limit) as unknown as CommandAudit[];
+  }
+
+  /**
+   * Stores the records of one scan. A row is written only when something about it changed, so a
+   * directory of unchanged records costs no writes. A finished or interrupted job never goes back
+   * to running: a later scan without a boot time cannot tell an interruption from a running job.
+   * The first scan that sees a job ended stores `now` as its endSeenAt. Returns how many rows
+   * were added or changed.
+   */
+  recordJobs(jobs: readonly Job[], now = Date.now()): number {
+    if (!isTimestamp(now)) throw namedError('InvalidJobRecord');
+    for (const job of jobs)
+      if (!JOB_ID.test(job.id) || !JOB_STATUSES.includes(job.status))
+        throw namedError('InvalidJobRecord');
+    if (!jobs.length) return 0;
+    let changed = 0;
+    const upsert = this.db.prepare(
+      `INSERT INTO jobs(id,label,startedAt,endedAt,exitCode,peakMemoryBytes,status,endSeenAt)
+       VALUES(?,?,?,?,?,?,?,CASE WHEN ?7<>'running' THEN ?8 END)
+       ON CONFLICT(id) DO UPDATE SET label=excluded.label, startedAt=excluded.startedAt,
+         endedAt=excluded.endedAt, exitCode=excluded.exitCode,
+         peakMemoryBytes=excluded.peakMemoryBytes, status=excluded.status,
+         endSeenAt=COALESCE(jobs.endSeenAt, excluded.endSeenAt)
+       WHERE (jobs.status='running' OR excluded.status<>'running')
+         AND (jobs.label IS NOT excluded.label OR jobs.startedAt IS NOT excluded.startedAt
+           OR jobs.endedAt IS NOT excluded.endedAt OR jobs.exitCode IS NOT excluded.exitCode
+           OR jobs.peakMemoryBytes IS NOT excluded.peakMemoryBytes
+           OR jobs.status IS NOT excluded.status)`,
+    );
+    this.transaction(() => {
+      for (const job of jobs)
+        changed += Number(
+          upsert.run(
+            job.id,
+            job.label,
+            job.startedAt,
+            job.endedAt,
+            job.exitCode,
+            job.peakMemoryBytes,
+            job.status,
+            now,
+          ).changes,
+        );
+    });
+    return changed;
+  }
+
+  /**
+   * A job still marked running that started before the host booted was ended by that boot, also
+   * when its record was removed before the monitor saw it again. Returns how many were marked.
+   */
+  interruptJobsBefore(bootTime: number, now = Date.now()): number {
+    if (!isTimestamp(bootTime) || !isTimestamp(now)) throw namedError('InvalidBootTime');
+    return Number(
+      this.db
+        .prepare(
+          "UPDATE jobs SET status='interrupted', endSeenAt=COALESCE(endSeenAt,?) WHERE status='running' AND startedAt < ?",
+        )
+        .run(now, bootTime).changes,
+    );
+  }
+
+  /** Jobs that left 'running' and were not yet decided on for a notice, oldest first. */
+  jobsAwaitingNotice(limit = 5): JobEnd[] {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw namedError('InvalidJobLimit');
+    return this.db
+      .prepare(
+        `SELECT id,label,startedAt,endedAt,exitCode,peakMemoryBytes,status,endSeenAt FROM jobs
+         WHERE notifiedAt IS NULL AND status<>'running'
+         ORDER BY COALESCE(endedAt,startedAt),id LIMIT ?`,
+      )
+      .all(limit)
+      .map((row) => ({ ...toJob(row), endSeenAt: Number(row.endSeenAt) }));
+  }
+
+  /** Records that a job's notice was posted at `at`, or with 0 that none was due. */
+  markJobNotice(id: string, at: number): void {
+    if (!JOB_ID.test(id) || !isTimestamp(at)) throw namedError('InvalidJobNotice');
+    this.db.prepare('UPDATE jobs SET notifiedAt=? WHERE id=? AND notifiedAt IS NULL').run(at, id);
+  }
+
+  /** The latest jobs by start time, for the diagnostics and the dashboard export. */
+  recentJobs(limit = 10): Job[] {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw namedError('InvalidJobLimit');
+    return this.db
+      .prepare(
+        'SELECT id,label,startedAt,endedAt,exitCode,peakMemoryBytes,status FROM jobs ORDER BY startedAt DESC,id DESC LIMIT ?',
+      )
+      .all(limit)
+      .map(toJob);
   }
 
   private metadata(key: string): string | undefined {

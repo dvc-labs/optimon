@@ -13,6 +13,7 @@ import {
   digestEmbed,
   diskEmbed,
   failureEmbed,
+  jobEmbed,
   memoryEmbed,
   notReadyEmbed,
   statsEmbed,
@@ -36,6 +37,13 @@ import { withDeadline } from './deadline.js';
 import { ExternalHeartbeat } from './heartbeat.js';
 import { pointFromSnapshot } from './history.js';
 import type { HistoryReader } from './history-query.js';
+import {
+  JOB_DIRECTORY_WARN,
+  JOB_NOTICE_RETRY_MS,
+  jobNoticeDue,
+  jobStatus,
+  readJobRecords,
+} from './jobs.js';
 import { log, safeError } from './log.js';
 import { hottestTemperature, type Snapshot } from './metrics.js';
 import {
@@ -121,6 +129,19 @@ export class MonitorRuntime {
   private readonly halt = new AbortController();
   private readonly alerts = new Map<AlertKind, Promise<void>>();
   private historyExport: Promise<void> | null = null;
+  /** The running scan of the job directory; a sample never starts a second one. */
+  private jobScan: Promise<void> | null = null;
+  /** Refused job files of the last scan, so a bad file is logged once, not every minute. */
+  private jobsRefused = 0;
+  /** Whether the job directory was last seen above its size warning, to log that once. */
+  private jobsLarge = false;
+  /**
+   * Notices Discord accepted whose marker could not be stored yet, with when they were posted.
+   * The next scan stores only the marker, so a storage failure does not post a notice twice
+   * while this process runs. The list is in memory: a restart before the marker is stored can
+   * post the notice once more.
+   */
+  private readonly jobNoticesPosted = new Map<string, number>();
   private stopSamples: (() => void) | null = null;
   private stopReports: (() => void) | null = null;
   private stopDigest: (() => void) | null = null;
@@ -375,6 +396,7 @@ export class MonitorRuntime {
         this.logger('audit_retention_failed', safeError(error));
       }
     }
+    this.scanJobs(snapshot);
     this.updateActivity(snapshot);
     if (this.config.thermalAlerts) {
       this.alert('thermal', this.thermal.observe(snapshot), snapshot);
@@ -387,6 +409,91 @@ export class MonitorRuntime {
     await this.pingHeartbeat(snapshot);
     await live;
     this.lastSampleAt = snapshot.capturedAt.getTime();
+  }
+
+  /**
+   * Reads the job directory in the background, at most one scan at a time, so a slow or large
+   * directory never delays a sample. Storage failures are logged and retried on the next sample.
+   */
+  private scanJobs(snapshot: Snapshot): void {
+    const directory = this.config.jobsPath;
+    if (directory === null || this.jobScan || this.stopping) return;
+    this.jobScan = this.track(this.scanJobsInternal(directory, snapshot.bootTime))
+      .catch((error: unknown) => this.logger('job_records_failed', safeError(error)))
+      .finally(() => {
+        this.jobScan = null;
+      });
+  }
+
+  private async scanJobsInternal(directory: string, bootTime: number | null): Promise<void> {
+    const scan = await readJobRecords(directory);
+    if (this.stopping) return;
+    if (scan.refused !== this.jobsRefused) {
+      this.jobsRefused = scan.refused;
+      if (scan.refused) this.logger('job_records_refused', { files: scan.refused });
+    }
+    if (scan.total > JOB_DIRECTORY_WARN !== this.jobsLarge) {
+      this.jobsLarge = scan.total > JOB_DIRECTORY_WARN;
+      if (this.jobsLarge) this.logger('job_directory_large', { files: scan.total });
+    }
+    const telemetry = this.options.telemetry;
+    const changed = telemetry.recordJobs(
+      scan.records.map((record) => ({ ...record, status: jobStatus(record, bootTime) })),
+      this.now(),
+    );
+    const interrupted = bootTime === null ? 0 : telemetry.interruptJobsBefore(bootTime, this.now());
+    if (changed || interrupted) this.logger('job_records_stored', { changed, interrupted });
+    await this.noticeJobs();
+  }
+
+  /** Stores a notice's marker; on failure the id waits in jobNoticesPosted for the next scan. */
+  private recordJobNotice(id: string, at: number): void {
+    try {
+      this.options.telemetry.markJobNotice(id, at);
+      this.jobNoticesPosted.delete(id);
+    } catch (error) {
+      this.jobNoticesPosted.set(id, at);
+      this.logger('job_notice_record_failed', { job: id, ...safeError(error) });
+    }
+  }
+
+  /**
+   * Posts a notice for each job that left 'running', once: a long job that ended, or one a boot
+   * interrupted. Whether a job deserves one is judged by when the bot first saw it end, so a
+   * retry keeps that answer. A job not worth a notice, or one that ended while reports were
+   * paused, is marked so it is never considered again. A failed post is retried on later scans
+   * for up to a day after the end was seen.
+   */
+  private async noticeJobs(): Promise<void> {
+    for (const [id, at] of [...this.jobNoticesPosted]) this.recordJobNotice(id, at);
+    for (const job of this.options.telemetry.jobsAwaitingNotice()) {
+      if (this.stopping) return;
+      if (this.jobNoticesPosted.has(job.id)) continue;
+      if (!jobNoticeDue(job, job.endSeenAt)) {
+        this.recordJobNotice(job.id, 0);
+        continue;
+      }
+      if (this.now() - job.endSeenAt > JOB_NOTICE_RETRY_MS) {
+        this.recordJobNotice(job.id, 0);
+        this.logger('job_notice_skipped', { job: job.id, reason: 'expired' });
+        continue;
+      }
+      if (this.reports.isPaused()) {
+        this.recordJobNotice(job.id, 0);
+        this.logger('job_notice_skipped', { job: job.id, reason: 'paused' });
+        continue;
+      }
+      if (!this.ready) return;
+      try {
+        await this.deliver(jobEmbed(job, this.config));
+      } catch (error) {
+        if (this.halt.signal.aborted) return;
+        this.postFailed('job', 'job_notice_failed', error, { job: job.id });
+        return;
+      }
+      this.logger('job_notice_sent', { job: job.id, status: job.status });
+      this.recordJobNotice(job.id, this.now());
+    }
   }
 
   private deliver(embed: EmbedBuilder, alert?: AlertMessage): Promise<void> {
