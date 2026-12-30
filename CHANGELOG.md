@@ -12,6 +12,12 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
 
 ### Added
 
+- CPU alerts: five readings in a row at 95% or more warn in the report channel, two at 80%
+  or less recover. Critical memory: under 256 MiB available in two readings warns, on top
+  of the 90% memory warning, and above 512 MiB recovers. Both mention the alert role like
+  the other warnings, count in the weekly digest and under `cpu` and `memoryCritical` in
+  `/diagnostics`. The dashboard draws the 95% CPU level and the critical memory level on
+  their charts and names both in its verdict ([#63]).
 - Job records: long-running work on the host, such as a build or a test run, can describe
   each run in a small JSON file in a read-only directory (`JOBS_HOST_PATH`, by default
   `/var/lib/optimon-jobs`). The archive keeps them next to the metrics. A job of at least
@@ -389,3 +395,4 @@ they have no tags of their own.
 [#59]: https://github.com/dvc-labs/optimon/pull/59
 [#61]: https://github.com/dvc-labs/optimon/pull/61
 [#62]: https://github.com/dvc-labs/optimon/pull/62
+[#63]: https://github.com/dvc-labs/optimon/pull/63

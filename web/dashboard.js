@@ -274,7 +274,7 @@ function renderLive() {
   const states = readingStates(data);
   for (const [row, hot] of [
     ['row-cpu', states.cpu || states.throttled],
-    ['row-memory', states.memory || states.memoryStall],
+    ['row-memory', states.memory || states.memoryStall || states.memoryCritical],
     ['row-temperature', states.temperature],
     ['row-stall', states.memoryStall],
   ])
@@ -285,7 +285,11 @@ function renderLive() {
   setBar('cpu-bar', now.cpuPercent);
   setText(
     'cpu-context',
-    [cpus, states.cpu ? 'working hard' : null, states.throttled ? 'throttled lately' : null]
+    [
+      cpus,
+      states.cpuWarn ? 'at full load' : states.cpu ? 'working hard' : null,
+      states.throttled ? 'throttled lately' : null,
+    ]
       .filter(Boolean)
       .join(' · '),
   );
@@ -294,7 +298,7 @@ function renderLive() {
   setSize('memory', memory?.used);
   setBar('memory-bar', memory?.percent);
   const memoryFlags = [
-    states.memory ? 'short on memory' : null,
+    states.memoryCritical ? 'critically low' : states.memory ? 'short on memory' : null,
     states.memoryStall ? 'stalling work' : null,
   ].filter(Boolean);
   setText(
@@ -913,6 +917,24 @@ function renderChart() {
         class: `job-band ${kind}`,
       }),
       svg('rect', { x: x0, y: top - 9, width: x1 - x0, height: 5, class: `job-bar ${kind}` }),
+    );
+  }
+
+  // The CPU warning level, and on the memory chart the critical level as a share of this host's
+  // memory: dashed like the temperature's, and only when the scale reaches them.
+  const levels = [];
+  const cpuWarn = live?.data.cpuWarnPercent;
+  if (metric === 'cpu' && cpuWarn != null)
+    levels.push([cpuWarn, `Warning level ${formatPercent(cpuWarn)}`]);
+  const critical = live?.data.memoryCriticalBytes;
+  const total = live?.data.live.memory?.total;
+  if (metric === 'memory' && critical != null && total > critical)
+    levels.push([100 * (1 - critical / total), `Critical: ${formatSize(critical)} available`]);
+  for (const [level, label] of levels) {
+    if (level > scale.max || level < scale.min) continue;
+    canvas.append(
+      svg('line', { x1: left, x2: right, y1: y(level), y2: y(level), class: 'warn-line' }),
+      svg('text', { x: right, y: y(level) - 6, 'text-anchor': 'end', class: 'warn-label' }, label),
     );
   }
 

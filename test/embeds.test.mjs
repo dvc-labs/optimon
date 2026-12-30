@@ -64,6 +64,8 @@ const failures = {
   disk: 0,
   memory: 0,
   throttle: 0,
+  cpu: 0,
+  memoryCritical: 0,
   digest: 0,
   job: 0,
 };
@@ -322,6 +324,8 @@ test('every embed stays within Discord limits in its largest form', () => {
     disk: 999999,
     memory: 999999,
     throttle: 999999,
+    cpu: 0,
+    memoryCritical: 0,
     digest: 999999,
   };
   const embeds = {

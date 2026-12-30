@@ -1,7 +1,14 @@
 import type { ThermalEvent } from './monitoring.js';
 
 /** Every kind of channel alert, in the order the weekly digest lists them. */
-export const ALERT_KINDS = ['thermal', 'throttle', 'memory', 'disk'] as const;
+export const ALERT_KINDS = [
+  'thermal',
+  'throttle',
+  'cpu',
+  'memoryCritical',
+  'memory',
+  'disk',
+] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 export interface AlertRecord {
   at: number;

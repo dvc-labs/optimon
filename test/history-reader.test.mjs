@@ -110,7 +110,14 @@ test('the weekly digest runs in the read-only worker, keeps one cache entry and 
   const [a, b] = await Promise.all([f.reader.digest(window), f.reader.digest(window)]);
   assert.equal(a.current.summary.count, 1);
   assert.equal(a.previous.summary.cpu.mean, 30);
-  assert.deepEqual(a.current.warnings, { thermal: 0, throttle: 0, memory: 1, disk: 0 });
+  assert.deepEqual(a.current.warnings, {
+    thermal: 0,
+    throttle: 0,
+    cpu: 0,
+    memoryCritical: 0,
+    memory: 1,
+    disk: 0,
+  });
   a.current.summary.count = 99;
   assert.equal(b.current.summary.count, 1, 'callers get their own copy');
   assert.equal(f.reader.pending.size, 0);

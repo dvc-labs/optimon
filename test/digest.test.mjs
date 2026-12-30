@@ -161,8 +161,22 @@ test('the digest compares two calendar weeks, with coverage, warnings and temper
     window.from - (window.previousFrom + 3.5 * DAY - MINUTE) - 90_000,
   );
   // Warnings that went out in each week; recoveries and later warnings are not counted.
-  assert.deepEqual(digest.current.warnings, { thermal: 1, throttle: 0, memory: 1, disk: 0 });
-  assert.deepEqual(digest.previous.warnings, { thermal: 0, throttle: 1, memory: 0, disk: 0 });
+  assert.deepEqual(digest.current.warnings, {
+    thermal: 1,
+    throttle: 0,
+    cpu: 0,
+    memoryCritical: 0,
+    memory: 1,
+    disk: 0,
+  });
+  assert.deepEqual(digest.previous.warnings, {
+    thermal: 0,
+    throttle: 1,
+    cpu: 0,
+    memoryCritical: 0,
+    memory: 0,
+    disk: 0,
+  });
   assert.equal(digest.alertsSince, window.previousFrom - DAY);
   // Under load: only readings at 80% CPU or more that have a temperature.
   assert.equal(LOAD_CPU_PERCENT, 80);

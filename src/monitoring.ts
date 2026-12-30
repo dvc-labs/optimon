@@ -64,17 +64,20 @@ export class ThermalWatch {
 }
 
 /**
- * A warning that needs `samples` background readings in a row past the warning level, and a
- * recovery that needs as many past the (lower) recovery level. A missing reading, a repeated
- * timestamp or a gap of over 150 seconds breaks the streak, so neither can be established by
- * chance. The state changes only once Discord accepted the notice (confirm), so a failed send
- * stays eligible and retries on a later sample.
+ * A warning that needs `warnSamples` background readings in a row past the warning level, and a
+ * recovery that needs `recoverSamples` (by default as many) past the (lower) recovery level. A
+ * missing reading, a repeated timestamp or a gap of over 150 seconds breaks the streak, so
+ * neither can be established by chance. The state changes only once Discord accepted the notice
+ * (confirm), so a failed send stays eligible and retries on a later sample.
  */
 abstract class SustainedWatch {
   active = false;
   private samples = 0;
   private lastAt: number | null = null;
-  constructor(private readonly needed: number) {}
+  constructor(
+    private readonly warnSamples: number,
+    private readonly recoverSamples = warnSamples,
+  ) {}
   /** Whether this reading counts towards the next transition; null or false breaks the streak. */
   protected abstract crossing(snapshot: Snapshot, active: boolean): boolean;
   observe(snapshot: Snapshot): ThermalEvent | null {
@@ -82,14 +85,31 @@ abstract class SustainedWatch {
     if (at === this.lastAt) return null;
     if (this.lastAt !== null && (at < this.lastAt || at - this.lastAt > 150_000)) this.samples = 0;
     this.lastAt = at;
-    this.samples = this.crossing(snapshot, this.active)
-      ? Math.min(this.needed, this.samples + 1)
-      : 0;
-    return this.samples >= this.needed ? (this.active ? 'recovered' : 'hot') : null;
+    const needed = this.active ? this.recoverSamples : this.warnSamples;
+    this.samples = this.crossing(snapshot, this.active) ? Math.min(needed, this.samples + 1) : 0;
+    return this.samples >= needed ? (this.active ? 'recovered' : 'hot') : null;
   }
   confirm(event: ThermalEvent): void {
     this.active = event === 'hot';
     this.samples = 0;
+  }
+}
+
+/**
+ * The CPU at its limit for a while: warn at 95% in five readings in a row, about five minutes, so
+ * a short build or test at full load passes without a notice; recover at 80% in two.
+ */
+export const CPU_WARN_PERCENT = 95;
+export const CPU_RECOVER_PERCENT = 80;
+export const CPU_WARN_SAMPLES = 5;
+export const CPU_RECOVER_SAMPLES = 2;
+export class CpuWatch extends SustainedWatch {
+  constructor() {
+    super(CPU_WARN_SAMPLES, CPU_RECOVER_SAMPLES);
+  }
+  protected crossing(snapshot: Snapshot, active: boolean): boolean {
+    const value = snapshot.cpuPercent;
+    return value !== null && (active ? value <= CPU_RECOVER_PERCENT : value >= CPU_WARN_PERCENT);
   }
 }
 
@@ -121,6 +141,27 @@ export const MEMORY_STALL_WARN_PERCENT = 5;
 export const MEMORY_STALL_RECOVER_PERCENT = 1;
 /** Readings in a row before a memory warning or recovery: image builds on the host spike briefly. */
 export const MEMORY_SAMPLES = 3;
+
+/**
+ * Critically short on memory, by what is left rather than a share: under 256 MiB available in
+ * two readings in a row is critical, whatever the machine's size; above 512 MiB in two is
+ * recovered. It comes on top of the 90% warning, which warns earlier.
+ */
+export const MEMORY_CRITICAL_BYTES = 256 * 1024 ** 2;
+export const MEMORY_CRITICAL_RECOVER_BYTES = 512 * 1024 ** 2;
+export const MEMORY_CRITICAL_SAMPLES = 2;
+export class MemoryCriticalWatch extends SustainedWatch {
+  constructor() {
+    super(MEMORY_CRITICAL_SAMPLES);
+  }
+  protected crossing(snapshot: Snapshot, active: boolean): boolean {
+    const available = snapshot.memory?.available ?? null;
+    return (
+      available !== null &&
+      (active ? available > MEMORY_CRITICAL_RECOVER_BYTES : available < MEMORY_CRITICAL_BYTES)
+    );
+  }
+}
 
 /** The memory stall the alert watches, or null when the kernel does not report it. */
 export function memoryStall(snapshot: Snapshot): number | null {

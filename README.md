@@ -447,10 +447,30 @@ Optimon has no Docker socket, by design, so it cannot name the container that us
 memory. The watch state lives in the bot process: a restart while memory is still high
 announces the warning once more.
 
+### Critical memory
+
+On top of the warning at 90% in use, memory that is almost gone is **critical**: under
+**256 MiB** `MemAvailable` in two background samples in a row, whatever the size of the
+machine. Then the kernel may soon stop processes to free memory. Two samples above
+**512 MiB** recover it. The notice ("Critical · Memory", in the error colour) shows what is
+available, memory and swap. On the dashboard the memory row says "critically low", the
+verdict says "Critically short on memory", and the memory chart draws the critical level as a
+dashed line where its scale reaches it. Like the memory warning it has no setting.
+
+### CPU alerts
+
+Five background samples in a row at **95%** CPU or above trigger a CPU warning, about five
+minutes at full load; two at **80%** or below recover it. Five, because builds and tests on
+the host run at full load for a few minutes, and only a longer stretch is worth a notice.
+The notice shows CPU use and the load averages. On the dashboard the CPU chart draws the
+95% level as a dashed line, like the temperature's warning level, and the verdict says "At
+full load" at or above it. CPU alerts have no setting: they read the `/proc/stat` bind the
+monitor already uses.
+
 ### Alert messages and mentions
 
-Thermal, throttle, memory and disk alerts have titles that start with **Warning** or
-**Recovered**, and carry one line of plain text, such as `Warning: optiplex CPU at 82.0 °C on
+Thermal, throttle, CPU, memory, critical memory and disk alerts have titles that start with
+**Warning**, **Critical** or **Recovered**, and carry one line of plain text, such as `Warning: optiplex CPU at 82.0 °C on
 CPU package, at or above the 80.0 °C warning level for two readings in a row.` Push
 notifications, search and reply previews therefore say what happened. By default they
 mention nobody. Set the optional `ALERT_ROLE_ID` to a role's ID (with Developer Mode on,

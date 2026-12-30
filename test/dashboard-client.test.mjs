@@ -1619,3 +1619,56 @@ test('a running job at the right edge of a long period still gets a visible mark
   assert.equal(Number(bar.getAttribute('width')), 2, 'not shrunk at the right edge');
   assert.ok(Number(bar.getAttribute('x')) + 2 <= 640, 'within the chart');
 });
+
+test('the CPU chart shows the 95% warning level and the memory chart the critical level, when the scale reaches them', async (t) => {
+  const payload = reading();
+  payload.data.cpuWarnPercent = 95;
+  payload.data.memoryCriticalBytes = 256 * 1024 ** 2;
+  const at = payload.data.generatedAt;
+  const from = at - 50 * MINUTE;
+  const archive = history(at);
+  archive.firstAt = from;
+  archive.windows[0] = {
+    ...archive.windows[0],
+    from,
+    to: at,
+    points: Array.from({ length: 50 }, (_, m) => ({
+      at: from + m * MINUTE + 30_000,
+      cpu: 99,
+      memory: 98,
+      temperature: 31,
+    })),
+  };
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const labels = () =>
+    ui
+      .element('chart-svg')
+      .children.filter((c) => c.getAttribute('class') === 'warn-label')
+      .map((c) => c.textContent);
+  assert.deepEqual(labels(), ['Warning level 95.0%']);
+  ui.click('metric', 'memory');
+  // 256 MiB of 8 GiB is 3.125% available, so the line sits at 96.9% in use.
+  assert.deepEqual(labels(), ['Critical: 256\u00a0MiB available']);
+  const line = ui
+    .element('chart-svg')
+    .children.find((c) => c.getAttribute('class') === 'warn-line');
+  assert.ok(line, 'a dashed line for the critical level');
+  ui.click('metric', 'temperature');
+  assert.deepEqual(labels(), [], 'no CPU or memory level on the temperature chart at 31 °C');
+});
+
+test('an export without the CPU and memory levels draws no lines for them', async (t) => {
+  const payload = reading();
+  const at = payload.data.generatedAt;
+  const archive = history(at);
+  archive.windows[0].points = archive.windows[0].points.map((p) => ({ ...p, cpu: 99 }));
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const labels = ui
+    .element('chart-svg')
+    .children.filter((c) => c.getAttribute('class') === 'warn-label');
+  assert.equal(labels.length, 0);
+});

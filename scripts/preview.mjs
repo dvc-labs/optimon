@@ -1,12 +1,13 @@
 // Local visual QA only. No Discord login, production database, secrets or external requests.
 //   npm run build && node scripts/preview.mjs [--port 3000] [--host 0.0.0.0]
-//     [--scenario normal|young|stale|hot|stall]
+//     [--scenario normal|young|stale|hot|stall|critical]
 // normal: 64 days of history: a week away, two weeks switched off at night and three outages,
 // so the coverage calendar shows every band and days before the archive. young: forty minutes.
 // stale: the last reading is 25 minutes old. hot: the CPU package is above the warning level,
 // all cores run near their top clock and the CPU throttled in the last hour.
 // stall: memory is nearly full and every running task waits for it: memory is stalling work.
 // Memory stall history covers the last three days, as after an upgrade.
+// critical: the last half hour at full CPU, and memory under the critical 256 MiB available.
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,8 +31,8 @@ const port = Number(process.env.PORT || values.port || '3000');
 // Loopback by default; pass --host 0.0.0.0 to reach it from a VM, container or phone.
 const host = values.host || '127.0.0.1';
 const scenario = values.scenario || 'normal';
-if (!['normal', 'young', 'stale', 'hot', 'stall'].includes(scenario)) {
-  console.error('--scenario must be normal, young, stale, hot or stall.');
+if (!['normal', 'young', 'stale', 'hot', 'stall', 'critical'].includes(scenario)) {
+  console.error('--scenario must be normal, young, stale, hot, stall or critical.');
   process.exit(1);
 }
 
@@ -72,6 +73,10 @@ function reading(at) {
     12.3 + Math.sin(ago * 1.7) * 0.8 + noise() * 0.3 + (hour > 3 && hour < 3.4 ? 1.5 : 0);
   // In the stall scenario memory filled up over the last half hour, as the live reading says.
   if (scenario === 'stall' && started - at < 30 * MINUTE) memory = 90.5 + noise() * 1.5;
+  if (scenario === 'critical' && started - at < 30 * MINUTE) {
+    cpu = 97.5 + noise() * 2.5;
+    memory = 97 + noise() * 0.6;
+  }
   const temperature =
     31 + 4 * Math.sin(((hour - 9) / 24) * Math.PI * 2) + cpu * 0.28 + noise() * 0.8;
   // Memory stall is archived for the last three days only, as after an upgrade: mostly zero, a
@@ -186,6 +191,7 @@ async function update() {
   const at = scenario === 'stale' ? started - 25 * MINUTE : Date.now();
   const hot = scenario === 'hot';
   const stall = scenario === 'stall';
+  const critical = scenario === 'critical';
   const cores = [29, 31, 30, 28, 29, 27].map((celsius) => (hot ? celsius + 47 : celsius));
   // The clock of an idle intel_pstate machine is bursty: one core at its floor, others higher.
   const clocks = hot ? [3012, 2998, 3005, 2987, 3001, 2994] : [2573, 800, 1896, 2310, 1205, 3092];
@@ -197,11 +203,14 @@ async function update() {
       generatedAt: at,
       thermalWarnC: 80,
       thermalRecoverC: 75,
+      // The levels the bot alerts on (CPU_WARN_PERCENT, MEMORY_CRITICAL_BYTES in monitoring.ts).
+      cpuWarnPercent: 95,
+      memoryCriticalBytes: 256 * 1024 ** 2,
       live: {
         capturedAt: at,
         hostUptime: 10 * 86400 - 1800 + Math.round((Date.now() - started) / 1000),
         botUptime: 5 * 3600 + 14 * 60,
-        cpuPercent: hot ? 71.4 : +(1.5 + noise() * 3).toFixed(1),
+        cpuPercent: critical ? 99.2 : hot ? 71.4 : +(1.5 + noise() * 3).toFixed(1),
         cores: 6,
         bootTime: started - 10 * DAY,
         runnableTasks: hot ? 4 : 1,
@@ -242,9 +251,11 @@ async function update() {
               recent: { coreEvents: 0, packageEvents: 0, minutes: 60 },
             },
         disk: { total: 250000000000, used: 10000000000, available: 228000000000, percent: 4.2 },
-        memory: stall
-          ? { total: 8136000000, used: 7480000000, available: 656000000, percent: 91.9 }
-          : { total: 8136000000, used: 1002000000, available: 7134000000, percent: 12.3 },
+        memory: critical
+          ? { total: 8136000000, used: 7926000000, available: 210000000, percent: 97.4 }
+          : stall
+            ? { total: 8136000000, used: 7480000000, available: 656000000, percent: 91.9 }
+            : { total: 8136000000, used: 1002000000, available: 7134000000, percent: 12.3 },
         swap: stall
           ? { total: 4294967296, used: 1288490189, available: 3006477107, percent: 30 }
           : { total: 4294967296, used: 0, available: 4294967296, percent: 0 },

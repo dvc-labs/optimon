@@ -307,7 +307,13 @@ test('memory alerts need no setting, retry failed delivery and continue during a
       collect: async () =>
         snapshot({
           capturedAt: new Date(f.now()),
-          memory: { total: 100, used: percent, available: 100 - percent, percent },
+          // Real bytes: at 93% of 8 GiB, 573 MiB is left, above the critical 256 MiB.
+          memory: {
+            total: 8 * 1024 ** 3,
+            used: (percent / 100) * 8 * 1024 ** 3,
+            available: ((100 - percent) / 100) * 8 * 1024 ** 3,
+            percent,
+          },
         }),
     },
   });
@@ -1436,4 +1442,78 @@ test('a notice that still fails a day after the end was seen is given up', async
     'the expiry',
   );
   assert.equal(f.telemetry.jobsAwaitingNotice().length, 0);
+});
+
+test('the CPU and critical memory alerts post a warning with a mention and a recovery without', async (t) => {
+  const MIB = 1024 ** 2;
+  let cpuPercent = 99;
+  let availableMib = 4000;
+  const total = 7759 * MIB;
+  const f = await fixture(t, {
+    config: { THERMAL_ALERTS_ENABLED: 'false', DISK_ALERTS_ENABLED: 'false' },
+    options: {
+      collect: async () =>
+        snapshot({
+          capturedAt: new Date(f.now()),
+          cpuPercent,
+          memory: {
+            total,
+            used: total - availableMib * MIB,
+            available: availableMib * MIB,
+            percent: 100 - (100 * availableMib * MIB) / total,
+          },
+        }),
+    },
+  });
+  await boot(f);
+  const send = f.reporter.send;
+  const texts = [];
+  f.reporter.send = async (embed, options) => {
+    texts.push(options?.alert);
+    await send(embed);
+  };
+  const sample = async (n = 1) => {
+    for (let i = 0; i < n; i++) {
+      f.advance();
+      await f.jobs[0].task();
+    }
+  };
+  await sample(3);
+  assert.equal(f.runtime.cpu.active, false, 'the boot sample and three more are four readings');
+  await sample(1);
+  assert.equal(f.runtime.cpu.active, true);
+  assert.equal(f.sent.at(-1).title, 'Warning · CPU load');
+  assert.deepEqual(texts.at(-1), {
+    text: 'Warning: optiplex CPU at 99.0%, at or above the 95.0% warning level for five readings in a row.',
+    mention: true,
+  });
+  cpuPercent = 10;
+  await sample(2);
+  assert.equal(f.runtime.cpu.active, false);
+  assert.equal(f.sent.at(-1).title, 'Recovered · CPU load');
+  assert.equal(texts.at(-1).mention, false);
+
+  availableMib = 200;
+  await sample(2);
+  assert.equal(f.runtime.memoryCritical.active, true);
+  const critical = f.sent.find((embed) => embed.title === 'Critical · Memory');
+  assert.ok(critical, 'a critical memory notice');
+  assert.match(
+    critical.description,
+    /fell under \*\*256\u00a0MiB\*\* in two background readings in a row/,
+  );
+  assert.ok(
+    texts.some(
+      (m) =>
+        m?.text ===
+          'Critical: optiplex has only 200\u00a0MiB of memory available, under 256\u00a0MiB for two readings in a row.' &&
+        m.mention,
+    ),
+  );
+  availableMib = 4000;
+  await sample(2);
+  assert.equal(f.runtime.memoryCritical.active, false);
+  assert.ok(f.sent.some((embed) => embed.title === 'Recovered · Critical memory'));
+  assert.ok(f.logs.some((entry) => entry.event === 'cpu_notification_sent'));
+  assert.ok(f.logs.some((entry) => entry.event === 'memoryCritical_notification_sent'));
 });

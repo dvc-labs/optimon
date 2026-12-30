@@ -44,6 +44,13 @@ import {
   type WeeklyDigest,
 } from './digest.js';
 import {
+  CPU_RECOVER_PERCENT,
+  CPU_RECOVER_SAMPLES,
+  CPU_WARN_PERCENT,
+  CPU_WARN_SAMPLES,
+  MEMORY_CRITICAL_BYTES,
+  MEMORY_CRITICAL_RECOVER_BYTES,
+  MEMORY_CRITICAL_SAMPLES,
   THERMAL_WARN_C,
   THERMAL_RECOVER_C,
   DISK_WARN_PERCENT,
@@ -156,8 +163,21 @@ function swapLine(swap: Snapshot['swap']): string {
     : `${formatSize(swap.used)} of ${formatSize(swap.total)} used (${formatPercent(swap.percent)})`;
 }
 /** "three readings in a row" or "three background readings in a row": a sustained alert's streak. */
+const SMALL_NUMBERS = [
+  'zero',
+  'one',
+  'two',
+  'three',
+  'four',
+  'five',
+  'six',
+  'seven',
+  'eight',
+  'nine',
+  'ten',
+];
 function inARow(samples: number, kind = ''): string {
-  const count = samples === 2 ? 'two' : samples === 3 ? 'three' : formatCount(samples);
+  const count = SMALL_NUMBERS[samples] ?? formatCount(samples);
   return `${count} ${kind ? `${kind} ` : ''}readings in a row`;
 }
 const MEMORY_STREAK = inARow(MEMORY_SAMPLES);
@@ -1173,6 +1193,74 @@ export function memoryEmbed(event: ThermalEvent, snapshot: Snapshot, config: Con
     );
 }
 
+/** The CPU at its limit for a while, or back below its recovery level. */
+export function cpuEmbed(event: ThermalEvent, snapshot: Snapshot, config: Config): EmbedBuilder {
+  return baseEmbed(
+    event === 'hot' ? 'Warning · CPU load' : 'Recovered · CPU load',
+    snapshot.capturedAt,
+    event === 'hot' ? STATUS_COLORS.warn : STATUS_COLORS.ok,
+  )
+    .setDescription(
+      event === 'hot'
+        ? `CPU use on **${config.hostName}** stayed at or above **${formatPercent(CPU_WARN_PERCENT)}** in ${inARow(CPU_WARN_SAMPLES, 'background')}, about five minutes.`
+        : `CPU use on **${config.hostName}** stayed at or below **${formatPercent(CPU_RECOVER_PERCENT)}** in ${inARow(CPU_RECOVER_SAMPLES, 'background')}.`,
+    )
+    .addFields(
+      { name: LABELS.cpu, value: percent(snapshot.cpuPercent), inline: true },
+      {
+        name: LABELS.load,
+        value: snapshot.load?.map(formatLoad).join(' / ') ?? STATES.notReported,
+        inline: true,
+      },
+      {
+        name: 'Scope',
+        value:
+          "The busy share of all CPUs, from the host's /proc/stat. A build or test at full load for less than five minutes gets no notice.",
+      },
+      { name: 'About this alert', value: alertNote(config) },
+    );
+}
+
+/** Memory critically short: under 256 MiB available, or back above 512 MiB. */
+export function memoryCriticalEmbed(
+  event: ThermalEvent,
+  snapshot: Snapshot,
+  config: Config,
+): EmbedBuilder {
+  const available = snapshot.memory?.available ?? null;
+  return baseEmbed(
+    event === 'hot' ? 'Critical · Memory' : 'Recovered · Critical memory',
+    snapshot.capturedAt,
+    event === 'hot' ? STATUS_COLORS.error : STATUS_COLORS.ok,
+  )
+    .setDescription(
+      event === 'hot'
+        ? `Available memory on **${config.hostName}** fell under **${formatSize(MEMORY_CRITICAL_BYTES)}** in ${inARow(MEMORY_CRITICAL_SAMPLES, 'background')}. The kernel may soon stop processes to free memory.`
+        : `Available memory on **${config.hostName}** is back above **${formatSize(MEMORY_CRITICAL_RECOVER_BYTES)}** in ${inARow(MEMORY_CRITICAL_SAMPLES, 'background')}.`,
+    )
+    .addFields(
+      {
+        name: 'Available',
+        value: available === null ? STATES.notReported : formatSize(available),
+        inline: true,
+      },
+      {
+        name: `${LABELS.memory} and ${LABELS.swap.toLowerCase()}`,
+        value: [
+          `${LABELS.memory}: ${memoryLine(snapshot.memory, true)}`,
+          `${LABELS.swap}: ${swapLine(snapshot.swap)}`,
+        ].join('\n'),
+      },
+      {
+        name: 'Scope',
+        value:
+          'Available is MemAvailable: free memory plus the cache the kernel can reclaim. This comes on top of the warning at ' +
+          `${formatPercent(MEMORY_WARN_PERCENT)} in use, which warns earlier.`,
+      },
+      { name: 'About this alert', value: alertNote(config) },
+    );
+}
+
 /** The events of a throttle episode, or of the last hour when there is no episode. */
 function episodeText(episode: ThrottleEpisode | null, snapshot: Snapshot): string {
   if (episode) return throttleEvents(episode.coreEvents, episode.packageEvents);
@@ -1269,7 +1357,7 @@ export function jobEmbed(job: Job, config: Config): EmbedBuilder {
 }
 
 export function alertText(
-  kind: 'thermal' | 'disk' | 'memory' | 'throttle',
+  kind: AlertKind,
   event: ThermalEvent,
   snapshot: Snapshot,
   config: Config,
@@ -1280,6 +1368,23 @@ export function alertText(
     return event === 'hot'
       ? `Warning: ${host} CPU throttled to stay within its thermal limits: ${episodeText(episode, snapshot)}.`
       : `Recovered: ${host} CPU has not throttled for ${plural(THROTTLE_QUIET_MINUTES, 'minute')}.`;
+  if (kind === 'cpu') {
+    const cpu =
+      snapshot.cpuPercent === null
+        ? STATES.notReported.toLowerCase()
+        : formatPercent(snapshot.cpuPercent);
+    return event === 'hot'
+      ? `Warning: ${host} CPU at ${cpu}, at or above the ${formatPercent(CPU_WARN_PERCENT)} warning level for ${inARow(CPU_WARN_SAMPLES)}.`
+      : `Recovered: ${host} CPU back at ${cpu}, at or below ${formatPercent(CPU_RECOVER_PERCENT)}.`;
+  }
+  if (kind === 'memoryCritical') {
+    const available = snapshot.memory
+      ? formatSize(snapshot.memory.available)
+      : STATES.notReported.toLowerCase();
+    return event === 'hot'
+      ? `Critical: ${host} has only ${available} of memory available, under ${formatSize(MEMORY_CRITICAL_BYTES)} for ${inARow(MEMORY_CRITICAL_SAMPLES)}.`
+      : `Recovered: ${host} has ${available} of memory available again, above ${formatSize(MEMORY_CRITICAL_RECOVER_BYTES)}.`;
+  }
   if (kind === 'thermal') {
     const hottest = hottestSensor(snapshot);
     const reading = hottest
@@ -1317,6 +1422,8 @@ export function alertText(
 const ALERT_NAMES: Record<AlertKind, string> = {
   thermal: 'CPU temperature',
   throttle: 'CPU throttling',
+  cpu: 'CPU load',
+  memoryCritical: 'critical memory',
   memory: 'memory',
   disk: 'disk space',
 };

@@ -10,10 +10,12 @@ import {
 import { Cooldown, ReportControls, type PostKind } from './controls.js';
 import {
   alertText,
+  cpuEmbed,
   digestEmbed,
   diskEmbed,
   failureEmbed,
   jobEmbed,
+  memoryCriticalEmbed,
   memoryEmbed,
   notReadyEmbed,
   statsEmbed,
@@ -47,7 +49,9 @@ import {
 import { log, safeError } from './log.js';
 import { hottestTemperature, type Snapshot } from './metrics.js';
 import {
+  CpuWatch,
   DiskWatch,
+  MemoryCriticalWatch,
   MemoryWatch,
   MetricsCache,
   SAMPLE_INTERVAL_MS,
@@ -104,6 +108,8 @@ export class MonitorRuntime {
   readonly thermal = new ThermalWatch();
   readonly disk = new DiskWatch();
   readonly memory = new MemoryWatch();
+  readonly cpu = new CpuWatch();
+  readonly memoryCritical = new MemoryCriticalWatch();
   readonly throttle = new ThrottleWatch();
   readonly cache: MetricsCache;
   private readonly context: CommandContext;
@@ -404,8 +410,11 @@ export class MonitorRuntime {
       this.alert('throttle', this.throttle.observe(snapshot), snapshot);
     }
     if (this.config.diskAlerts) this.alert('disk', this.disk.observe(snapshot), snapshot);
-    // Memory alerts need no setting: they read the meminfo the monitor reads anyway.
+    // Memory alerts need no setting: they read the meminfo the monitor reads anyway. Nor do the
+    // CPU and critical memory alerts, for the same reason.
     this.alert('memory', this.memory.observe(snapshot), snapshot);
+    this.alert('memoryCritical', this.memoryCritical.observe(snapshot), snapshot);
+    this.alert('cpu', this.cpu.observe(snapshot), snapshot);
     await this.pingHeartbeat(snapshot);
     await live;
     this.lastSampleAt = snapshot.capturedAt.getTime();
@@ -513,11 +522,13 @@ export class MonitorRuntime {
     const embed =
       kind === 'throttle'
         ? throttleEmbed(event, snapshot, this.config, episode)
-        : { thermal: thermalEmbed, disk: diskEmbed, memory: memoryEmbed }[kind](
-            event,
-            snapshot,
-            this.config,
-          );
+        : {
+            thermal: thermalEmbed,
+            disk: diskEmbed,
+            memory: memoryEmbed,
+            cpu: cpuEmbed,
+            memoryCritical: memoryCriticalEmbed,
+          }[kind](event, snapshot, this.config);
     // Warnings may mention the alert role; recoveries mention nobody.
     const message = {
       text: alertText(kind, event, snapshot, this.config, episode),
