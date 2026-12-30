@@ -1,6 +1,13 @@
 import test from 'node:test';
 import {
+  CPU_RECOVER_PERCENT,
+  CPU_WARN_PERCENT,
+  CPU_WARN_SAMPLES,
+  CpuWatch,
   DiskWatch,
+  MEMORY_CRITICAL_BYTES,
+  MEMORY_CRITICAL_RECOVER_BYTES,
+  MemoryCriticalWatch,
   MEMORY_SAMPLES,
   MEMORY_STALL_WARN_PERCENT,
   MemoryWatch,
@@ -266,6 +273,8 @@ test('report pauses are temporary, bounded and independent of report counters', 
       disk: 0,
       memory: 0,
       throttle: 0,
+      cpu: 0,
+      memoryCritical: 0,
       digest: 0,
       job: 0,
     },
@@ -283,6 +292,8 @@ test('report pauses are temporary, bounded and independent of report counters', 
       disk: 0,
       memory: 0,
       throttle: 0,
+      cpu: 0,
+      memoryCritical: 0,
       digest: 0,
       job: 0,
     },
@@ -424,4 +435,64 @@ test('the throttle events of the last hour are counted, and only as far back as 
   const g = throttleFixture();
   g.record({ 'core 0/0': 0 });
   assert.deepEqual(g.record({ 'core 0/0': 3 }), { coreEvents: 3, packageEvents: null, minutes: 1 });
+});
+
+test('CPU alerts need five readings in a row at 95% and recover after two at 80% or less', () => {
+  assert.deepEqual([CPU_WARN_PERCENT, CPU_WARN_SAMPLES, CPU_RECOVER_PERCENT], [95, 5, 80]);
+  const watch = new CpuWatch();
+  let at = Date.now();
+  const observe = (cpuPercent, delta = 60_000) => {
+    at += delta;
+    return watch.observe(snapshot({ capturedAt: new Date(at), cpuPercent }));
+  };
+  for (let i = 0; i < 4; i++) assert.equal(observe(99), null, `reading ${i + 1} of five`);
+  assert.equal(observe(94.9), null, 'a reading under 95% breaks the streak');
+  for (let i = 0; i < 4; i++) assert.equal(observe(100), null);
+  assert.equal(observe(null), null, 'an unreadable CPU breaks the streak');
+  for (let i = 0; i < 4; i++) assert.equal(observe(100), null);
+  assert.equal(observe(100, 151_000), null, 'a gap of over 150 seconds starts a new streak');
+  for (let i = 0; i < 3; i++) assert.equal(observe(97), null);
+  assert.equal(observe(95), 'hot');
+  assert.equal(observe(95), 'hot', 'failed delivery leaves the transition eligible');
+  watch.confirm('hot');
+  assert.equal(observe(100), null, 'a confirmed warning does not repeat');
+  assert.equal(observe(85), null, 'between the levels is neither warning nor recovery');
+  assert.equal(observe(80), null);
+  assert.equal(observe(70), 'recovered', 'two readings at 80% or less');
+  watch.confirm('recovered');
+  assert.equal(watch.active, false);
+});
+
+test('critical memory warns under 256 MiB available in two readings and recovers above 512 MiB', () => {
+  const MIB = 1024 ** 2;
+  assert.deepEqual([MEMORY_CRITICAL_BYTES, MEMORY_CRITICAL_RECOVER_BYTES], [256 * MIB, 512 * MIB]);
+  const watch = new MemoryCriticalWatch();
+  let at = Date.now();
+  const total = 7759 * MIB;
+  const observe = (availableMib, delta = 60_000) => {
+    at += delta;
+    const memory =
+      availableMib === null
+        ? null
+        : {
+            total,
+            used: total - availableMib * MIB,
+            available: availableMib * MIB,
+            percent: 100 - (100 * availableMib * MIB) / total,
+          };
+    return watch.observe(snapshot({ capturedAt: new Date(at), memory }));
+  };
+  assert.equal(observe(200), null);
+  assert.equal(observe(256), null, 'exactly 256 MiB is not under it');
+  assert.equal(observe(250), null);
+  assert.equal(observe(null), null, 'an unreadable meminfo breaks the streak');
+  assert.equal(observe(250), null);
+  assert.equal(observe(120), 'hot');
+  watch.confirm('hot');
+  assert.equal(observe(400), null, 'between the levels is neither');
+  assert.equal(observe(512), null, 'exactly 512 MiB is not above it');
+  assert.equal(observe(600), null);
+  assert.equal(observe(900), 'recovered');
+  watch.confirm('recovered');
+  assert.equal(watch.active, false);
 });

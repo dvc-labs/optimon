@@ -143,7 +143,7 @@ export function digestWeek(from, to, overrides = {}) {
       missingMs: 0,
       recentGaps: [],
     },
-    warnings: { thermal: 0, throttle: 0, memory: 0, disk: 0 },
+    warnings: { thermal: 0, throttle: 0, cpu: 0, memoryCritical: 0, memory: 0, disk: 0 },
     ...overrides,
   };
 }

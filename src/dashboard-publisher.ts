@@ -20,7 +20,12 @@ import type {
   Snapshot,
   ThrottleCounters,
 } from './metrics.js';
-import { THERMAL_RECOVER_C, THERMAL_WARN_C } from './monitoring.js';
+import {
+  CPU_WARN_PERCENT,
+  MEMORY_CRITICAL_BYTES,
+  THERMAL_RECOVER_C,
+  THERMAL_WARN_C,
+} from './monitoring.js';
 import { VERSION } from './version.js';
 
 /** The three averages of each pressure line, by name; nothing else from the collector. */
@@ -116,6 +121,8 @@ export class DashboardPublisher implements SnapshotPublisher {
         generatedAt: this.now(),
         thermalWarnC: THERMAL_WARN_C,
         thermalRecoverC: THERMAL_RECOVER_C,
+        cpuWarnPercent: CPU_WARN_PERCENT,
+        memoryCriticalBytes: MEMORY_CRITICAL_BYTES,
         live: {
           capturedAt: snapshot.capturedAt.getTime(),
           hostUptime: snapshot.hostUptime,

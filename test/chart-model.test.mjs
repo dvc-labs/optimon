@@ -535,14 +535,24 @@ test('status verdicts do not call missing core readings quiet, and alarms keep p
   );
   assert.deepEqual(readingStates(hot), {
     cpu: false,
+    cpuWarn: false,
     memory: false,
+    memoryCritical: false,
     memoryStall: false,
     temperature: true,
     throttled: false,
   });
   assert.deepEqual(
     readingStates({ ...data, live: { ...data.live, cpuPercent: 80, memory: { percent: 90 } } }),
-    { cpu: true, memory: true, memoryStall: false, temperature: false, throttled: false },
+    {
+      cpu: true,
+      cpuWarn: false,
+      memory: true,
+      memoryCritical: false,
+      memoryStall: false,
+      temperature: false,
+      throttled: false,
+    },
   );
   // Stalled work: every running task waiting for memory over the last minute, from 5%. It
   // outranks a full but quiet memory, and the temperature alarm keeps the top spot.
@@ -1080,4 +1090,47 @@ test('jobs are clipped to the window: running until now, interrupted only where 
     at,
   );
   assert.match(jobsSentence(many, at), /^6 jobs ran .*\(2\u00a0min\) and 2 earlier ones\. /);
+});
+
+test('the CPU at its warning level and memory under its critical level get their own verdicts', async () => {
+  const { describeMachine, readingStates } = await import('../web/chart-model.js');
+  const MIB = 1024 ** 2;
+  const base = {
+    thermalWarnC: 80,
+    thermalRecoverC: 75,
+    cpuWarnPercent: 95,
+    memoryCriticalBytes: 256 * MIB,
+    live: {
+      cpuPercent: 97,
+      memory: { total: 7759 * MIB, used: 3000 * MIB, available: 4759 * MIB, percent: 38.7 },
+      temperatures: [{ label: 'Package id 0', celsius: 60 }],
+      pressure: null,
+      throttle: null,
+      hostUptime: 3600,
+    },
+  };
+  assert.equal(readingStates(base).cpuWarn, true);
+  assert.equal(describeMachine(base, 1000).verdict, 'At full load.');
+  assert.match(
+    describeMachine(base, 1000).detail,
+    /^The CPU is at 97\.0%, at or above the 95\.0% warning level\./,
+  );
+  const low = {
+    ...base,
+    live: {
+      ...base.live,
+      cpuPercent: 10,
+      memory: { total: 7759 * MIB, used: 7559 * MIB, available: 200 * MIB, percent: 97.4 },
+    },
+  };
+  assert.equal(readingStates(low).memoryCritical, true);
+  assert.equal(describeMachine(low, 1000).verdict, 'Critically short on memory.');
+  assert.match(
+    describeMachine(low, 1000).detail,
+    /^Only 200\u00a0MiB of memory is available, under the 256\u00a0MiB critical level\./,
+  );
+  // An export from before these levels has neither state.
+  const older = { ...low, cpuWarnPercent: undefined, memoryCriticalBytes: undefined };
+  assert.equal(readingStates(older).memoryCritical, false);
+  assert.equal(readingStates({ ...base, cpuWarnPercent: undefined }).cpuWarn, false);
 });

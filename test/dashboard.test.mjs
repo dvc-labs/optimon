@@ -1284,3 +1284,26 @@ test('the public validator keeps only the job fields, reads an older export as n
   }))
     assert.throws(() => parsed(jobs), /InvalidPublicData/, name);
 });
+
+test('the public export carries the CPU and critical memory levels, and an older one reads as none', async (t) => {
+  const f = await fixture(t);
+  await publish(f.publisher, f.sample());
+  const data = JSON.parse(await readFile(join(f.dataPath, 'metrics.json'), 'utf8'));
+  assert.equal(data.cpuWarnPercent, 95);
+  assert.equal(data.memoryCriticalBytes, 256 * 1024 ** 2);
+  const older = structuredClone(data);
+  delete older.cpuWarnPercent;
+  delete older.memoryCriticalBytes;
+  const parsed = parsePublicData(older);
+  assert.equal(parsed.cpuWarnPercent, null);
+  assert.equal(parsed.memoryCriticalBytes, null);
+  for (const [name, change] of Object.entries({
+    'a CPU level above 100%': (d) => (d.cpuWarnPercent = 101),
+    'a CPU level as text': (d) => (d.cpuWarnPercent = '95'),
+    'a critical level of zero': (d) => (d.memoryCriticalBytes = 0),
+  })) {
+    const copy = structuredClone(data);
+    change(copy);
+    assert.throws(() => parsePublicData(copy), /InvalidPublicData/, name);
+  }
+});

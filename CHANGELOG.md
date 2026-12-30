@@ -10,6 +10,8 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
 ### Added
 
 - Job records: long-running work on the host, such as a build or a test run, can describe
@@ -21,9 +23,24 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   ([#61]).
 - The history chart on the dashboard marks the jobs of the chosen period: a band behind the
   line and a bar above it, whose tooltip names the job, how it went and its memory peak. A
-  reading during a job says so, and the text under the chart names the jobs. The public
-  export carries only each job's label, times, status and peak, never its id or exit code
-  ([#62]).
+  reading during a job says so, the text under the chart names the jobs, and a "Show the
+  jobs of this period" table lists every exported job that overlaps the chosen period, with
+  its start, end, outcome and peak. The public export holds the newest 200 jobs of the last
+  year: running and interrupted ones, and finished ones of at least a minute. It carries
+  only each job's label, times, status and peak, never its id or exit code ([#62]).
+- CPU alerts: five readings in a row at 95% or more warn in the report channel, two at 80%
+  or less recover. Critical memory: under 256 MiB available in two readings warns, on top
+  of the 90% memory warning, and above 512 MiB recovers. Both mention the alert role like
+  the other warnings, count in the weekly digest and under `cpu` and `memoryCritical` in
+  `/diagnostics`. The dashboard draws the 95% CPU level and the critical memory level on
+  their charts and names both in its verdict ([#63]).
+
+### Changed
+
+- The Privacy Policy, effective 30 December 2026, names job records: what the bot stores
+  and what the public dashboard shows of them ([#61], [#62]).
+- Warning labels on the history chart get a halo in the page colour, so a line through them
+  leaves them readable ([#63]).
 
 ## [0.4.0] - 2026-12-29
 
@@ -341,7 +358,8 @@ they have no tags of their own.
 - A non-root Docker image and a Compose file with bounded resources and read-only host
   metric mounts.
 
-[Unreleased]: https://github.com/dvc-labs/optimon/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/dvc-labs/optimon/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/dvc-labs/optimon/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/dvc-labs/optimon/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/dvc-labs/optimon/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/dvc-labs/optimon/compare/v0.3.0...v0.3.1
@@ -389,3 +407,4 @@ they have no tags of their own.
 [#59]: https://github.com/dvc-labs/optimon/pull/59
 [#61]: https://github.com/dvc-labs/optimon/pull/61
 [#62]: https://github.com/dvc-labs/optimon/pull/62
+[#63]: https://github.com/dvc-labs/optimon/pull/63

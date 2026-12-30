@@ -314,6 +314,8 @@ test('report-channel permissions are checked at setup, after a failed post and f
     disk: 0,
     memory: 0,
     throttle: 0,
+    cpu: 0,
+    memoryCritical: 0,
     digest: 0,
     job: 0,
   });
@@ -379,6 +381,8 @@ test('a failed startup notice counts once, as a startup failure', async (t) => {
     disk: 0,
     memory: 0,
     throttle: 0,
+    cpu: 0,
+    memoryCritical: 0,
     digest: 0,
     job: 0,
   });

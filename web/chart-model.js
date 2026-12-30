@@ -796,9 +796,15 @@ export function readingStates(data) {
   const reading = hottestReading(data);
   const { live: now } = data;
   const stall = memoryStall(data);
+  const cpuWarn = data.cpuWarnPercent ?? null;
+  const critical = data.memoryCriticalBytes ?? null;
   return {
     cpu: now.cpuPercent !== null && now.cpuPercent >= CPU_BUSY_PERCENT,
+    /** At or above the level the bot warns at (after five readings in a row). */
+    cpuWarn: cpuWarn !== null && now.cpuPercent !== null && now.cpuPercent >= cpuWarn,
     memory: Boolean(now.memory && now.memory.percent >= MEMORY_SHORT_PERCENT),
+    /** Under the critical level of available memory; an older export has none. */
+    memoryCritical: Boolean(critical !== null && now.memory && now.memory.available < critical),
     memoryStall: stall !== null && stall >= MEMORY_STALL_PERCENT,
     temperature: Boolean(reading && reading.celsius >= data.thermalWarnC),
     throttled: Boolean(recentThrottling(data)),
@@ -819,6 +825,12 @@ export function describeMachine(data, age) {
       verdict: 'Running hot.',
       detail: `${sensorName(reading.label)} is at ${formatTemperature(reading.celsius)}, above the ${formatTemperature(data.thermalWarnC)} warning level. ${read}`,
     };
+  // Almost nothing left outranks everything but heat: the kernel may soon stop processes.
+  if (states.memoryCritical)
+    return {
+      verdict: 'Critically short on memory.',
+      detail: `Only ${formatSize(now.memory.available)} of memory is available, under the ${formatSize(data.memoryCriticalBytes)} critical level. ${read}`,
+    };
   // Stalled work outranks a high percentage: a full but quiet memory can be harmless.
   if (states.memoryStall)
     return {
@@ -829,6 +841,11 @@ export function describeMachine(data, age) {
     return {
       verdict: 'Short on memory.',
       detail: `${formatPercent(now.memory.percent)} of memory is in use. ${read}`,
+    };
+  if (states.cpuWarn)
+    return {
+      verdict: 'At full load.',
+      detail: `The CPU is at ${formatPercent(now.cpuPercent)}, at or above the ${formatPercent(data.cpuWarnPercent)} warning level. ${read}`,
     };
   if (states.cpu)
     return {

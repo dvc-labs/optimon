@@ -64,6 +64,8 @@ const failures = {
   disk: 0,
   memory: 0,
   throttle: 0,
+  cpu: 0,
+  memoryCritical: 0,
   digest: 0,
   job: 0,
 };
@@ -322,6 +324,8 @@ test('every embed stays within Discord limits in its largest form', () => {
     disk: 999999,
     memory: 999999,
     throttle: 999999,
+    cpu: 0,
+    memoryCritical: 0,
     digest: 999999,
   };
   const embeds = {
@@ -882,7 +886,7 @@ test('owner diagnostics group status into sections and count each failed channel
   ).toJSON();
   assert.match(
     field(off, 'Reports and alerts'),
-    /Thermal alerts: Off\nDisk alerts: Off\nThrottle alerts: Off\nMemory alerts: On/,
+    /Thermal alerts: Off\nDisk alerts: Off\nThrottle alerts: Off\nCPU alerts: On · 95\.0% warning in five readings in a row \/ 80\.0% recovery in two readings in a row\nCritical memory: On · under 256\sMiB available \/ above 512\sMiB recovery, two readings in a row\nMemory alerts: On/,
     'memory alerts have no setting; throttle alerts follow the thermal setting',
   );
   assert.match(field(off, 'Reports and alerts'), /Report channel: not found as a text channel/);
@@ -1170,7 +1174,7 @@ test('about and help follow the configuration: host name, cadence, pause end and
   assert.match(field(owner, 'How monitoring works'), /10-second cooldown per person/);
   assert.match(
     field(owner, 'How monitoring works'),
-    /Sampling, thermal alerts and memory alerts continue during a report pause/,
+    /Sampling, thermal alerts, memory alerts and CPU alerts continue during a report pause/,
   );
   assert.equal(field(owner, 'Dashboard'), '[Live readings and history](https://dashboard.test/)');
   const publicOnly = helpEmbed(config({ ADMIN_ID: '' })).toJSON();
@@ -1181,7 +1185,7 @@ test('about and help follow the configuration: host name, cadence, pause end and
   ).toJSON();
   assert.match(
     field(disk, 'How monitoring works'),
-    /Sampling, thermal alerts, memory alerts, disk alerts and the external heartbeat continue during a report pause/,
+    /Sampling, thermal alerts, memory alerts, CPU alerts, disk alerts and the external heartbeat continue during a report pause/,
   );
   // Only the config object can hold a one-minute interval; it keeps the singular wording tested.
   const about = aboutEmbed({ ...config({ HOST_NAME: 'lab-box' }), intervalMinutes: 1 }).toJSON();
@@ -1488,7 +1492,7 @@ test('pause and resume replies match what keeps running and whether anything was
   const paused = pausedEmbed(until, config()).toJSON();
   assert.equal(
     paused.description,
-    `Paused until <t:${until / 1000}:f> (<t:${until / 1000}:R>).\nSampling, thermal alerts and memory alerts continue. A bot restart clears the pause.`,
+    `Paused until <t:${until / 1000}:f> (<t:${until / 1000}:R>).\nSampling, thermal alerts, memory alerts and CPU alerts continue. A bot restart clears the pause.`,
   );
   const everything = pausedEmbed(
     until,
@@ -1496,11 +1500,11 @@ test('pause and resume replies match what keeps running and whether anything was
   ).toJSON();
   assert.match(
     everything.description,
-    /Sampling, thermal alerts, memory alerts, disk alerts and the external heartbeat continue\./,
+    /Sampling, thermal alerts, memory alerts, CPU alerts, disk alerts and the external heartbeat continue\./,
   );
   assert.match(
     pausedEmbed(until, config({ THERMAL_ALERTS_ENABLED: 'false' })).toJSON().description,
-    /\nSampling and memory alerts continue\. A bot restart clears the pause\.$/,
+    /\nSampling, memory alerts and CPU alerts continue\. A bot restart clears the pause\.$/,
   );
   // A pause over Monday 09:00 skips that week's digest, and says so.
   const monday = nextDigestAt(at);

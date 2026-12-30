@@ -109,6 +109,9 @@ export interface PublicData {
   generatedAt: number;
   thermalWarnC: number;
   thermalRecoverC: number;
+  /** The CPU and critical memory warning levels the bot alerts on; absent from older writers. */
+  cpuWarnPercent: number | null;
+  memoryCriticalBytes: number | null;
   live: {
     capturedAt: number;
     hostUptime: number | null;
@@ -423,6 +426,8 @@ export function parsePublicData(value: unknown): PublicData {
     generatedAt: numeric(v.generatedAt),
     thermalWarnC: numeric(v.thermalWarnC, 0, 150),
     thermalRecoverC: numeric(v.thermalRecoverC, 0, 150),
+    cpuWarnPercent: nullable(v.cpuWarnPercent ?? null, 1, 100),
+    memoryCriticalBytes: nullable(v.memoryCriticalBytes ?? null, 1, 2 ** 50),
     live: {
       capturedAt: numeric(live.capturedAt),
       hostUptime: nullable(live.hostUptime),

@@ -7,6 +7,8 @@ export const POST_KINDS = [
   'disk',
   'memory',
   'throttle',
+  'cpu',
+  'memoryCritical',
   'digest',
   'job',
 ] as const;
@@ -31,6 +33,8 @@ export class ReportControls {
     disk: 0,
     memory: 0,
     throttle: 0,
+    cpu: 0,
+    memoryCritical: 0,
     digest: 0,
     job: 0,
   };

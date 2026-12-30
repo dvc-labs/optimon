@@ -612,6 +612,11 @@ h3 {
   fill: var(--warn);
   font-family: inherit;
   font-size: 13px;
+  /* A halo in the page colour, so a line that runs through the label leaves it readable. */
+  paint-order: stroke;
+  stroke: var(--paper);
+  stroke-width: 4px;
+  stroke-linejoin: round;
 }
 /* Jobs on the host: a faint band behind the line, and a bar above the plot. A failed or
    interrupted job is marked in the warning colour. */
@@ -1052,6 +1057,9 @@ dialog::backdrop {
   }
   /* As specific as the state rules, and later, so system colours win. A failed or interrupted
      job gets a hollow bar, told apart without colour. */
+  .chart .warn-label {
+    stroke: Canvas;
+  }
   .chart .job-band,
   .chart .job-band:is(.job-failed, .job-interrupted) {
     fill: GrayText;

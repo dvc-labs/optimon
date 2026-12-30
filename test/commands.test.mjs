@@ -440,7 +440,7 @@ test('every owner reply is private and only the explicit snapshot command posts 
       assert.equal(context.reports.isPaused(), true);
       assert.match(
         request.calls[1][1].embeds[0].toJSON().description,
-        /thermal alerts and memory alerts continue/,
+        /thermal alerts, memory alerts and CPU alerts continue/,
       );
     }
   }
@@ -513,7 +513,7 @@ test('resume says so when nothing was paused, and pause names what keeps running
   await handleCommand(pause, context);
   assert.match(
     pause.calls[1][1].embeds[0].toJSON().description,
-    /<t:\d+:f> \(<t:\d+:R>\)\.\nSampling, thermal alerts and memory alerts continue\. A bot restart clears the pause\./,
+    /<t:\d+:f> \(<t:\d+:R>\)\.\nSampling, thermal alerts, memory alerts and CPU alerts continue\. A bot restart clears the pause\./,
   );
   const resume = interaction('resume');
   await handleCommand(resume, context);
