@@ -1016,3 +1016,68 @@ test('the calendar summary counts the days in each band and those before the arc
   assert.match(calendarSummary(null), /after a compatible history export/);
   assert.doesNotMatch(summary, /NaN|undefined/);
 });
+
+test('jobs are clipped to the window: running until now, interrupted only where they started', async () => {
+  const { jobSpans, jobAt, jobOutcome, jobLines, jobsSentence } =
+    await import('../web/chart-model.js');
+  const at = Date.UTC(2026, 11, 30, 12, 0, 0);
+  const job = (overrides) => ({
+    label: 'Map build: tiles',
+    startedAt: at - 60 * MINUTE,
+    endedAt: at - 49 * MINUTE,
+    status: 'succeeded',
+    peakMemoryBytes: Math.round(4.2 * 1024 ** 3),
+    ...overrides,
+  });
+  const jobs = [
+    job({ startedAt: at - 300 * MINUTE, endedAt: at - 290 * MINUTE }),
+    job({ startedAt: at - 125 * MINUTE, endedAt: at - 115 * MINUTE }),
+    job(),
+    job({
+      label: 'Report export',
+      startedAt: at - 30 * MINUTE,
+      endedAt: at - 28 * MINUTE,
+      status: 'failed',
+    }),
+    job({
+      label: 'Test run',
+      startedAt: at - 7 * MINUTE,
+      endedAt: null,
+      status: 'running',
+      peakMemoryBytes: null,
+    }),
+  ];
+  const spans = jobSpans(jobs, at - 2 * HOUR, at, at);
+  assert.equal(spans.length, 4, 'the job five hours ago is outside the window');
+  assert.equal(spans[0].from, at - 2 * HOUR, 'a job that began before the window is clipped');
+  assert.equal(spans.at(-1).to, at, 'a running job lasts until now');
+  assert.deepEqual(jobSpans(undefined, 0, at, at), [], 'an older export has no jobs');
+  const cut = jobSpans([job({ endedAt: null, status: 'interrupted' })], at - HOUR, at, at)[0];
+  assert.equal(cut.from, cut.to, 'an interrupted job has no known end');
+  assert.equal(jobAt(spans, at - 55 * MINUTE).label, 'Map build: tiles');
+  assert.equal(jobAt(spans, at - 40 * MINUTE), null);
+  assert.equal(jobOutcome(spans[1], at), '11\u00a0min');
+  assert.equal(jobOutcome(spans[2], at), 'failed after 2\u00a0min');
+  assert.equal(jobOutcome(spans[3], at), 'running for 7\u00a0min');
+  assert.equal(jobOutcome(cut, at), 'interrupted by a restart');
+  assert.deepEqual(jobLines(spans[1], at), ['Map build: tiles', '11\u00a0min · peak 4.2\u00a0GiB']);
+  assert.deepEqual(jobLines(spans.at(-1), at), ['Test run', 'Running for 7\u00a0min']);
+  assert.equal(jobsSentence([], at), '');
+  assert.equal(
+    jobsSentence(spans.slice(1, 2), at),
+    '1 job ran on the host in this period: Map build: tiles (11\u00a0min). The bands on the chart mark when.',
+  );
+  assert.equal(
+    jobsSentence(spans, at),
+    '4 jobs ran on the host in this period: Map build: tiles (10\u00a0min), Map build: tiles (11\u00a0min), Report export (failed after 2\u00a0min) and Test run (running for 7\u00a0min). The bands on the chart mark when.',
+  );
+  const many = jobSpans(
+    Array.from({ length: 6 }, (_, i) =>
+      job({ startedAt: at - (60 - i * 5) * MINUTE, endedAt: at - (58 - i * 5) * MINUTE }),
+    ),
+    at - HOUR,
+    at,
+    at,
+  );
+  assert.match(jobsSentence(many, at), /^6 jobs ran .*\(2\u00a0min\) and 2 earlier ones\. /);
+});

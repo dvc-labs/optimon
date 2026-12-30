@@ -890,3 +890,54 @@ export function pageTitle(chip, verdict) {
     .replace(/[.…]+$/, '');
   return [chip.temperature, words, 'optimon'].filter(Boolean).join(' · ');
 }
+
+/**
+ * The jobs of an export that overlap a window, clipped to it, oldest first. A running job lasts
+ * until now; an interrupted one has no known end, so it shows only where it started.
+ */
+export function jobSpans(jobs, from, to, now) {
+  if (!Array.isArray(jobs)) return [];
+  return jobs.flatMap((job) => {
+    const end = job.endedAt ?? (job.status === 'running' ? now : job.startedAt);
+    if (end < from || job.startedAt > to) return [];
+    return [{ ...job, from: Math.max(from, job.startedAt), to: Math.min(to, end) }];
+  });
+}
+
+/** The job that ran at a moment: the latest to start of those that cover it, or null. */
+export function jobAt(spans, at) {
+  let found = null;
+  for (const span of spans) if (span.from <= at && at <= span.to) found = span;
+  return found;
+}
+
+/** How a job went, in a few words: "11 min", "failed after 2 min", "running for 3 min". */
+export function jobOutcome(job, now) {
+  if (job.status === 'interrupted') return 'interrupted by a restart';
+  if (job.status === 'running') return `running for ${formatSpan(now - job.startedAt)}`;
+  const took = formatDuration(job.endedAt - job.startedAt);
+  return job.status === 'failed' ? `failed after ${took}` : took;
+}
+
+/** One job for a tooltip: its name, then how it went and its memory peak. */
+export function jobLines(job, now) {
+  const peak = job.peakMemoryBytes === null ? '' : ` · peak ${formatSize(job.peakMemoryBytes)}`;
+  return [job.label, `${capitalFirst(jobOutcome(job, now))}${peak}`];
+}
+
+function capitalFirst(text) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** The jobs of a window for the text alternative: up to four by name, then how many more. */
+export function jobsSentence(spans, now) {
+  if (!spans.length) return '';
+  const named = spans.slice(-4).map((job) => `${job.label} (${jobOutcome(job, now)})`);
+  const more = spans.length - named.length;
+  const list =
+    named.length === 1
+      ? named[0]
+      : `${named.slice(0, -1).join(', ')}${more ? ', ' : ' and '}${named.at(-1)}`;
+  const tail = more ? ` and ${plural(more, 'earlier one')}` : '';
+  return `${plural(spans.length, 'job')} ran on the host in this period: ${list}${tail}. The bands on the chart mark when.`;
+}

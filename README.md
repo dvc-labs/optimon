@@ -21,7 +21,7 @@ A Discord companion and public web dashboard for the optiplex home lab. **Versio
 - A live Discord activity showing temperature, CPU and RAM use.
 - Sustained temperature and memory warnings, and a warning as soon as the CPU throttles, with recovery notices, in the reporting channel. Memory warnings also catch work stalled on memory.
 - Optional owner controls with private replies. All embeds share the release footer.
-- Responsive dashboard with live readings, last-hour CPU/RAM/temperature/memory stall sparklines, 1h–365d/all-time charts and social previews.
+- Responsive dashboard with live readings, last-hour CPU/RAM/temperature/memory stall sparklines, 1h–365d/all-time charts with the jobs that ran, and social previews.
 - The public container reads only a metrics export, with no Discord secrets or private database.
 - Optional same-address VPS fallback when the home server is off; see [deployment steps](FALLBACK.md).
 - A [live status badge](#live-status-badge) for this README, served by the dashboard.
@@ -542,7 +542,15 @@ writes there. The dashboard container does not see it.
   empty directory only means there are no jobs. Create it beforehand so the writing tool
   owns it, for example `sudo install -d -o <user> -m 0755 /var/lib/optimon-jobs`.
 
-Job records are not part of the public dashboard export.
+- **On the dashboard.** The history chart marks each job of the chosen period: a faint band
+  behind the line and a bar above the plot, in the warning colour when the job failed or a
+  restart interrupted it. The bar's tooltip gives the name, how the job went and its memory
+  peak; a reading taken during a job says "during" and its name, also for the arrow keys. The
+  text under the chart names the jobs of the period, four by name and how many more.
+- **What is public.** The public export (`history.json`) carries, per job, only the label,
+  the start and end, the status and the peak memory: never the `id` or the exit code. It
+  holds the jobs of the last year, at most 200, and leaves out finished jobs shorter than a
+  minute, which no chart could show.
 
 ## Persistent history
 

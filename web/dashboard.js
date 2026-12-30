@@ -30,6 +30,10 @@ import {
   freshness,
   gapBetween,
   hottestReading,
+  jobAt,
+  jobLines,
+  jobSpans,
+  jobsSentence,
   memoryStall,
   nearestIndex,
   pageTitle,
@@ -887,6 +891,26 @@ function renderChart() {
     }
   }
 
+  // Jobs on the host: a light band behind the line and a bar above the plot, from start to end.
+  // An interrupted job has no known end and gets a thin mark where it started.
+  const drawnJobs = [];
+  for (const job of jobSpans(history.jobs, w.from, w.to, history.generatedAt)) {
+    const x0 = Math.max(left, x(job.from));
+    const x1 = Math.min(right, Math.max(x0 + 2, x(job.to)));
+    drawnJobs.push({ ...job, x0, x1 });
+    const kind = `job-${job.status}`;
+    canvas.append(
+      svg('rect', {
+        x: x0,
+        y: top,
+        width: x1 - x0,
+        height: bottom - top,
+        class: `job-band ${kind}`,
+      }),
+      svg('rect', { x: x0, y: top - 9, width: x1 - x0, height: 5, class: `job-bar ${kind}` }),
+    );
+  }
+
   const warn = live?.data.thermalWarnC;
   if (metric === 'temperature' && warn != null && warn <= scale.max && warn >= scale.min) {
     canvas.append(
@@ -926,6 +950,7 @@ function renderChart() {
     drawn,
     xs: drawn.map((p) => p.x),
     gaps: drawnGaps,
+    jobs: drawnJobs,
     slice: span / Math.max(1, w.points.length),
     cursor,
     marker,
@@ -971,7 +996,8 @@ function select(index, { speak = false } = {}) {
   view.marker.setAttribute('visibility', 'visible');
   const average = view.slice > 1.5 * SAMPLE_MS ? ` · ${formatSpan(view.slice)} average` : '';
   const heading = stamp.format(point.at);
-  const detail = `${spec.name} ${spec.format(point.value)}${average}`;
+  const job = jobAt(view.jobs, point.at);
+  const detail = `${spec.name} ${spec.format(point.value)}${average}${job ? ` · during ${job.label}` : ''}`;
   showTip(point.x, point.y, [heading, detail]);
   if (!speak) return;
   // The arrow keys step over stretches without readings; say so instead of jumping silently.
@@ -994,6 +1020,16 @@ function selectGap(gap, x) {
   ]);
 }
 
+/** A job's bar above the plot: its name, how it went and its memory peak. */
+function selectJob(job, x) {
+  if (!view) return;
+  selectedAt = null;
+  view.selected = -1;
+  view.cursor.setAttribute('visibility', 'hidden');
+  view.marker.setAttribute('visibility', 'hidden');
+  showTip(x, view.top, jobLines(job, history.generatedAt));
+}
+
 function clearSelection() {
   selectedAt = null;
   $('tip').hidden = true;
@@ -1006,9 +1042,14 @@ function clearSelection() {
 
 function pointAt(event) {
   if (!view) return;
-  const x = event.clientX - $('chart-svg').getBoundingClientRect().left;
+  const box = $('chart-svg').getBoundingClientRect();
+  const x = event.clientX - box.left;
+  const y = event.clientY - box.top;
+  // Above the plot, the bars of the jobs; the latest to start wins where they overlap.
+  const job = y < view.top ? view.jobs.findLast((j) => x >= j.x0 - 3 && x <= j.x1 + 3) : undefined;
   const gap = view.gaps.find((g) => x >= g.x0 && x <= g.x1);
-  if (gap) selectGap(gap, x);
+  if (job) selectJob(job, x);
+  else if (gap) selectGap(gap, x);
   else if (view.drawn.length) select(nearestIndex(view.xs, x));
 }
 
@@ -1041,6 +1082,11 @@ function renderHistoryText() {
     notes.push(
       `Memory stall is archived since ${shortStamp.format(start)}; the time before has no reading and is not a gap.`,
     );
+  const jobs = jobsSentence(
+    jobSpans(history.jobs, w.from, w.to, history.generatedAt),
+    history.generatedAt,
+  );
+  if (jobs) notes.push(jobs);
   if (live && live.data.generatedAt - history.generatedAt > 600_000)
     notes.push(
       `The history is ${formatSpan(live.data.generatedAt - history.generatedAt)} behind the live readings.`,

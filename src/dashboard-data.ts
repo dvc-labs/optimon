@@ -1,4 +1,5 @@
 import type { DailyCoverage, MonitoringAvailability } from './availability.js';
+import { isJobLabel, JOB_STATUSES, type JobStatus } from './jobs.js';
 import type {
   CpuClock,
   CpuDetails,
@@ -16,6 +17,11 @@ export const PUBLIC_BUCKETS = 96;
 export const CALENDAR_DAYS = 90;
 /** CPU sensor labels allowed in the public export. The writer filters and the reader validates with it. */
 export const TEMPERATURE_LABEL = /^(Package id \d+|Core \d+|temp\d+)$/;
+/** Job records in the public export: the newest, and only those that last long enough to see. */
+export const PUBLIC_JOB_LIMIT = 200;
+export const PUBLIC_JOB_MIN_MS = 60_000;
+/** The export holds jobs of the last year, the longest window with a fixed length. */
+export const PUBLIC_JOB_HISTORY_MS = 365 * 86_400_000;
 export const DASHBOARD_WINDOWS = [
   { key: '1h', minutes: 60 },
   { key: '6h', minutes: 360 },
@@ -50,6 +56,17 @@ export interface PublicWindow {
   memoryStall: PublicAggregate | null;
   points: PublicPoint[];
 }
+/**
+ * A job on the host, as the dashboard may show it: its name, when it ran, how it ended and its
+ * memory peak. The record's id and exit code stay private: an id may contain a user name.
+ */
+export interface PublicJob {
+  label: string;
+  startedAt: number;
+  endedAt: number | null;
+  status: JobStatus;
+  peakMemoryBytes: number | null;
+}
 export interface PublicHistory {
   generatedAt: number;
   firstAt: number | null;
@@ -59,6 +76,8 @@ export interface PublicHistory {
   memoryStallFirstAt: number | null;
   windows: PublicWindow[];
   availability: MonitoringAvailability | null;
+  /** Oldest first. Absent from older writers, which read as no jobs. */
+  jobs: PublicJob[];
 }
 /** Pressure stall averages only; the microsecond totals since boot stay private. */
 export interface PublicPressure {
@@ -315,6 +334,31 @@ function throttle(value: unknown): PublicThrottle | null {
     },
   };
 }
+function jobs(value: unknown): PublicJob[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > PUBLIC_JOB_LIMIT)
+    throw new Error('InvalidPublicData');
+  let previous = 0;
+  return value.map((raw) => {
+    const v = object(raw);
+    const startedAt = integer(v.startedAt, previous, 8_640_000_000_000_000);
+    const endedAt = nullableInteger(v.endedAt, startedAt, 8_640_000_000_000_000);
+    const status = v.status as JobStatus;
+    if (!isJobLabel(v.label) || !JOB_STATUSES.includes(status))
+      throw new Error('InvalidPublicData');
+    // Finished jobs have an end; running and interrupted ones do not.
+    if ((endedAt === null) !== (status === 'running' || status === 'interrupted'))
+      throw new Error('InvalidPublicData');
+    previous = startedAt;
+    return {
+      label: v.label,
+      startedAt,
+      endedAt,
+      status,
+      peakMemoryBytes: nullableInteger(v.peakMemoryBytes, 0, 2 ** 50),
+    };
+  });
+}
 /** Reconstruct, never forward arbitrary properties from the writer or a future schema. */
 export function parsePublicHistory(value: unknown): PublicHistory {
   const v = object(value);
@@ -328,6 +372,7 @@ export function parsePublicHistory(value: unknown): PublicHistory {
     // Older writers have no memory stall: absent reads as none recorded.
     memoryStallFirstAt: nullable(v.memoryStallFirstAt ?? null),
     availability: availability(v.availability),
+    jobs: jobs(v.jobs),
     windows: v.windows.map((raw, index) => {
       const w = object(raw);
       if (

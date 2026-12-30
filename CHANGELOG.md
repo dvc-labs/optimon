@@ -17,8 +17,13 @@ v0.3.2 tags and GitHub releases were created later, on 2026-12-28.
   `/var/lib/optimon-jobs`). The archive keeps them next to the metrics. A job of at least
   5 minutes that ends, or one a restart interrupted, gets one notice in the report channel,
   unless the bot saw it end long after the fact or reports were paused (see the README).
-  Failed notices count under `job` in `/diagnostics` and are retried for up to a day. Job
-  records are not on the public dashboard yet ([#61]).
+  Failed notices count under `job` in `/diagnostics` and are retried for up to a day
+  ([#61]).
+- The history chart on the dashboard marks the jobs of the chosen period: a band behind the
+  line and a bar above it, whose tooltip names the job, how it went and its memory peak. A
+  reading during a job says so, and the text under the chart names the jobs. The public
+  export carries only each job's label, times, status and peak, never its id or exit code
+  ([#62]).
 
 ## [0.4.0] - 2026-12-29
 
@@ -383,3 +388,4 @@ they have no tags of their own.
 [#58]: https://github.com/dvc-labs/optimon/pull/58
 [#59]: https://github.com/dvc-labs/optimon/pull/59
 [#61]: https://github.com/dvc-labs/optimon/pull/61
+[#62]: https://github.com/dvc-labs/optimon/pull/62

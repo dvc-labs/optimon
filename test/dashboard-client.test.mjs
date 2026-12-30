@@ -1457,3 +1457,72 @@ test('wide screens get a wider page, a sparkline column, full bars and a three-c
   assert.match(forced, /\.spark-line,[\s\S]*?\.spark-warn \{\s*stroke: CanvasText;/);
   assert.match(forced, /\.spark-area,[^{]*\{\s*fill: none;/);
 });
+
+test('jobs on the host get a band and a bar on the chart, appear in the tooltip and are named in the text', async (t) => {
+  const payload = reading();
+  const at = payload.data.generatedAt;
+  const from = at - 50 * MINUTE;
+  const archive = history(at);
+  archive.firstAt = from;
+  archive.windows[0] = {
+    ...archive.windows[0],
+    from,
+    to: at,
+    points: Array.from({ length: 50 }, (_, m) => ({
+      at: from + m * MINUTE + 30_000,
+      cpu: 3,
+      memory: 12,
+      temperature: 31,
+    })),
+  };
+  archive.jobs = [
+    {
+      label: 'Map build: tiles',
+      startedAt: from + 10 * MINUTE,
+      endedAt: from + 25 * MINUTE,
+      status: 'succeeded',
+      peakMemoryBytes: 4 * 1024 ** 3,
+    },
+    {
+      label: 'Report export',
+      startedAt: from + 30 * MINUTE,
+      endedAt: from + 33 * MINUTE,
+      status: 'failed',
+      peakMemoryBytes: null,
+    },
+  ];
+  archive.generatedAt = at;
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const classes = ui.element('chart-svg').children.map((c) => c.getAttribute('class') ?? '');
+  assert.equal(classes.filter((c) => c.startsWith('job-band')).length, 2);
+  assert.equal(classes.filter((c) => c.startsWith('job-bar')).length, 2);
+  assert.ok(classes.includes('job-bar job-failed'), 'a failed job is marked as such');
+  assert.match(
+    ui.element('chart-note').textContent,
+    /2 jobs ran on the host in this period: Map build: tiles \(15\smin\) and Report export \(failed after 3\smin\)\. The bands on the chart mark when\./,
+  );
+  const keydown = ui.element('chart').listeners.get('keydown');
+  const press = (key) => keydown({ key, preventDefault() {} });
+  press('Home');
+  for (let i = 0; i < 15; i++) press('ArrowRight');
+  assert.match(ui.element('chart-live').textContent, /CPU 3\.0% · during Map build: tiles\.$/);
+  // Minute 27.5: between the two jobs.
+  for (let i = 0; i < 12; i++) press('ArrowRight');
+  assert.doesNotMatch(ui.element('chart-live').textContent, /during/);
+  for (let i = 0; i < 3; i++) press('ArrowRight');
+  assert.match(ui.element('chart-live').textContent, /during Report export\.$/);
+});
+
+test('an export without jobs draws no bands and adds no sentence', async (t) => {
+  const payload = reading();
+  const archive = history(payload.data.generatedAt);
+  delete archive.jobs;
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const classes = ui.element('chart-svg').children.map((c) => c.getAttribute('class') ?? '');
+  assert.equal(classes.filter((c) => c.startsWith('job-')).length, 0);
+  assert.doesNotMatch(ui.element('chart-note').textContent, /jobs? ran/);
+});

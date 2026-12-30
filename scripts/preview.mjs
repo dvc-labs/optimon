@@ -47,17 +47,24 @@ const firstMinute = Math.floor(
 let seed = 7;
 const noise = () => (seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296;
 
-/** One minute of an idle home server: a nightly backup, a small midday job, a rare spike. */
-function reading(at) {
+/** Whether the monitor was running at a moment; no noise, so asking never changes the data. */
+function recorded(at) {
   const date = new Date(at);
   const hour = date.getHours() + date.getMinutes() / 60;
   const ago = (started - at) / DAY;
   // A three-hour outage and a twelve-minute one.
-  if ((ago > 5.5 && ago < 5.625) || (ago > 1.1 && ago < 1.108)) return null;
+  if ((ago > 5.5 && ago < 5.625) || (ago > 1.1 && ago < 1.108)) return false;
   // Older history for the coverage calendar: a week away, then two weeks switched off at night,
   // and an afternoon without readings.
-  if ((ago > 40 && ago < 47) || (ago > 20 && ago < 34 && hour > 1 && hour < 7)) return null;
-  if (ago > 52.4 && ago < 52.6) return null;
+  if ((ago > 40 && ago < 47) || (ago > 20 && ago < 34 && hour > 1 && hour < 7)) return false;
+  return !(ago > 52.4 && ago < 52.6);
+}
+/** One minute of an idle home server: a nightly backup, a small midday job, a rare spike. */
+function reading(at) {
+  if (!recorded(at)) return null;
+  const date = new Date(at);
+  const hour = date.getHours() + date.getMinutes() / 60;
+  const ago = (started - at) / DAY;
   let cpu = 1.4 + noise() * 1.6 + (noise() < 0.03 ? noise() * 18 : 0);
   if (hour > 3 && hour < 3.4) cpu += 18 + noise() * 8;
   if (hour > 12 && hour < 12.1) cpu += 6;
@@ -91,6 +98,51 @@ archive.exec(
 const insert = archive.prepare(
   'INSERT INTO metrics (at, cpu, memory, temperature, memoryStall) VALUES (?, ?, ?, ?, ?)',
 );
+// Job records, as a tool on the host would write them, on the same pattern as the readings: the
+// nightly backup at 03:00, a short midday export, one that failed, one a restart interrupted (in
+// the three-hour outage five and a half days ago) and one still running.
+archive.exec(
+  'CREATE TABLE jobs (id TEXT PRIMARY KEY, label TEXT, startedAt INTEGER, endedAt INTEGER, exitCode INTEGER, peakMemoryBytes INTEGER, status TEXT) STRICT',
+);
+const job = archive.prepare(
+  'INSERT INTO jobs (id, label, startedAt, endedAt, exitCode, peakMemoryBytes, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
+);
+const MIB = 1024 ** 2;
+for (let day = Math.floor(firstMinute / 1440) + 1; day * DAY < started; day++) {
+  const midnight = new Date(day * DAY);
+  midnight.setHours(0, 0, 0, 0);
+  const at = (hours, minutes) => midnight.getTime() + (hours * 60 + minutes) * MINUTE;
+  const backup = at(3, 0);
+  // Skip the days the readings are switched off at night or away: nothing ran then.
+  if (recorded(backup + MINUTE) && backup + 24 * MINUTE < started)
+    job.run(
+      `backup-${day}`,
+      'Nightly backup',
+      backup,
+      backup + 24 * MINUTE,
+      0,
+      1180 * MIB,
+      'succeeded',
+    );
+  const report = at(12, 0);
+  const failed = day % 17 === 0;
+  if (recorded(report + MINUTE) && report + 6 * MINUTE < started)
+    job.run(
+      `report-${day}`,
+      'Report export',
+      report,
+      report + (failed ? 2 : 6) * MINUTE,
+      failed ? 1 : 0,
+      310 * MIB,
+      failed ? 'failed' : 'succeeded',
+    );
+}
+if (scenario !== 'young') {
+  const cut = started - 5.6 * DAY;
+  job.run('cut', 'Map build: tiles', cut, null, null, null, 'interrupted');
+}
+job.run('now', 'Test run', started - 7 * MINUTE, null, null, null, 'running');
+
 let filledTo = firstMinute - 1;
 function fill(until) {
   archive.exec('BEGIN');

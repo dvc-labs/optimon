@@ -52,7 +52,8 @@ export interface Job extends JobRecord {
   status: JobStatus;
 }
 
-function isLabel(value: unknown): value is string {
+/** Whether a value is a label a record may carry; the public export validates with it too. */
+export function isJobLabel(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value.length <= JOB_LABEL_LIMIT &&
@@ -76,7 +77,7 @@ export function parseJobRecord(text: string): JobRecord | null {
   if (keys.length !== KEYS.length || !keys.every((key) => KEYS.includes(key))) return null;
   const { schema, id, label, startedAt, endedAt, exitCode, peakMemoryBytes } = record;
   if (schema !== JOB_RECORD_SCHEMA) return null;
-  if (typeof id !== 'string' || !JOB_ID.test(id) || !isLabel(label)) return null;
+  if (typeof id !== 'string' || !JOB_ID.test(id) || !isJobLabel(label)) return null;
   if (!isTimestamp(startedAt)) return null;
   // A finished job has both an end and an exit code; a running one has neither.
   if (endedAt === null) {

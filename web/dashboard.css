@@ -613,6 +613,21 @@ h3 {
   font-family: inherit;
   font-size: 13px;
 }
+/* Jobs on the host: a faint band behind the line, and a bar above the plot. A failed or
+   interrupted job is marked in the warning colour. */
+.chart .job-band {
+  fill: var(--quiet);
+  opacity: 0.1;
+}
+.chart .job-bar {
+  fill: var(--quiet);
+}
+.chart .job-band:is(.job-failed, .job-interrupted) {
+  fill: var(--warn);
+}
+.chart .job-bar:is(.job-failed, .job-interrupted) {
+  fill: var(--warn);
+}
 .chart .cursor {
   stroke: var(--quiet);
   stroke-width: 1;
@@ -1031,6 +1046,12 @@ dialog::backdrop {
   .chart .hatch-line,
   .spark-hatch {
     stroke: GrayText;
+  }
+  .chart .job-band {
+    fill: GrayText;
+  }
+  .chart .job-bar {
+    fill: CanvasText;
   }
   .spark-area,
   .reading[data-state='hot'] .spark-area {
