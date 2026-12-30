@@ -137,7 +137,9 @@ export class MonitorRuntime {
   private jobsLarge = false;
   /**
    * Notices Discord accepted whose marker could not be stored yet, with when they were posted.
-   * The next scan stores only the marker, so a storage failure never posts a notice twice.
+   * The next scan stores only the marker, so a storage failure does not post a notice twice
+   * while this process runs. The list is in memory: a restart before the marker is stored can
+   * post the notice once more.
    */
   private readonly jobNoticesPosted = new Map<string, number>();
   private stopSamples: (() => void) | null = null;

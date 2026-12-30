@@ -534,8 +534,10 @@ writes there. The dashboard container does not see it.
   ended more than 2 hours before that, or that started more than a day before its
   interruption was seen, gets no late notice. Each job is considered once, also across
   restarts. Like the digest, a `/pause` skips them. A failed post is counted under `job` in
-  `/diagnostics` and retried on later readings, for up to a day after the end was seen; a
-  notice that went out but could not be recorded is recorded later, never posted twice.
+  `/diagnostics` and retried on later readings, for up to a day after the end was seen. A
+  notice that went out but could not be recorded is recorded on a later reading and not
+  posted again while the bot keeps running; a restart before that record is stored can
+  post it once more.
 - **Setup.** Without the directory nothing happens: Compose creates it empty, because an
   empty directory only means there are no jobs. Create it beforehand so the writing tool
   owns it, for example `sudo install -d -o <user> -m 0755 /var/lib/optimon-jobs`.
