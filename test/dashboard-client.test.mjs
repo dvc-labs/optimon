@@ -1562,7 +1562,8 @@ test('a job that began on an earlier day than the period shows its date in the j
     {
       label: 'Long import',
       startedAt: at - 2 * 86_400_000,
-      endedAt: at - 10 * MINUTE,
+      // The end of the period itself is on its last day, whatever the clock says.
+      endedAt: at - 1,
       status: 'succeeded',
       peakMemoryBytes: null,
     },

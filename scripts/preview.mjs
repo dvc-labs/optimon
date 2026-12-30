@@ -108,10 +108,20 @@ const job = archive.prepare(
   'INSERT INTO jobs (id, label, startedAt, endedAt, exitCode, peakMemoryBytes, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
 );
 const MIB = 1024 ** 2;
-for (let day = Math.floor(firstMinute / 1440) + 1; day * DAY < started; day++) {
-  const midnight = new Date(day * DAY);
-  midnight.setHours(0, 0, 0, 0);
-  const at = (hours, minutes) => midnight.getTime() + (hours * 60 + minutes) * MINUTE;
+// Local calendar days, so a time zone west of UTC does not skip today's backup.
+const firstDay = new Date(firstMinute * MINUTE);
+firstDay.setHours(0, 0, 0, 0);
+for (
+  const midnight = firstDay;
+  midnight.getTime() < started;
+  midnight.setDate(midnight.getDate() + 1)
+) {
+  const day = `${midnight.getFullYear()}-${midnight.getMonth() + 1}-${midnight.getDate()}`;
+  const at = (hours, minutes) => {
+    const moment = new Date(midnight);
+    moment.setHours(hours, minutes, 0, 0);
+    return moment.getTime();
+  };
   const backup = at(3, 0);
   // Skip the days the readings are switched off at night or away: nothing ran then.
   if (recorded(backup + MINUTE) && backup + 24 * MINUTE < started)
@@ -125,7 +135,7 @@ for (let day = Math.floor(firstMinute / 1440) + 1; day * DAY < started; day++) {
       'succeeded',
     );
   const report = at(12, 0);
-  const failed = day % 17 === 0;
+  const failed = midnight.getDate() === 17;
   if (recorded(report + MINUTE) && report + 6 * MINUTE < started)
     job.run(
       `report-${day}`,
