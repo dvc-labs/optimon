@@ -1541,6 +1541,45 @@ test('an export without jobs draws no bands and adds no sentence', async (t) => 
   assert.equal(ui.element('jobs-details').hidden, true, 'no empty jobs list');
 });
 
+test('a job that began on an earlier day than the period shows its date in the jobs list', async (t) => {
+  const payload = reading();
+  const at = payload.data.generatedAt;
+  const from = at - 50 * MINUTE;
+  const archive = history(at);
+  archive.firstAt = from;
+  archive.windows[0] = {
+    ...archive.windows[0],
+    from,
+    to: at,
+    points: Array.from({ length: 50 }, (_, m) => ({
+      at: from + m * MINUTE + 30_000,
+      cpu: 3,
+      memory: 12,
+      temperature: 31,
+    })),
+  };
+  archive.jobs = [
+    {
+      label: 'Long import',
+      startedAt: at - 2 * 86_400_000,
+      endedAt: at - 10 * MINUTE,
+      status: 'succeeded',
+      peakMemoryBytes: null,
+    },
+  ];
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const [row] = ui
+    .element('jobs-body')
+    .children.map((r) => r.children.map((cell) => cell.textContent));
+  const started = row[1];
+  const ended = row[2];
+  assert.notEqual(started, ended);
+  assert.match(started, /\d{1,2} [A-Z][a-z]{2}/, 'the start, two days back, carries its date');
+  assert.match(ended, /^\d{2}:\d{2}$/, 'the end, on the last day of the period, is a clock time');
+});
+
 test('a running job at the right edge of a long period still gets a visible mark', async (t) => {
   const payload = reading();
   const at = payload.data.generatedAt;

@@ -1182,7 +1182,13 @@ function renderJobs() {
   body.replaceChildren();
   $('jobs-details').hidden = jobs.length === 0;
   if (!jobs.length) return;
-  const fmt = w.to - w.from > 36 * HOUR ? shortStamp : clock;
+  // A clock time alone only for a time on the last day of the period; a job may start long
+  // before the period it overlaps, and then its date matters.
+  const lastDay = new Date(w.to - 1).toDateString();
+  const when = (at) =>
+    w.to - w.from <= 36 * HOUR && new Date(at).toDateString() === lastDay
+      ? clock.format(at)
+      : shortStamp.format(at);
   const cell = (text, header = false) => {
     const element = document.createElement(header ? 'th' : 'td');
     if (header) element.scope = 'row';
@@ -1192,14 +1198,14 @@ function renderJobs() {
   for (const job of jobs) {
     const ended =
       job.endedAt !== null
-        ? fmt.format(job.endedAt)
+        ? when(job.endedAt)
         : job.status === 'running'
           ? 'Still running'
           : 'Not recorded';
     const row = document.createElement('tr');
     row.append(
       cell(job.label, true),
-      cell(fmt.format(job.startedAt)),
+      cell(when(job.startedAt)),
       cell(ended),
       cell(capitalFirst(jobOutcome(job, history.generatedAt))),
       cell(job.peakMemoryBytes === null ? '–' : formatSize(job.peakMemoryBytes)),
