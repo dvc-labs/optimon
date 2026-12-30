@@ -30,7 +30,8 @@ Independent operators of the open-source code are responsible for their own depl
 - **Job records.** When the operator enables them, local tools on the monitored server tell
   Optimon about long-running jobs: an identifier and a name, both chosen by the tool (they may
   contain, for example, a user name), start and end times, the exit code and the peak memory. Optimon stores them with the host history and posts a notice in Discord when a
-  long job ends or a restart interrupts one. They are not published on the public dashboard.
+  long job ends or a restart interrupts one. The public dashboard shows each job's name, start and
+  end, status and peak memory, but never its identifier or exit code.
 - **Dashboard visits.** The dashboard application does not set cookies or run tracking or analytics
   scripts. Cloudflare processes request metadata, such as IP address and request information, to
   deliver and protect the site. A reverse proxy may also keep ordinary access logs.

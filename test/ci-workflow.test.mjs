@@ -704,3 +704,31 @@ test('both Compose files mount the job records read-only, may create the directo
     'mount point in the read-only image',
   );
 });
+
+test('each public image copies every module its entry points import, and the dashboard not the job reader', async () => {
+  const dockerfile = await read('Dockerfile');
+  const stage = (name) =>
+    new RegExp(`FROM \\S+ AS ${name}\\n([\\s\\S]*?)(?=\\nFROM |$)`).exec(dockerfile)[1];
+  const copied = (name) =>
+    new Set([...stage(name).matchAll(/\/app\/dist\/([\w-]+\.js)/g)].map((m) => m[1]));
+  const entries = (name) => [...stage(name).matchAll(/"dist\/([\w-]+\.js)"/g)].map((m) => m[1]);
+  // Follows the relative imports of the built files, as Node will when the image starts.
+  async function closure(file, seen = new Set()) {
+    if (seen.has(file)) return seen;
+    seen.add(file);
+    const text = await readFile(new URL(`../dist/${file}`, import.meta.url), 'utf8');
+    for (const [, dependency] of text.matchAll(
+      /(?:\bfrom|\bimport\s*\(?)\s*['"]\.\/([\w-]+\.js)['"]/g,
+    ))
+      await closure(dependency, seen);
+    return seen;
+  }
+  for (const name of ['dashboard', 'fallback']) {
+    const have = copied(name);
+    assert.ok(entries(name).length >= 2, `${name}: an entry point and its healthcheck`);
+    for (const entry of entries(name))
+      for (const file of await closure(entry))
+        assert.ok(have.has(file), `the ${name} image lacks dist/${file}, which ${entry} imports`);
+  }
+  assert.ok(!copied('dashboard').has('jobs.js'), 'the public image does not carry the job reader');
+});

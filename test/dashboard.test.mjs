@@ -17,6 +17,7 @@ import {
   PUBLIC_BUCKETS,
   PUBLIC_FILE_LIMIT,
   PUBLIC_HISTORY_MS,
+  PUBLIC_JOB_LIMIT,
   TEMPERATURE_LABEL,
 } from '../dist/dashboard-data.js';
 import { createDashboard } from '../dist/dashboard-server.js';
@@ -1179,4 +1180,107 @@ test('everything the page, stylesheet and script point at is served, and nothing
     if (/\.(png|woff2|txt)$/.test(name))
       assert.deepEqual(body, await readFile(join(root, name)), `${route} matches web/${name}`);
   }
+});
+
+test('the public export lists jobs by name, time, outcome and peak only: the last year, at most 200, none under a minute', async (t) => {
+  const f = await fixture(t);
+  const now = f.now();
+  const job = (id, startedAt, endedAt, overrides = {}) => ({
+    id,
+    label: 'Example build',
+    startedAt,
+    endedAt,
+    exitCode: endedAt === null ? null : 0,
+    peakMemoryBytes: 512 * 1024 ** 2,
+    status: endedAt === null ? 'running' : 'succeeded',
+    ...overrides,
+  });
+  f.store.recordJobs(
+    [
+      job('user-name-in-id', now - 3 * 3600_000, now - 2 * 3600_000),
+      job('short', now - 3600_000, now - 3600_000 + 30_000),
+      job('old', now - 400 * 86400_000, now - 399 * 86400_000),
+      job('cut', now - 500 * 86400_000, null, { status: 'interrupted', peakMemoryBytes: null }),
+      job('failed', now - 30 * 60_000, now - 20 * 60_000, { exitCode: 3, status: 'failed' }),
+      job('now', now - 5 * 60_000, null, { peakMemoryBytes: null }),
+    ],
+    now,
+  );
+  let { jobs } = queryDashboard(f.store.db, now);
+  assert.deepEqual(jobs, [
+    {
+      label: 'Example build',
+      startedAt: now - 3 * 3600_000,
+      endedAt: now - 2 * 3600_000,
+      status: 'succeeded',
+      peakMemoryBytes: 512 * 1024 ** 2,
+    },
+    {
+      label: 'Example build',
+      startedAt: now - 30 * 60_000,
+      endedAt: now - 20 * 60_000,
+      status: 'failed',
+      peakMemoryBytes: 512 * 1024 ** 2,
+    },
+    {
+      label: 'Example build',
+      startedAt: now - 5 * 60_000,
+      endedAt: null,
+      status: 'running',
+      peakMemoryBytes: null,
+    },
+  ]);
+  assert.doesNotMatch(
+    JSON.stringify(jobs),
+    /user-name-in-id|exitCode/,
+    'no id or exit code is published',
+  );
+  f.store.recordJobs(
+    Array.from({ length: PUBLIC_JOB_LIMIT + 10 }, (_, i) =>
+      job(`many-${i}`, now - 86400_000 - i * 600_000, now - 86400_000 - i * 600_000 + 120_000),
+    ),
+    now,
+  );
+  ({ jobs } = queryDashboard(f.store.db, now));
+  assert.equal(jobs.length, PUBLIC_JOB_LIMIT, 'the newest, up to the limit');
+  assert.equal(jobs.at(-1).status, 'running');
+  assert.ok(
+    jobs.every((entry, i) => i === 0 || entry.startedAt >= jobs[i - 1].startedAt),
+    'oldest first',
+  );
+});
+
+test('the public validator keeps only the job fields, reads an older export as no jobs, and refuses bad jobs', async (t) => {
+  const f = await fixture(t);
+  const now = f.now();
+  const history = queryDashboard(f.store.db, now);
+  const valid = {
+    label: 'Example build',
+    startedAt: now - 3600_000,
+    endedAt: now - 1800_000,
+    status: 'succeeded',
+    peakMemoryBytes: null,
+  };
+  const parsed = (jobs) => parsePublicHistory({ ...structuredClone(history), jobs }).jobs;
+  assert.deepEqual(
+    parsed([{ ...valid, id: 'private', exitCode: 0 }]),
+    [valid],
+    'unknown fields are dropped',
+  );
+  const older = structuredClone(history);
+  delete older.jobs;
+  assert.deepEqual(parsePublicHistory(older).jobs, []);
+  for (const [name, jobs] of Object.entries({
+    'not a list': { length: 1 },
+    'too many': Array.from({ length: PUBLIC_JOB_LIMIT + 1 }, () => valid),
+    'out of order': [valid, { ...valid, startedAt: valid.startedAt - 1 }],
+    'a label with markdown': [{ ...valid, label: '**bold**' }],
+    'a label as a number': [{ ...valid, label: 7 }],
+    'an unknown status': [{ ...valid, status: 'lost' }],
+    'finished without an end': [{ ...valid, endedAt: null }],
+    'running with an end': [{ ...valid, status: 'running' }],
+    'an end before the start': [{ ...valid, endedAt: valid.startedAt - 1 }],
+    'a negative peak': [{ ...valid, peakMemoryBytes: -1 }],
+  }))
+    assert.throws(() => parsed(jobs), /InvalidPublicData/, name);
 });

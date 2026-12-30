@@ -613,6 +613,21 @@ h3 {
   font-family: inherit;
   font-size: 13px;
 }
+/* Jobs on the host: a faint band behind the line, and a bar above the plot. A failed or
+   interrupted job is marked in the warning colour. */
+.chart .job-band {
+  fill: var(--quiet);
+  opacity: 0.1;
+}
+.chart .job-bar {
+  fill: var(--quiet);
+}
+.chart .job-band:is(.job-failed, .job-interrupted) {
+  fill: var(--warn);
+}
+.chart .job-bar:is(.job-failed, .job-interrupted) {
+  fill: var(--warn);
+}
 .chart .cursor {
   stroke: var(--quiet);
   stroke-width: 1;
@@ -632,7 +647,10 @@ h3 {
   color: var(--paper);
   font-size: 0.875rem;
   line-height: 1.35;
-  white-space: nowrap;
+  /* One line where it fits; a long job name wraps, also without spaces, and never leaves the chart. */
+  width: max-content;
+  max-width: min(22rem, calc(100% - 4px));
+  overflow-wrap: anywhere;
   pointer-events: none;
   /* Invisible, except as the box outline in a forced-colours theme. */
   border: 1px solid transparent;
@@ -1031,6 +1049,20 @@ dialog::backdrop {
   .chart .hatch-line,
   .spark-hatch {
     stroke: GrayText;
+  }
+  /* As specific as the state rules, and later, so system colours win. A failed or interrupted
+     job gets a hollow bar, told apart without colour. */
+  .chart .job-band,
+  .chart .job-band:is(.job-failed, .job-interrupted) {
+    fill: GrayText;
+  }
+  .chart .job-bar {
+    fill: CanvasText;
+  }
+  .chart .job-bar:is(.job-failed, .job-interrupted) {
+    fill: Canvas;
+    stroke: CanvasText;
+    stroke-width: 1;
   }
   .spark-area,
   .reading[data-state='hot'] .spark-area {

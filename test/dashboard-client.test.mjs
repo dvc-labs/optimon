@@ -1457,3 +1457,165 @@ test('wide screens get a wider page, a sparkline column, full bars and a three-c
   assert.match(forced, /\.spark-line,[\s\S]*?\.spark-warn \{\s*stroke: CanvasText;/);
   assert.match(forced, /\.spark-area,[^{]*\{\s*fill: none;/);
 });
+
+test('jobs on the host get a band and a bar on the chart, appear in the tooltip and are named in the text', async (t) => {
+  const payload = reading();
+  const at = payload.data.generatedAt;
+  const from = at - 50 * MINUTE;
+  const archive = history(at);
+  archive.firstAt = from;
+  archive.windows[0] = {
+    ...archive.windows[0],
+    from,
+    to: at,
+    points: Array.from({ length: 50 }, (_, m) => ({
+      at: from + m * MINUTE + 30_000,
+      cpu: 3,
+      memory: 12,
+      temperature: 31,
+    })),
+  };
+  archive.jobs = [
+    {
+      label: 'Map build: tiles',
+      startedAt: from + 10 * MINUTE,
+      endedAt: from + 25 * MINUTE,
+      status: 'succeeded',
+      peakMemoryBytes: 4 * 1024 ** 3,
+    },
+    {
+      label: 'Report export',
+      startedAt: from + 30 * MINUTE,
+      endedAt: from + 33 * MINUTE,
+      status: 'failed',
+      peakMemoryBytes: null,
+    },
+  ];
+  archive.generatedAt = at;
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const classes = ui.element('chart-svg').children.map((c) => c.getAttribute('class') ?? '');
+  assert.equal(classes.filter((c) => c.startsWith('job-band')).length, 2);
+  assert.equal(classes.filter((c) => c.startsWith('job-bar')).length, 2);
+  assert.ok(classes.includes('job-bar job-failed'), 'a failed job is marked as such');
+  assert.match(
+    ui.element('chart-note').textContent,
+    /2 jobs ran on the host in this period: Map build: tiles \(15\smin\) and Report export \(failed after 3\smin\)\. The bands on the chart mark when, and the list of jobs below the chart gives each one\./,
+  );
+  const keydown = ui.element('chart').listeners.get('keydown');
+  const press = (key) => keydown({ key, preventDefault() {} });
+  press('Home');
+  for (let i = 0; i < 15; i++) press('ArrowRight');
+  assert.match(ui.element('chart-live').textContent, /CPU 3\.0% · during Map build: tiles\.$/);
+  // Minute 27.5: between the two jobs.
+  for (let i = 0; i < 12; i++) press('ArrowRight');
+  assert.doesNotMatch(ui.element('chart-live').textContent, /during/);
+  for (let i = 0; i < 3; i++) press('ArrowRight');
+  assert.match(ui.element('chart-live').textContent, /during Report export\.$/);
+  // Every job, with what the tooltip gives, without a pointer.
+  assert.equal(ui.element('jobs-details').hidden, false);
+  const rows = ui
+    .element('jobs-body')
+    .children.map((row) => row.children.map((cell) => cell.textContent));
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0][0], 'Map build: tiles');
+  assert.deepEqual(rows[0].slice(3), ['15\u00a0min', '4.0\u00a0GiB']);
+  assert.deepEqual(rows[1].slice(3), ['Failed after 3\u00a0min', '–']);
+  assert.equal(
+    ui.element('jobs-caption').textContent,
+    '2 jobs over everything recorded so far, oldest first.',
+  );
+});
+
+test('an export without jobs draws no bands and adds no sentence', async (t) => {
+  const payload = reading();
+  const archive = history(payload.data.generatedAt);
+  delete archive.jobs;
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const classes = ui.element('chart-svg').children.map((c) => c.getAttribute('class') ?? '');
+  assert.equal(classes.filter((c) => c.startsWith('job-')).length, 0);
+  assert.doesNotMatch(ui.element('chart-note').textContent, /jobs? ran/);
+  assert.equal(ui.element('jobs-details').hidden, true, 'no empty jobs list');
+});
+
+test('a job that began on an earlier day than the period shows its date in the jobs list', async (t) => {
+  const payload = reading();
+  const at = payload.data.generatedAt;
+  const from = at - 50 * MINUTE;
+  const archive = history(at);
+  archive.firstAt = from;
+  archive.windows[0] = {
+    ...archive.windows[0],
+    from,
+    to: at,
+    points: Array.from({ length: 50 }, (_, m) => ({
+      at: from + m * MINUTE + 30_000,
+      cpu: 3,
+      memory: 12,
+      temperature: 31,
+    })),
+  };
+  archive.jobs = [
+    {
+      label: 'Long import',
+      startedAt: at - 2 * 86_400_000,
+      // The end of the period itself is on its last day, whatever the clock says.
+      endedAt: at - 1,
+      status: 'succeeded',
+      peakMemoryBytes: null,
+    },
+  ];
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  const [row] = ui
+    .element('jobs-body')
+    .children.map((r) => r.children.map((cell) => cell.textContent));
+  const started = row[1];
+  const ended = row[2];
+  assert.notEqual(started, ended);
+  assert.match(started, /\d{1,2} [A-Z][a-z]{2}/, 'the start, two days back, carries its date');
+  assert.match(ended, /^\d{2}:\d{2}$/, 'the end, on the last day of the period, is a clock time');
+});
+
+test('a running job at the right edge of a long period still gets a visible mark', async (t) => {
+  const payload = reading();
+  const at = payload.data.generatedAt;
+  const from = at - 64 * 86_400_000;
+  const archive = history(at);
+  archive.firstAt = from;
+  archive.windows[0] = {
+    ...archive.windows[0],
+    from,
+    to: at,
+    points: Array.from({ length: 96 }, (_, i) => ({
+      at: from + (i + 0.5) * ((at - from) / 96),
+      cpu: 3,
+      memory: 12,
+      temperature: 31,
+    })),
+  };
+  archive.jobs = [
+    {
+      label: 'Test run',
+      startedAt: at - 7 * MINUTE,
+      endedAt: null,
+      status: 'running',
+      peakMemoryBytes: null,
+    },
+  ];
+  const ui = await client(t, async (path) =>
+    Response.json(path === '/api/history' ? archive : payload),
+  );
+  // A 64-day archive opens on 24h; the export of this test only has the "all" window.
+  ui.click('window', 'all');
+  const bar = ui
+    .element('chart-svg')
+    .children.find((c) => c.getAttribute('class') === 'job-bar job-running');
+  assert.ok(bar, 'the running job is drawn');
+  assert.equal(Number(bar.getAttribute('width')), 2, 'not shrunk at the right edge');
+  assert.ok(Number(bar.getAttribute('x')) + 2 <= 640, 'within the chart');
+});

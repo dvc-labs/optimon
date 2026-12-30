@@ -2,8 +2,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   DASHBOARD_WINDOWS,
   PUBLIC_BUCKETS,
+  PUBLIC_JOB_HISTORY_MS,
+  PUBLIC_JOB_LIMIT,
+  PUBLIC_JOB_MIN_MS,
   type PublicAggregate,
   type PublicHistory,
+  type PublicJob,
 } from './dashboard-data.js';
 import { roundMetric } from './history.js';
 import { queryAvailability } from './availability.js';
@@ -19,6 +23,33 @@ function publicAggregate(value: RangeAggregate | null): PublicAggregate | null {
   return (
     value && { count: value.count, min: value.min, mean: roundMetric(value.mean)!, max: value.max }
   );
+}
+
+/**
+ * The jobs the dashboard shows: those that overlap the last year (a job without an end by its
+ * start), newest first up to the limit,
+ * returned oldest first. Finished jobs shorter than a minute are left out: no chart can show
+ * them. An archive from before job records has no table, and so no jobs.
+ */
+function publicJobs(db: DatabaseSync, now: number): PublicJob[] {
+  const table = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='jobs'").get();
+  if (!table) return [];
+  return db
+    .prepare(
+      `SELECT label,startedAt,endedAt,status,peakMemoryBytes FROM jobs
+       WHERE startedAt<=? AND COALESCE(endedAt,startedAt)>=?
+         AND (endedAt IS NULL OR endedAt-startedAt>=?)
+       ORDER BY startedAt DESC,id DESC LIMIT ?`,
+    )
+    .all(now, now - PUBLIC_JOB_HISTORY_MS, PUBLIC_JOB_MIN_MS, PUBLIC_JOB_LIMIT)
+    .reverse()
+    .map((row) => ({
+      label: String(row.label),
+      startedAt: Number(row.startedAt),
+      endedAt: row.endedAt === null ? null : Number(row.endedAt),
+      status: row.status as PublicJob['status'],
+      peakMemoryBytes: row.peakMemoryBytes === null ? null : Number(row.peakMemoryBytes),
+    }));
 }
 
 /** Runs only in the existing read-only query worker, never on the Discord/HTTP event loop. */
@@ -49,6 +80,7 @@ export function queryDashboard(db: DatabaseSync, now = Date.now()): PublicHistor
     totalSamples: all.count,
     memoryStallFirstAt: stall ? Number(stall.at) : null,
     availability: queryAvailability(db, now),
+    jobs: publicJobs(db, now),
     windows: windows.map(({ key, from, stats }) => ({
       key,
       from,
